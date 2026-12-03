@@ -12,8 +12,8 @@
 Importa lo **ZIP di una repository**, esegue i suoi `.github/workflows/*.yml` sui **runner reali di GitHub**
 (Ubuntu, Windows, macOS con Xcode) e porta nell'app job, step, log, annotazioni e artifact.
 
-[![Build iOS App](https://github.com/iamgasgass/actionsrunner/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/iamgasgass/actionsrunner/actions/workflows/build.yml)
-[![Ultimo commit](https://img.shields.io/github/last-commit/iamgasgass/actionsrunner/main?style=flat&label=ultimo%20commit&color=2f81f7)](https://github.com/iamgasgass/actionsrunner/commits/main)
+[![Build iOS App](https://github.com/iamgasgass/ActionsRunner/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/iamgasgass/ActionsRunner/actions/workflows/build.yml)
+[![Ultimo commit](https://img.shields.io/github/last-commit/iamgasgass/ActionsRunner/main?style=flat&label=ultimo%20commit&color=2f81f7)](https://github.com/iamgasgass/ActionsRunner/commits/main)
 
 [![Piattaforma](https://img.shields.io/badge/piattaforma-iOS%20%7C%20iPadOS-000000?style=flat&logo=apple&logoColor=white)](#requisiti)
 [![iOS](https://img.shields.io/badge/iOS-17.0%2B-0a84ff?style=flat&logo=ios&logoColor=white)](#requisiti)
@@ -101,7 +101,7 @@ avere un Mac.
 
 ## Installazione
 
-1. Apri l'ultima run riuscita di **[Build iOS App](https://github.com/iamgasgass/actionsrunner/actions/workflows/build.yml)**.
+1. Apri l'ultima run riuscita di **[Build iOS App](https://github.com/iamgasgass/ActionsRunner/actions/workflows/build.yml)**.
 2. Scarica l'artifact **`ActionsRunner-unsigned-ipa`** (conservato 30 giorni) ed estrai
    `ActionsRunner-unsigned.ipa`.
 3. Installa l'IPA con **AltStore**, **SideStore**, **Sideloadly** o **TrollStore**. I primi tre lo firmano
