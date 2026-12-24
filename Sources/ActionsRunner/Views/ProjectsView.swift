@@ -40,7 +40,10 @@ struct ProjectsView: View {
                     .glassListRow()
             }
             .onDelete { idx in
-                for i in idx { store.delete(store.projects[i]) }
+                for project in idx.map({ store.projects[$0] }) {
+                    store.delete(project)
+                    OnDeviceEngine.shared.forget(project.id)
+                }
             }
 
             Button { showImporter = true } label: {

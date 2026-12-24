@@ -2,7 +2,7 @@ import Foundation
 
 /// Un progetto letto dal disco, pronto per essere compilato sul dispositivo.
 public struct AppProject: Sendable {
-    public enum Source: Equatable, Sendable {
+    public enum Source: Hashable, Sendable {
         case xcodeGen(String)
         case xcodeProject(String)
         /// Nessun file di progetto: i sorgenti sono stati trovati cercando `@main`.

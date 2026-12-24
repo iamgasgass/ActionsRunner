@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import OnDeviceKit
 import UIKit
+import os
 
 /// Il motore che compila sul dispositivo, accanto a quello che usa i runner di GitHub.
 @MainActor
@@ -141,7 +142,8 @@ final class BackgroundTime {
     private var id = UIBackgroundTaskIdentifier.invalid
 
     init(name: String) {
-        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in MainActor.assumeIsolated { self?.end() } }
+        // Riferimento forte: se nessuno chiama `end()` prima della scadenza, iOS chiuderebbe l'app.
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { MainActor.assumeIsolated { self.end() } }
     }
 
     func end() {

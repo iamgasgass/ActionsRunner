@@ -26,7 +26,7 @@ public struct BuildEnvironment: Equatable, Sendable {
 }
 
 public enum ToolchainInfo {
-    /// Versione del compilatore incluso. Va cambiata insieme a ToolchainKit (`scripts/ondevice/deps.json`).
+    /// Versione del compilatore incluso. Va cambiata insieme a ToolchainKit (`OnDevice/deps.json`).
     public static let swiftVersion = "swiftlang-6.4.2.1.9"
     /// Come mostrarla a schermo.
     public static let displayVersion = "Swift 6.4.2"

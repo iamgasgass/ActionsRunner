@@ -18,6 +18,12 @@ public struct SDKProblem: Equatable, Sendable {
     public let message: String
     public let action: Action
 
+    public init(title: String, message: String, action: Action) {
+        self.title = title
+        self.message = message
+        self.action = action
+    }
+
     public static func download(_ error: SDKDownloadError) -> SDKProblem {
         switch error {
         case .sessionExpired:
