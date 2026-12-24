@@ -134,7 +134,7 @@ final class OnDeviceBuildTests: XCTestCase {
         try write("\(catalog)/cuore.imageset/Contents.json", #"{"images": [{"idiom": "universal", "scale": "2x", "filename": "c.png"}], "properties": {"template-rendering-intent": "template"}}"#)
         try write("\(catalog)/cuore.imageset/c.png", png(20, .black))
         try write("\(catalog)/stella.imageset/Contents.json", #"{"images": [{"idiom": "universal", "filename": "s.svg"}]}"#)
-        try write("\(catalog)/stella.imageset/s.svg", #"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#f00"/></svg>"#)
+        try write("\(catalog)/stella.imageset/s.svg", ##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#f00"/></svg>"##)
         try write("\(catalog)/Gruppo/Contents.json", #"{"properties": {"provides-namespace": true}}"#)
         try write("\(catalog)/Gruppo/quadro.imageset/Contents.json", #"{"images": [{"idiom": "universal", "scale": "2x", "filename": "q.jpg"}]}"#)
         try write("\(catalog)/Gruppo/quadro.imageset/q.jpg", try XCTUnwrap(UIImage(data: png(30, .blue))?.jpegData(compressionQuality: 0.8)))
