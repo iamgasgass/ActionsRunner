@@ -25,6 +25,8 @@ enum AppPaths {
         return fm.fileExists(atPath: u.path, isDirectory: &d) && d.boolValue
     }
 
+    static func fileSize(_ url: URL) -> Int64 { ((try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0 }
+
     static func size(of url: URL) -> Int64 {
         ZipUtil.listFiles(in: url).reduce(Int64(0)) { acc, f in
             acc + Int64(((try? fm.attributesOfItem(atPath: f.url.path))?[.size] as? NSNumber)?.intValue ?? 0)

@@ -1,0 +1,236 @@
+import Foundation
+import Observation
+import OnDeviceKit
+import UIKit
+
+/// Il motore che compila sul dispositivo, accanto a quello che usa i runner di GitHub.
+@MainActor
+@Observable
+final class OnDeviceEngine {
+    static let shared = OnDeviceEngine()
+
+    let sdk: SDKManager
+    private(set) var builds: [UUID: LocalBuildModel] = [:]
+    /// Una compilazione interrotta dalla chiusura dell'app, da segnalare una volta.
+    var interrupted: BuildMarker?
+
+    /// Falso nelle build fatte senza ToolchainKit e su una copia dell'app incompleta.
+    let isAvailable: Bool
+    let host = HostEnvironment.current
+
+    nonisolated static let folders = BuildFolders(root: AppPaths.caches.appendingPathComponent("OnDevice", isDirectory: true))
+    nonisolated static let lock = EngineLock()
+    nonisolated static var output: URL { AppPaths.ensure(AppPaths.documents.appendingPathComponent("IPA", isDirectory: true)) }
+
+    @ObservationIgnored private let layout: ToolchainLayout
+
+    private init() {
+        let main = Bundle.main
+        let resources = main.resourceURL ?? main.bundleURL
+        let locator = SDKLocator(sdkRoot: SDKLocator.defaultRoot(), bundleResources: resources)
+        layout = ToolchainLayout(resources: resources, frameworks: main.privateFrameworksURL ?? main.bundleURL.appendingPathComponent("Frameworks"),
+                                 sdks: locator, runtimeCache: AppPaths.caches)
+        sdk = SDKManager(locator: locator, resources: resources)
+        isAvailable = ToolchainBridge.toolchain != nil && layout.missingParts().isEmpty
+        interrupted = BuildMarker.takeInterrupted(Self.folders)
+    }
+
+    var isBuilding: Bool { builds.values.contains { $0.isRunning } }
+
+    func model(for project: Project) -> LocalBuildModel {
+        if let model = builds[project.id] { return model }
+        let model = LocalBuildModel()
+        builds[project.id] = model
+        return model
+    }
+
+    nonisolated static func loader(for project: Project) -> ProjectLoader {
+        ProjectLoader(root: project.repoURL) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
+    }
+
+    func start(_ project: Project, source: AppProject.Source?, target: String, configuration: String) {
+        let model = model(for: project)
+        guard !model.isRunning, let toolchain = ToolchainBridge.toolchain else { return }
+        // Il compilatore usa stato globale del processo: una compilazione alla volta.
+        guard Self.lock.acquire() else {
+            model.fail("È già in corso un'altra compilazione o un'operazione sull'SDK.")
+            return
+        }
+        model.begin()
+        if let free = Self.availableMemory(), free < 900 << 20 {
+            model.add("Memoria disponibile per l'app: \(free >> 20) MB. Con progetti grandi iOS potrebbe chiuderla: chiudi le altre app prima di compilare.", .warning)
+        }
+        let layout = layout, folders = Self.folders
+        let stamps = ToolchainInfo.stamps(info: Bundle.main.infoDictionary ?? [:], executable: Bundle.main.executableURL, resources: Bundle.main.resourceURL,
+                                          frameworks: Bundle.main.privateFrameworksURL)
+        let packages = GitHubPackageSource(token: Keychain.get(GitHubAPI.tokenAccount))
+        let projectID = project.id.uuidString
+        let previousIdle = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        let background = BackgroundTime(name: "Compilazione")
+
+        model.task = Task.detached(priority: .userInitiated) { [weak model] in
+            let builder = ProjectBuilder(toolchain: toolchain, layout: layout, folders: folders, source: packages,
+                                         compilerID: ToolchainInfo.compilerID(stamps: stamps)) { event in
+                DispatchQueue.main.async { MainActor.assumeIsolated { model?.receive(event) } }
+            }
+            let result: Result<BuildOutput, Error>
+            do {
+                let loaded = try OnDeviceEngine.loader(for: project).load(source, configuration: configuration)
+                result = .success(try await builder.build(BuildRequest(project: loaded, target: target, configuration: configuration, workID: projectID,
+                                                                       output: OnDeviceEngine.output)))
+            } catch { result = .failure(error) }
+            OnDeviceEngine.lock.release()
+            // Passa dalla stessa coda degli eventi, così l'esito arriva dopo l'ultima riga di log.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    model?.finish(result)
+                    UIApplication.shared.isIdleTimerDisabled = previousIdle
+                    background.end()
+                }
+            }
+        }
+    }
+
+    func forget(_ project: UUID) {
+        guard builds[project]?.isRunning != true else { return }
+        builds[project] = nil
+    }
+
+    /// Cancella pacchetti e moduli compilati. L'SDK resta: si rimuove dalla sua schermata.
+    func clearCaches() -> Int64 {
+        guard Self.lock.acquire() else { return 0 }
+        defer { Self.lock.release() }
+        let size = AppPaths.size(of: Self.folders.root)
+        try? FileManager.default.removeItem(at: Self.folders.root)
+        return size
+    }
+
+    private static func availableMemory() -> Int? {
+        #if targetEnvironment(simulator)
+        nil
+        #else
+        let free = os_proc_available_memory()
+        return free > 0 ? free : nil
+        #endif
+    }
+}
+
+/// Esclude a vicenda le compilazioni e le modifiche all'SDK.
+final class EngineLock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held = false
+
+    var isHeld: Bool { lock.withLock { held } }
+    func acquire() -> Bool { lock.withLock { if held { return false }; held = true; return true } }
+    func release() { lock.withLock { held = false } }
+
+    var gate: ToolchainGate {
+        ToolchainGate(isBusy: { self.isHeld }, runExclusive: { body in
+            guard self.acquire() else { return false }
+            defer { self.release() }
+            body()
+            return true
+        })
+    }
+}
+
+/// Tempo extra in background: basta per finire una compilazione breve o consegnare un IPA.
+@MainActor
+final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in MainActor.assumeIsolated { self?.end() } }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
+/// Stato e log di una compilazione, per l'interfaccia.
+@MainActor
+@Observable
+final class LocalBuildModel {
+    enum State: Equatable { case idle, running, succeeded(BuildOutput), failed(String), cancelled }
+
+    private(set) var state = State.idle
+    private(set) var stage = BuildStage.prepare
+    private(set) var log: [LogLine] = []
+    private(set) var diagnostics: [OnDeviceKit.Diagnostic] = []
+    private(set) var startedAt: Date?
+    private(set) var finishedAt: Date?
+    @ObservationIgnored fileprivate var task: Task<Void, Never>?
+    private static let maxLines = 5_000
+
+    var isRunning: Bool { state == .running }
+    private(set) var isCancelling = false
+
+    fileprivate func begin() {
+        state = .running
+        stage = .prepare
+        log = []
+        diagnostics = []
+        startedAt = Date()
+        finishedAt = nil
+        isCancelling = false
+    }
+
+    /// Il compilatore non si può interrompere a metà di un modulo: ci si ferma appena finisce quello in corso.
+    func cancel() {
+        guard isRunning else { return }
+        isCancelling = true
+        task?.cancel()
+    }
+
+    fileprivate func fail(_ message: String) { state = .failed(message) }
+
+    fileprivate func receive(_ event: BuildEvent) {
+        switch event {
+        case .stage(let next):
+            stage = next
+            add(next.title, .section)
+        case .log(let text): text.split(whereSeparator: \.isNewline).forEach { add(String($0), $0.contains(": error:") ? .error : .output) }
+        case .warning(let text): add(text, .warning)
+        case .diagnostics(let list): diagnostics += list
+        }
+    }
+
+    fileprivate func add(_ text: String, _ kind: LogLine.Kind) {
+        guard log.count < Self.maxLines else { return }
+        log.append(LogLine(id: log.count, text: text, kind: kind, date: Date()))
+    }
+
+    fileprivate func finish(_ result: Result<BuildOutput, Error>) {
+        finishedAt = Date()
+        task = nil
+        switch result {
+        case .success(let output):
+            state = .succeeded(output)
+            add("Creato \(output.ipa.lastPathComponent)", .notice)
+        case .failure(is CancellationError):
+            state = .cancelled
+            add("Annullata.", .info)
+        case .failure(let error):
+            let message = OnDeviceError.describe(error)
+            state = .failed(message)
+            add(message, .error)
+        }
+    }
+}
+
+extension OnDeviceKit.Node {
+    init(_ value: JSONValue) {
+        switch value {
+        case .null: self = .null
+        case .bool(let v): self = .bool(v)
+        case .number(let v): self = .number(v)
+        case .string(let v): self = .string(v)
+        case .array(let v): self = .array(v.map(Self.init))
+        case .object(let v): self = .dictionary(Dictionary(v.pairs.map { ($0.key, Self($0.value)) }, uniquingKeysWith: { _, last in last }))
+        }
+    }
+}

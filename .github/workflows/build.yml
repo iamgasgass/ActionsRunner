@@ -229,8 +229,24 @@ jobs:
           device=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
           found = [(r, d["udid"]) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone")]
           print(max(found)[1])')
+          xcrun simctl boot "$device" || true
           xcodebuild test -project "$PROJECT" -scheme "$SCHEME" -destination "id=$device" \
             -resultBundlePath build/test.xcresult CODE_SIGN_IDENTITY=- | tee build/test.log | grep -E "error:|warning: |ONDEVICE|Test Case|Executed|\*\*"
+
+      - name: L'IPA per dispositivo si può firmare e aprire in LiveContainer
+        run: python3 -I OnDevice/check-ipa.py "$RUNNER_TEMP/ondevice-output/device.ipa"
+
+      - name: L'app compilata si avvia nel simulatore
+        run: |
+          device=$(xcrun simctl list devices booted -j | python3 -I -c 'import json,sys; print([d["udid"] for ds in json.load(sys.stdin)["devices"].values() for d in ds][0])')
+          mkdir -p "$RUNNER_TEMP/app"
+          unzip -q "$RUNNER_TEMP/ondevice-output/simulator.ipa" -d "$RUNNER_TEMP/app"
+          xcrun simctl install "$device" "$RUNNER_TEMP"/app/Payload/*.app
+          xcrun simctl launch "$device" it.prova.demo
+          result="$(xcrun simctl get_app_container "$device" it.prova.demo data)/Documents/esito.txt"
+          for _ in $(seq 20); do [ -s "$result" ] && break; sleep 1; done
+          cat "$result"
+          grep -q "TUTTO OK" "$result"
 
       - name: Log dei test
         if: failure()

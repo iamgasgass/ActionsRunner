@@ -139,6 +139,15 @@ struct ProjectDetailView: View {
                 }
                 .glassSection()
 
+                VStack(alignment: .leading, spacing: 14) {
+                    GlassSectionHeading(title: "Sul dispositivo", subtitle: "Compila l'app direttamente qui, senza runner né Mac.", symbol: "cpu")
+                    NavigationLink { LocalBuildView(project: project) } label: {
+                        Label("Compila sul dispositivo", systemImage: "hammer")
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                }
+                .glassSection()
+
                 GlassListHeader(title: "Workflow", count: workflows.count, symbol: "gearshape.2.fill")
 
                 if workflows.isEmpty && loadErrors.isEmpty {

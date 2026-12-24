@@ -1,0 +1,268 @@
+import Network
+import OnDeviceKit
+import UIKit
+import XCTest
+@testable import ActionsRunner
+
+/// Dal progetto all'IPA con il compilatore vero, nel processo del test. In CI l'IPA per dispositivo passa poi da
+/// `OnDevice/check-ipa.py` e l'app per il simulatore viene installata e avviata.
+final class OnDeviceBuildTests: XCTestCase {
+    private var work: URL!
+
+    override func setUpWithError() throws {
+        work = FileManager.default.temporaryDirectory.appendingPathComponent("build-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws { try FileManager.default.removeItem(at: work) }
+
+    private func write(_ path: String, _ text: String) throws { try write(path, Data(text.utf8)) }
+    private func write(_ path: String, _ data: Data) throws {
+        let url = work.appendingPathComponent("repo/\(path)")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url)
+    }
+
+    private func png(_ side: CGFloat, _ color: UIColor) -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { color.setFill(); $0.fill(CGRect(x: 0, y: 0, width: side, height: side)) }
+    }
+
+    private func writeDemo() throws {
+        try write("project.yml", """
+        name: Demo
+        options:
+          bundleIdPrefix: it.prova
+          deploymentTarget:
+            iOS: "17.0"
+        packages:
+          Locale:
+            path: Pacchetti/Locale
+          Algorithms:
+            url: https://github.com/apple/swift-algorithms
+            from: 1.2.0
+        targets:
+          Demo:
+            type: application
+            platform: iOS
+            sources: [App]
+            info:
+              path: App/Info.plist
+              properties:
+                UILaunchScreen: {}
+            settings:
+              PRODUCT_BUNDLE_IDENTIFIER: it.prova.demo
+              SWIFT_VERSION: 6.0
+              ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+            dependencies:
+              - target: Nucleo
+              - package: Locale
+              - package: Algorithms
+          Nucleo:
+            type: framework
+            platform: iOS
+            sources: [Nucleo]
+        """)
+        // All'avvio l'app verifica le proprie risorse e scrive l'esito, che la CI legge.
+        try write("App/App.swift", """
+        import Algorithms
+        import Locale
+        import Nucleo
+        import SwiftUI
+
+        @Observable @MainActor final class Modello { var tocchi = 0 }
+
+        @main struct Demo: App {
+            @State private var modello = Modello()
+            init() { Controllo.esegui() }
+            var body: some Scene {
+                WindowGroup {
+                    VStack {
+                        Image(.cuore)
+                        Image("stella")
+                        Image(.Gruppo.quadro)
+                        Text("saluto").foregroundStyle(Color("Sfondo"))
+                        Text(saluto(nome: "x")).foregroundStyle(Color(.sfondo)).background(.sfondo)
+                        Button("Tocchi: \\(modello.tocchi)") { modello.tocchi += 1 }
+                    }
+                }
+            }
+        }
+
+        @MainActor enum Controllo {
+            static func esegui() {
+                var errori: [String] = []
+                func verifica(_ ok: Bool, _ nome: String) { if !ok { errori.append(nome) } }
+                verifica(UIImage(named: "stella")?.size.width == 20, "stella")
+                verifica(UIImage(resource: .cuore).size.width == 10, "cuore")
+                verifica(UIImage(named: "Gruppo/quadro") != nil, "quadro")
+                verifica(UIColor(named: "Sfondo") != nil && UIColor(named: "Niente") == nil, "colori")
+                verifica(UIColor(resource: .sfondo).resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)) != UIColor.sfondo.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)), "colore scuro")
+                verifica(String(localized: "saluto") != "saluto", "testi")
+                verifica(testoRisorsa() == "dentro il pacchetto", "risorsa del pacchetto")
+                verifica(Array([1, 2, 3].adjacentPairs()).count == 2, "algorithms")
+                verifica(Bundle.main.url(forResource: "dati", withExtension: "json") != nil, "dati")
+                let esito = errori.isEmpty ? "TUTTO OK" : "ERRORI: " + errori.joined(separator: ", ")
+                try? esito.write(to: URL.documentsDirectory.appending(path: "esito.txt"), atomically: true, encoding: .utf8)
+            }
+        }
+
+        #Preview { Text("ciao") }
+        """)
+        try write("App/dati.json", "{}")
+        try write("App/Localizable.xcstrings", """
+        {"sourceLanguage": "it", "version": "1.0", "strings": {"saluto": {"localizations": {
+          "it": {"stringUnit": {"state": "translated", "value": "Ciao"}}, "en": {"stringUnit": {"state": "translated", "value": "Hello"}}}}}}
+        """)
+        try write("Nucleo/Nucleo.swift", "public func saluto(nome: String) -> String { \"Ciao \\(nome)\" }")
+        try write("Pacchetti/Locale/Package.swift", """
+        // swift-tools-version: 5.9
+        import PackageDescription
+        let package = Package(name: "Locale", platforms: [.iOS(.v17)], products: [.library(name: "Locale", targets: ["Locale"])],
+                              targets: [.target(name: "Locale", resources: [.process("testo.txt")])])
+        """)
+        try write("Pacchetti/Locale/Sources/Locale/L.swift", """
+        import Foundation
+        public func testoRisorsa() -> String? { Bundle.module.url(forResource: "testo", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } }
+        """)
+        try write("Pacchetti/Locale/Sources/Locale/testo.txt", "dentro il pacchetto")
+
+        let catalog = "App/Assets.xcassets"
+        try write("\(catalog)/AppIcon.appiconset/Contents.json", #"{"images": [{"idiom": "universal", "platform": "ios", "size": "1024x1024", "filename": "icona.png"}]}"#)
+        try write("\(catalog)/AppIcon.appiconset/icona.png", png(1024, .systemRed))
+        try write("\(catalog)/cuore.imageset/Contents.json", #"{"images": [{"idiom": "universal", "scale": "2x", "filename": "c.png"}], "properties": {"template-rendering-intent": "template"}}"#)
+        try write("\(catalog)/cuore.imageset/c.png", png(20, .black))
+        try write("\(catalog)/stella.imageset/Contents.json", #"{"images": [{"idiom": "universal", "filename": "s.svg"}]}"#)
+        try write("\(catalog)/stella.imageset/s.svg", #"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="#f00"/></svg>"#)
+        try write("\(catalog)/Gruppo/Contents.json", #"{"properties": {"provides-namespace": true}}"#)
+        try write("\(catalog)/Gruppo/quadro.imageset/Contents.json", #"{"images": [{"idiom": "universal", "scale": "2x", "filename": "q.jpg"}]}"#)
+        try write("\(catalog)/Gruppo/quadro.imageset/q.jpg", try XCTUnwrap(UIImage(data: png(30, .blue))?.jpegData(compressionQuality: 0.8)))
+        try write("\(catalog)/Sfondo.colorset/Contents.json", #"""
+        {"colors": [{"idiom": "universal", "color": {"color-space": "srgb", "components": {"red": "1", "green": "0.5", "blue": "0x20", "alpha": "1.000"}}},
+         {"idiom": "universal", "appearances": [{"appearance": "luminosity", "value": "dark"}], "color": {"platform": "ios", "reference": "systemBlueColor"}}]}
+        """#)
+    }
+
+    private func build(_ platform: BuildPlatform, _ configuration: String) async throws -> BuildOutput {
+        let toolchain = try XCTUnwrap(ToolchainBridge.toolchain)
+        let layout = try OnDeviceTestSupport.layout()
+        let loader = ProjectLoader(root: work.appendingPathComponent("repo")) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
+        let started = Date()
+        let builder = ProjectBuilder(toolchain: toolchain, layout: layout, folders: BuildFolders(root: work.appendingPathComponent("cache")),
+                                     source: GitHubPackageSource(token: nil), compilerID: "test") { event in
+            switch event {
+            case .stage(let stage): print("ONDEVICE \(platform) \(stage) +\(Int(Date().timeIntervalSince(started)))s")
+            case .log(let text): print("ONDEVICE   \(text)")
+            case .warning(let text): print("ONDEVICE   avviso: \(text)")
+            case .diagnostics(let list): list.forEach { print("ONDEVICE   \($0.severity) \($0.file ?? "?"):\($0.line) \($0.message)") }
+            }
+        }
+        let output = try await builder.build(BuildRequest(project: try loader.load(configuration: configuration), target: "Demo", configuration: configuration,
+                                                          platform: platform, workID: "\(platform)", output: work.appendingPathComponent("out-\(platform)")))
+        print("ONDEVICE \(platform) finito in \(Date().timeIntervalSince(started))s")
+        if let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
+            let target = URL(fileURLWithPath: folder).appendingPathComponent("\(platform).ipa")
+            try? FileManager.default.removeItem(at: target)
+            try FileManager.default.copyItem(at: output.ipa, to: target)
+        }
+        return output
+    }
+
+    func testBuildsACompleteAppForTheSimulator() async throws {
+        _ = try OnDeviceTestSupport.layout()
+        try writeDemo()
+        let output = try await build(.simulator, "Debug")
+        XCTAssertEqual(output.bundleIdentifier, "it.prova.demo")
+        for name in ["AppIcon60x60@2x.png", "cuore@2x.png", "stella@3x.png", "Gruppo/quadro@2x.png", "it.lproj/Localizable.strings", "Locale_Locale.bundle/testo.txt"] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: output.app.appendingPathComponent(name).path), "manca \(name)")
+        }
+    }
+
+    func testBuildsAnIPAForTheDevice() async throws {
+        _ = try OnDeviceTestSupport.layout()
+        try writeDemo()
+        _ = try await build(.device, "Release")
+    }
+
+    func testReportsErrorsFromTheRealCompiler() async throws {
+        _ = try OnDeviceTestSupport.layout()
+        try write("App/Main.swift", "import SwiftUI\n@main struct A: App { var body: some Scene { WindowGroup { Text(mancante) } } }")
+        try write("project.yml", "name: X\ntargets:\n  Demo:\n    type: application\n    platform: iOS\n    sources: [App]\n    settings: {PRODUCT_BUNDLE_IDENTIFIER: it.x}")
+        do {
+            _ = try await build(.simulator, "Debug")
+            XCTFail("doveva fallire")
+        } catch { XCTAssertEqual(error as? BuildFailure, .compiler(module: "Demo", errors: 1)) }
+        // Dopo un errore il compilatore deve restare utilizzabile.
+        try write("App/Main.swift", "import SwiftUI\n@main struct A: App { var body: some Scene { WindowGroup { Text(\"ok\") } } }")
+        _ = try await build(.simulator, "Debug")
+    }
+
+    func testImportsTheSDKFromAZip() async throws {
+        guard let zip = ProcessInfo.processInfo.environment["ONDEVICE_SDK_ZIP"] else { throw XCTSkip("ONDEVICE_SDK_ZIP non impostata") }
+        let resources = try XCTUnwrap(Bundle.main.resourceURL), root = work.appendingPathComponent("SDK")
+        let locator = SDKLocator(sdkRoot: root, bundleResources: work)
+        let manager = await SDKManager(locator: locator, resources: resources)
+        await manager.importZip(URL(fileURLWithPath: zip))
+        while await manager.activity != .none { try await Task.sleep(for: .milliseconds(200)) }
+        let problem = await manager.problem, version = await manager.installedVersion
+        XCTAssertNil(problem)
+        XCTAssertEqual(version, "27.2")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try locator.sdkPath(for: "iphoneos") + "/SDKSettings.json"))
+    }
+
+    func testBundledIndexesMatchTheirPins() async throws {
+        let resources = try XCTUnwrap(Bundle.main.resourceURL)
+        guard ToolchainBridge.toolchain != nil else { throw XCTSkip("senza ToolchainKit") }
+        for pin in SDKCatalog.iphoneos {
+            let index = try await SDKIndexLoader(bundled: FileIndexSource(url: resources.appendingPathComponent("SDKIndex/\(pin.resourceName).json")), remote: nil, pin: pin).load()
+            XCTAssertEqual(index.xip.url.scheme, "https")
+        }
+    }
+
+    func testServesTheIPAOnlyOnItsPath() async throws {
+        let file = work.appendingPathComponent("La mia app.ipa")
+        let content = Data((0..<700_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        try content.write(to: file)
+        let server = try IPAServer(file: file)
+        let port = try await server.start()
+        defer { server.stop() }
+        let good = try await fetch(port, "/La%20mia%20app.ipa")
+        XCTAssertTrue(good.starts(with: Data("HTTP/1.1 200 OK\r\n".utf8)))
+        XCTAssertEqual(good.suffix(content.count), content)
+        let bad = try await fetch(port, "/../altro")
+        XCTAssertTrue(bad.starts(with: Data("HTTP/1.1 404".utf8)))
+    }
+
+    private func fetch(_ port: UInt16, _ path: String) async throws -> Data {
+        let connection = NWConnection(host: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: port)), using: .tcp)
+        connection.start(queue: .global())
+        defer { connection.cancel() }
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            connection.send(content: Data("GET \(path) HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".utf8), completion: .contentProcessed { error in
+                if let error { done.resume(throwing: error) } else { done.resume() }
+            })
+        }
+        var all = Data()
+        while true {
+            let (data, finished) = try await withCheckedThrowingContinuation { (done: CheckedContinuation<(Data, Bool), Error>) in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, finished, error in
+                    if let error { done.resume(throwing: error) } else { done.resume(returning: (data ?? Data(), finished)) }
+                }
+            }
+            all += data
+            if finished { return all }
+        }
+    }
+}
+
+enum OnDeviceTestSupport {
+    /// Le parti del compilatore dentro l'app e gli SDK indicati dalla CI.
+    static func layout() throws -> ToolchainLayout {
+        guard let path = ProcessInfo.processInfo.environment["ONDEVICE_SDKS"] else { throw XCTSkip("ONDEVICE_SDKS non impostata") }
+        let main = Bundle.main
+        return ToolchainLayout(resources: try XCTUnwrap(main.resourceURL), frameworks: try XCTUnwrap(main.privateFrameworksURL),
+                               sdks: SDKLocator(sdkRoot: FileManager.default.temporaryDirectory.appendingPathComponent("nessuno"), bundleResources: URL(fileURLWithPath: path)),
+                               runtimeCache: FileManager.default.temporaryDirectory)
+    }
+}

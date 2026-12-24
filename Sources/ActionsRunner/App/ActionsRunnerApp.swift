@@ -23,6 +23,7 @@ struct ActionsRunnerApp: App {
 
 struct RootView: View {
     @State private var selection = 0
+    @State private var engine = OnDeviceEngine.shared
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
 
     var body: some View {
@@ -43,6 +44,11 @@ struct RootView: View {
             .tint(Color.glassInk)
         }
         .onAppear { AppAppearance.apply(appearance) }
+        .alert("Compilazione interrotta", isPresented: Binding(get: { engine.interrupted != nil }, set: { if !$0 { engine.interrupted = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("L'app si è chiusa mentre compilava \(engine.interrupted?.step ?? "") di \(engine.interrupted?.project ?? ""), probabilmente per la memoria. Chiudi le altre app e riprova: i moduli già compilati non si rifanno.")
+        }
         .onChange(of: appearance) { _, newValue in AppAppearance.apply(newValue) }
     }
 }

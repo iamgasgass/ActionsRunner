@@ -61,6 +61,13 @@ struct SettingsView: View {
             .glassSection()
 
             VStack(alignment: .leading, spacing: 14) {
+                GlassSectionHeading(title: "Motore sul dispositivo", subtitle: engineStatus, symbol: "cpu")
+                NavigationLink { SDKSettingsView() } label: { Label("Gestisci l'SDK di iOS", systemImage: "square.stack.3d.up") }
+                    .buttonStyle(LiquidGlassButtonStyle())
+            }
+            .glassSection()
+
+            VStack(alignment: .leading, spacing: 14) {
                 GlassSectionHeading(title: "Aspetto", subtitle: "Segui l'iPhone oppure scegli chiaro o scuro.",
                                     symbol: appearance.symbol)
                 Picker("Aspetto", selection: $appearance) {
@@ -80,7 +87,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 GlassSectionHeading(title: "Manutenzione", subtitle: "Libera spazio sul dispositivo.", symbol: "wrench.and.screwdriver")
                 Button { clearCaches() } label: {
-                    Label("Elimina artifact scaricati e file temporanei", systemImage: "trash")
+                    Label("Elimina artifact, moduli compilati e file temporanei", systemImage: "trash")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(LiquidGlassButtonStyle())
@@ -89,7 +96,8 @@ struct SettingsView: View {
                 }
                 GlassDivider()
                 GlassDetailRow(title: "Versione", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0", symbol: "info.circle")
-                GlassDetailRow(title: "Dipendenze esterne", value: "nessuna", symbol: "shippingbox")
+                NavigationLink { LicensesView() } label: { Label("Licenze e codice di terze parti", systemImage: "doc.text") }
+                    .buttonStyle(LiquidGlassButtonStyle())
             }
             .glassSection()
         }
@@ -98,9 +106,15 @@ struct SettingsView: View {
         .onAppear { connected = GitHubAPI.stored != nil }
     }
 
+    private var engineStatus: String {
+        let engine = OnDeviceEngine.shared
+        guard engine.isAvailable else { return "Non incluso in questa copia dell'app." }
+        return engine.sdk.installedVersion.map { "Pronto · SDK iOS \($0)" } ?? "Compila le app qui: manca l'SDK di iOS."
+    }
+
     private func clearCaches() {
         let fm = FileManager.default
-        var freed: Int64 = 0
+        var freed = OnDeviceEngine.shared.clearCaches()
         for dir in [AppPaths.cloudArtifacts, AppPaths.temp] {
             freed += AppPaths.size(of: dir)
             try? fm.removeItem(at: dir)

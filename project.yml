@@ -82,6 +82,7 @@ targets:
             LSItemContentTypes:
               - public.zip-archive
               - com.pkware.zip-archive
+        LSApplicationQueriesSchemes: [livecontainer, livecontainer2, livecontainer3]
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
     settings:

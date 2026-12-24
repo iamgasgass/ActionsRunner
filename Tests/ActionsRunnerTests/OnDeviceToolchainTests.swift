@@ -5,18 +5,9 @@ import OnDeviceKit
 /// Prove con il compilatore vero, in-process, nel simulatore. Usano l'SDK dell'Xcode che esegue i test, passato in CI con
 /// `TEST_RUNNER_ONDEVICE_SDKS` (una cartella con `SDK/iphonesimulator` e `SDK/iphoneos`); senza, si saltano.
 final class OnDeviceToolchainTests: XCTestCase {
-    private func layout() throws -> ToolchainLayout {
-        guard let path = ProcessInfo.processInfo.environment["ONDEVICE_SDKS"] else { throw XCTSkip("ONDEVICE_SDKS non impostata") }
-        let main = Bundle.main
-        return ToolchainLayout(resources: try XCTUnwrap(main.resourceURL), frameworks: try XCTUnwrap(main.privateFrameworksURL),
-                               sdks: SDKLocator(sdkRoot: FileManager.default.temporaryDirectory.appendingPathComponent("nessuno"),
-                                                bundleResources: URL(fileURLWithPath: path)),
-                               runtimeCache: FileManager.default.temporaryDirectory)
-    }
-
     func testCompilerAndLinkerRunInProcess() throws {
         let toolchain = try XCTUnwrap(ToolchainBridge.toolchain, "ToolchainKit non è collegato")
-        let layout = try layout()
+        let layout = try OnDeviceTestSupport.layout()
         XCTAssertEqual(layout.missingParts(), [])
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("toolchain-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
