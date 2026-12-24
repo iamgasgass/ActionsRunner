@@ -104,9 +104,11 @@ public enum BuildArgs {
 
     /// `-headerpad_max_install_names` lascia lo spazio con cui LiveContainer inserisce i suoi load command.
     public static func link(objects: [String], output: String, extra: [String] = [], frameworks: [String] = [], libraries: [String] = [],
-                            weakFrameworks: [String] = [], env: BuildEnvironment) -> [String] {
+                            weakFrameworks: [String] = [], isExtension: Bool = false, env: BuildEnvironment) -> [String] {
         ["-arch", "arm64", "-platform_version", env.linkPlatform, env.minOS, env.sdkVersion,
          "-syslibroot", env.sdk, "-L\(env.sdk)/usr/lib/swift", "-rpath", "/usr/lib/swift", "-rpath", "@executable_path/Frameworks"]
+            // Un'estensione usa anche i framework dell'app che la contiene.
+            + (isExtension ? ["-rpath", "@executable_path/../../Frameworks", "-application_extension"] : [])
             + objects + extra
             + frameworks.flatMap { ["-framework", $0] } + weakFrameworks.flatMap { ["-weak_framework", $0] } + libraries.map { "-l\($0)" }
             + ["-lSystem", env.clangRuntime, "-fixup_chains", "-headerpad_max_install_names", "-adhoc_codesign", "-o", output]

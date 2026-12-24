@@ -1,6 +1,6 @@
 import Foundation
 
-/// Lo script del progetto che crea un framework binario, e il workflow che lo esegue su un Mac di GitHub.
+/// Lo script del progetto che crea un framework binario.
 ///
 /// Spesso il framework nasce da codice Rust, C o Go: i loro compilatori non girano su iPhone. Lo si crea una volta su GitHub e poi
 /// si riusa per tutte le compilazioni sul dispositivo.
@@ -34,58 +34,9 @@ public struct BinaryRecipe: Equatable, Sendable {
 
     /// Nome e percorso finiscono in un workflow: solo caratteri innocui.
     private static func isPlain(_ text: String) -> Bool { text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "/._-+ ".contains($0)) } }
-
-    /// - runner: l'etichetta del runner macOS usata dai workflow del progetto.
-    public func workflow(for names: [String], runner: String?) -> String {
-        // Solo etichette semplici: il testo finisce in un file YAML.
-        let label = runner.flatMap { $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-._".contains($0)) } && !$0.isEmpty ? $0 : nil } ?? "macos-latest"
-        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let variables = environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value) " }.joined()
-        let rust = !usesRust ? "" : """
-              - name: Prepara Rust
-                run: |
-                  command -v rustup > /dev/null || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
-                  rustup show active-toolchain > /dev/null 2>&1 || rustup default stable
-                  rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-
-        """
-        return """
-        # Creato da ActionsRunner: produce i framework che il motore sul dispositivo non può compilare.
-        name: Framework per ActionsRunner
-        on:
-          push:
-            branches: [\(Self.branch)]
-        permissions:
-          contents: read
-        jobs:
-          frameworks:
-            name: Crea i framework
-            runs-on: \(label)
-            timeout-minutes: 120
-            steps:
-              - uses: actions/checkout@v6
-        \(rust)      - name: Esegui lo script del progetto
-                run: \(variables)bash \(quoted("./" + script))
-              - name: Raccogli i framework
-                run: |
-                  mkdir -p "$RUNNER_TEMP/frameworks"
-                  for name in \(names.map(quoted).joined(separator: " ")); do
-                    found=$(find . -name "$name" -not -path './.git/*' -prune | head -1)
-                    [ -n "$found" ] || { echo "::error::Lo script non ha creato $name"; exit 1; }
-                    ditto "$found" "$RUNNER_TEMP/frameworks/$name"
-                  done
-              - uses: actions/upload-artifact@v6
-                with:
-                  name: \(Self.artifact)
-                  path: ${{ runner.temp }}/frameworks
-                  if-no-files-found: error
-                  retention-days: 7
-
-        """
-    }
 }
 
-/// I framework creati o importati per un progetto, tenuti fuori dai suoi file.
+/// I framework importati a mano per un progetto, tenuti fuori dai suoi file.
 public struct BinaryStore: Sendable {
     public let folder: URL
     public init(folder: URL) { self.folder = folder }
@@ -103,12 +54,6 @@ public struct BinaryStore: Sendable {
     }
 
     public func remove(_ name: String) throws { try FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
-
-    /// L'esecuzione su GitHub da cui è arrivata l'ultima importazione, per non ripeterla.
-    public var importedRun: Int? {
-        get { (try? String(contentsOf: folder.appendingPathComponent(".run"), encoding: .utf8)).flatMap { Int($0) } }
-        nonmutating set { try? newValue.map(String.init)?.write(to: folder.appendingPathComponent(".run"), atomically: true, encoding: .utf8) }
-    }
 
     /// Prende da `directory` i framework in `names`, a qualunque profondità, dopo averli controllati.
     public func install(_ names: [String], from directory: URL) throws {

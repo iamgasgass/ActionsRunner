@@ -1,0 +1,64 @@
+{
+  "app" : {
+    "assets" : "adb21d1a8f1c5b7d788598c19484abe44cdb002ffa01bcfc664b0750f74c1f14",
+    "infoKeys" : [
+      "CFBundleDevelopmentRegion",
+      "CFBundleDisplayName",
+      "CFBundleDocumentTypes",
+      "CFBundleExecutable",
+      "CFBundleIdentifier",
+      "CFBundleInfoDictionaryVersion",
+      "CFBundleName",
+      "CFBundlePackageType",
+      "CFBundleShortVersionString",
+      "CFBundleSupportedPlatforms",
+      "CFBundleVersion",
+      "DTPlatformName",
+      "DTPlatformVersion",
+      "DTSDKName",
+      "ITSAppUsesNonExemptEncryption",
+      "LSApplicationQueriesSchemes",
+      "LSRequiresIPhoneOS",
+      "LSSupportsOpeningDocumentsInPlace",
+      "MinimumOSVersion",
+      "NSAppTransportSecurity",
+      "UIApplicationSceneManifest",
+      "UIDeviceFamily",
+      "UIFileSharingEnabled",
+      "UILaunchScreen",
+      "UISupportedInterfaceOrientations",
+      "UISupportedInterfaceOrientations~ipad"
+    ],
+    "intents" : "",
+    "outputs" : [
+      "LICENSE",
+      "NOTICE"
+    ],
+    "resources" : "",
+    "scripts" : [
+      "Motore sul dispositivo"
+    ]
+  },
+  "companions" : [
+
+  ],
+  "extensions" : {
+
+  },
+  "files" : [
+    "OnDevice/build/ToolchainKit.xcframework"
+  ],
+  "folders" : [
+    "Sources/ActionsRunner"
+  ],
+  "modules" : [
+
+  ],
+  "optional" : [
+
+  ],
+  "platform" : "iphoneos",
+  "product" : "ActionsRunner",
+  "target" : "ActionsRunner",
+  "version" : 1
+}

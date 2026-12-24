@@ -1,11 +1,11 @@
 import Foundation
 
-/// Lo stato di una singola compilazione. I passi vanno chiamati nell'ordine usato da `ProjectBuilder`.
+/// Lo stato della compilazione di un'app o di una sua estensione. I passi vanno chiamati nell'ordine usato da `ProjectBuilder`.
 struct BuildJob {
     private struct Module {
         let target: ProjectTarget
         let sourceRoot: URL
-        let options: SwiftModuleOptions
+        var options: SwiftModuleOptions
         var catalogs: [AssetCatalog] = []
         var generated: [URL] = []
         var binaries: [ResolvedBinary] = []
@@ -26,12 +26,15 @@ struct BuildJob {
     private var packages = PackageBuildPlan(steps: [])
     private var assets = AssetRenderer.Output()
     private var objects: [String] = []
+    /// Le estensioni da compilare e mettere nell'app.
+    private(set) var extensions: [ProjectTarget] = []
+    /// Come sono adesso i file da cui dipende ciò che è stato preparato su GitHub.
+    private var current = PreparationRequest.Part()
+    private var isExtension: Bool { app.kind == .appExtension }
     private var executable: URL { work.appendingPathComponent("link/app") }
 
-    init(request: BuildRequest, work: URL, tools: ToolRunner, folders: BuildFolders, compilerID: String, report: @escaping ProjectBuilder.Report) throws {
-        guard let app = request.project.targets.first(where: { $0.name == request.target }) else { throw OnDeviceError("Il target \(request.target) non esiste.") }
-        guard app.kind == .app else { throw OnDeviceError("\(app.name) non è un'app.") }
-        self.request = request; self.app = app; self.work = work; self.tools = tools; self.folders = folders
+    init(request: BuildRequest, target: ProjectTarget, work: URL, tools: ToolRunner, folders: BuildFolders, compilerID: String, report: @escaping ProjectBuilder.Report) {
+        self.request = request; app = target; self.work = work; self.tools = tools; self.folders = folders
         self.compilerID = compilerID; self.report = report
     }
 
@@ -41,17 +44,31 @@ struct BuildJob {
     // MARK: Preparazione
 
     mutating func prepare(_ layout: ToolchainLayout) throws {
-        for warning in request.project.warnings { warn(warning) }
-        let targets = try orderedLibraries() + [app]
-        // Prima di tutto: senza un framework la compilazione fallirebbe comunque, ma dopo minuti e con un errore oscuro.
-        let missing = request.project.missingBinaries(in: targets, store: request.binaries)
-        guard missing.isEmpty else { throw BuildFailure.missingBinaries(missing) }
+        let project = request.project
+        let targets = try project.libraries(for: app) + [app]
+        if !isExtension {
+            for warning in project.warnings { warn(warning) }
+            // Prima di tutto: senza un file la compilazione fallirebbe comunque, ma dopo minuti e con un errore oscuro.
+            let all = project.extensions(of: app)
+            extensions = all.filter(\.canBeCompiledHere)
+            let used = try targets + extensions.flatMap { try project.libraries(for: $0) + [$0] }
+            let missing = project.missingBinaries(in: used, store: request.binaries)
+            guard missing.isEmpty else { throw BuildFailure.missingBinaries(missing) }
+            let files = used.flatMap(\.missing).map { ProjectPaths.relative($0, to: project.root) }
+            guard files.isEmpty else { throw BuildFailure.missingFiles(files.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }) }
+            for gap in project.gaps(for: app.name, binaries: request.binaries, prepared: request.prepared) {
+                warn(gap.isOutdated ? "Cambiato dopo la preparazione su GitHub: \(gap.message)." : "Non incluso nell'app: \(gap.message). Preparalo su GitHub per averlo.")
+            }
+        }
+        current = project.fingerprint(app, targets)
         for target in targets {
             try checkSupported(target)
             let sourceRoot = target.settings["SRCROOT"].map { URL(fileURLWithPath: $0) } ?? request.project.root
             let options = SwiftModuleOptions(settings: target.settings, configuration: request.configuration, sourceRoot: sourceRoot,
                                              root: request.project.root, warn: { warn("\(target.name): \($0)") })
             var module = Module(target: target, sourceRoot: sourceRoot, options: options)
+            if isExtension, target.name == app.name { module.options.flags.append("-application-extension") }
+            if !target.files.dataModels.isEmpty, let prepared = request.prepared, reference?.part.resources == current.resources { module.generated = prepared.derivedSources(for: target) }
             module.binaries = try target.binaries.compactMap { request.project.locate($0, store: request.binaries) }.map { try ResolvedBinary($0, platform: request.platform) }
             module.linker = LinkerOptions(target.settings.words("OTHER_LDFLAGS"))
             if !module.linker.ignored.isEmpty { warn("\(target.name): opzioni del linker ignorate: \(module.linker.ignored.joined(separator: " ")).") }
@@ -65,50 +82,25 @@ struct BuildJob {
         report(.log("\(ToolchainInfo.displayVersion) · SDK iOS \(env.sdkVersion) · \(env.triple) · \(request.configuration)"))
     }
 
-    /// Le librerie del progetto da cui dipende l'app, dichiarate o soltanto importate.
-    private func orderedLibraries() throws -> [ProjectTarget] {
-        let project = request.project
-        let byName = Dictionary(project.targets.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-        let byModule = Dictionary(project.targets.filter { $0.kind == .library }.map { ($0.moduleName, $0) }, uniquingKeysWith: { first, _ in first })
-        var ordered: [ProjectTarget] = [], path: [String] = []
-        func visit(_ target: ProjectTarget) throws {
-            guard !path.contains(target.name) else { throw OnDeviceError("I target dipendono l'uno dall'altro in modo circolare (\((path + [target.name]).joined(separator: " → "))).") }
-            guard !ordered.contains(where: { $0.name == target.name }) else { return }
-            path.append(target.name)
-            defer { path.removeLast() }
-            var needed = target.dependencies.compactMap { byName[$0] }
-            for skipped in needed where skipped.kind == .appExtension { warn("L'estensione \(skipped.name) non viene inclusa: sul dispositivo si compila solo l'app (LiveContainer non esegue comunque le estensioni).") }
-            needed = needed.filter { $0.kind == .library }
-            needed += Self.imports(of: target).sorted().compactMap { byModule[$0] }.filter { library in library.name != target.name && !needed.contains { $0.name == library.name } }
-            for library in needed { try visit(library) }
-            if target.name != app.name { ordered.append(target) }
-        }
-        try visit(app)
-        return ordered
-    }
-
-    private static func imports(of target: ProjectTarget) -> Set<String> {
-        ImportScanner.modules(in: target.files.swift.compactMap { try? String(contentsOf: $0, encoding: .utf8) })
-    }
-
     private func checkSupported(_ target: ProjectTarget) throws {
         let files = target.files, root = request.project.root
         func names(_ urls: [URL]) -> String { urls.prefix(5).map { ProjectPaths.relative($0, to: root) }.joined(separator: ", ") + (urls.count > 5 ? ", …" : "") }
-        let native = files.uncompilable.filter { ["c", "m", "mm", "cpp", "cc", "cxx", "s"].contains($0.pathExtension.lowercased()) }
+        let native = files.native
         guard native.isEmpty else {
             throw OnDeviceError("\(target.name) contiene codice C o Objective-C (\(names(native))): sul dispositivo si compila solo Swift. Usa il motore GitHub.")
         }
         guard !files.swift.isEmpty else { throw OnDeviceError("\(target.name) non contiene file Swift.") }
-        let others = files.uncompilable.filter { !native.contains($0) }
-        if !others.isEmpty { warn("\(target.name): file non compilabili sul dispositivo, ignorati: \(names(others)).") }
-        if !files.dataModels.isEmpty { warn("\(target.name): i modelli Core Data non si possono compilare sul dispositivo, ignorati: \(names(files.dataModels)).") }
-        let interfaces = files.interfaces.filter { !$0.lastPathComponent.lowercased().contains("launch") }
-        if !interfaces.isEmpty { warn("\(target.name): storyboard e xib non si possono compilare sul dispositivo, ignorati: \(names(interfaces)).") }
-        if !target.scripts.isEmpty { warn("\(target.name): script di build non eseguiti: \(target.scripts.joined(separator: ", ")).") }
-        if Self.imports(of: target).contains("AppIntents") {
-            warn("\(target.name): le azioni per Comandi Rapidi e Siri funzionano dentro l'app ma non compaiono nel sistema, perché i loro metadati si creano solo con Xcode.")
-        }
     }
+
+    /// L'app compilata su GitHub da cui prendere ciò che qui non si può creare.
+    private var reference: ReferenceApp? {
+        guard let store = request.prepared, let manifest = store.manifest, manifest.hasApp == true, manifest.target == request.target, manifest.platform == request.platform.sdkName,
+              let part = manifest.part(app) else { return nil }
+        guard isExtension else { return ReferenceApp(root: store.app, part: part, current: current) }
+        return ReferenceApp(root: store.app.appendingPathComponent(folder(for: app)), part: part, current: current)
+    }
+
+    private func folder(for target: ProjectTarget) -> String { "\(target.isExtensionKit ? "Extensions" : "PlugIns")/\(target.wrapperName)" }
 
     // MARK: Pacchetti
 
@@ -116,7 +108,7 @@ struct BuildJob {
         let products = modules.flatMap(\.target.products).reduce(into: [ProjectTarget.Product]()) { if !$0.contains($1) { $0.append($1) } }
         guard !products.isEmpty else { return }
         report(.stage(.packages))
-        let imports = modules.reduce(into: Set<String>()) { $0.formUnion(Self.imports(of: $1.target)) }
+        let imports = modules.reduce(into: Set<String>()) { $0.formUnion($1.target.imports) }
         let report = report
         let workspace = PackageWorkspace(project: request.project, store: PackageSourceStore(root: folders.packages), source: source) { progress in
             switch progress {
@@ -151,7 +143,7 @@ struct BuildJob {
         report(.stage(.resources))
         let iconName = app.settings["ASSETCATALOG_COMPILER_APPICON_NAME"] ?? "AppIcon"
         for index in modules.indices {
-            modules[index].catalogs = modules[index].target.files.assetCatalogs.map { AssetCatalog($0, root: request.project.root) }
+            modules[index].catalogs = modules[index].target.files.assetCatalogs.map { AssetCatalog($0, root: request.project.owner(of: $0)) }
         }
         let all = modules.reversed().flatMap(\.catalogs)
         if all.isEmpty { return }
@@ -173,12 +165,12 @@ struct BuildJob {
             let ownAccent = Self.sources(of: modules[index].target, contain: #"(var|let)\s+accentColor\b"#)
             guard let source = AssetSymbols.source(own: modules[index].catalogs, all: all,
                                                    symbolExtensions: settings.isTrue("ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS"),
-                                                   accent: ownAccent ? nil : accent, isApp: index == modules.count - 1) else { continue }
+                                                   accent: ownAccent ? nil : accent, isApp: !isExtension && index == modules.count - 1) else { continue }
             let folder = work.appendingPathComponent("generated/\(modules[index].target.moduleName)", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let file = folder.appendingPathComponent(AssetSymbols.fileName)
             try source.write(to: file, atomically: true, encoding: .utf8)
-            modules[index].generated = [file]
+            modules[index].generated.append(file)
         }
     }
 
@@ -253,10 +245,15 @@ struct BuildJob {
         let system = try SystemLibraries(sdk: URL(fileURLWithPath: env.sdk), platform: request.platform).arguments(
             for: targets.flatMap(\.systemLibraries) + options.flatMap(\.libraries), symbols: undefinedSymbols(binaries),
             folder: work.appendingPathComponent("system-libraries", isDirectory: true), warn: warn)
-        let extra = unique(options.flatMap(\.flags)) + binaries.reduce(into: [[String]]()) { if !$0.contains($1.linkArguments) { $0.append($1.linkArguments) } }.flatMap { $0 } + system
+        var flags = unique(options.flatMap(\.flags))
+        if app.settings.isTrue("DEAD_CODE_STRIPPING"), !flags.contains("-dead_strip") { flags.append("-dead_strip") }
+        // Come fa Xcode nelle versioni da distribuire: con una libreria grande i simboli raddoppierebbero l'eseguibile.
+        if !request.configuration.lowercased().contains("debug") { flags += ["-S", "-x"] }
+        if isExtension, !app.isExtensionKit { flags += ["-e", "_NSExtensionMain", "-framework", "Foundation"] }
+        let extra = flags + binaries.reduce(into: [[String]]()) { if !$0.contains($1.linkArguments) { $0.append($1.linkArguments) } }.flatMap { $0 } + system
         let arguments = BuildArgs.link(objects: objects + packages.objectPaths, output: executable.path, extra: extra,
                                        frameworks: unique(targets.flatMap(\.frameworks) + options.flatMap(\.frameworks)).filter { !weak.contains($0) && Self.isPlain($0) },
-                                       weakFrameworks: weak.filter(Self.isPlain), env: env)
+                                       weakFrameworks: weak.filter(Self.isPlain), isExtension: isExtension, env: env)
         let result = tools.link(arguments, label: "link")
         guard result.succeeded, FileManager.default.fileExists(atPath: executable.path) else {
             report(.log(result.log))
@@ -282,27 +279,69 @@ struct BuildJob {
 
     private static func isPlain(_ name: String) -> Bool { !name.isEmpty && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") } }
 
-    func package() throws -> BuildOutput {
-        report(.stage(.package))
-        let settings = app.settings
-        let executableName = Self.fileName(settings["EXECUTABLE_NAME"] ?? app.name)
-        let info = try InfoPlistBuilder(target: app, sourceRoot: modules.last!.sourceRoot, root: request.project.root, executableName: executableName,
-                                        minOS: env.minOS, sdkVersion: env.sdkVersion, platform: request.platform).build(icon: assets.iconInfo, warn: warn)
-        let bundle = work.appendingPathComponent("app/\(executableName).app", isDirectory: true)
+    struct Bundle {
+        let target: ProjectTarget
+        let url: URL
+        let info: [String: Any]
+        /// Librerie dinamiche che usa: stanno nell'app, che le condivide.
+        let libraries: [URL]
+    }
+
+    /// Compone la cartella dell'app o dell'estensione.
+    func bundle() throws -> Bundle {
+        let executableName = app.productName, reference = reference
+        func hasStoryboard(_ name: String) -> Bool {
+            guard let root = reference?.root else { return false }
+            return FileTree.allFiles(in: root).contains { path, _ in path.split(separator: "/").contains { $0 == "\(name).storyboardc" || $0 == "\(name).nib" } }
+        }
+        var info = try InfoPlistBuilder(target: app, sourceRoot: modules.last!.sourceRoot, root: request.project.root, overlay: request.project.overlay, executableName: executableName,
+                                        minOS: env.minOS, sdkVersion: env.sdkVersion, platform: request.platform, hasStoryboard: hasStoryboard).build(icon: assets.iconInfo, warn: warn)
+        if let reference { info = reference.complete(info) }
+        let bundle = work.appendingPathComponent("app/\(app.wrapperName)", isDirectory: true)
         try? FileManager.default.removeItem(at: bundle.deletingLastPathComponent())
         try FileManager.default.createDirectory(at: bundle.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let files = resources(executableName: executableName)
         // Un catalogo di testi che non si riesce a compilare va segnalato, non ignorato: `assemble` lancia un errore.
-        try GuestBundleAssembler.assemble(executable: executable, executableName: executableName, infoPlist: info, assets: files,
+        try GuestBundleAssembler.assemble(executable: executable, executableName: executableName, infoPlist: info, assets: resources(executableName: executableName),
                                           resourceBundles: packages.resourceBundles, into: bundle)
-        for library in modules.flatMap(\.binaries).compactMap(\.embed) { try BinaryEmbedder.embed(library, into: bundle) }
+        return Bundle(target: app, url: bundle, info: info, libraries: modules.flatMap(\.binaries).compactMap(\.embed))
+    }
+
+    func package(_ extensions: [Bundle]) throws -> BuildOutput {
+        report(.stage(.package))
+        let own = try bundle(), bundle = own.url, info = own.info, fm = FileManager.default
+        for library in own.libraries + extensions.flatMap(\.libraries) { try BinaryEmbedder.embed(library, into: bundle) }
+        let identifier = info["CFBundleIdentifier"] as? String ?? ""
+        for item in extensions {
+            if let inner = item.info["CFBundleIdentifier"] as? String, !inner.hasPrefix(identifier + ".") {
+                warn("L'identificativo dell'estensione \(item.target.name) (\(inner)) deve iniziare con \(identifier): iOS rifiuterebbe l'app.")
+            }
+            let target = bundle.appendingPathComponent(folder(for: item.target))
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: item.url, to: target)
+        }
+        if let store = request.prepared, let manifest = store.manifest, var reference {
+            reference.modules = Set(manifest.modules)
+            reference.ownExtensions = Set(extensions.map(\.target.wrapperName))
+            reference.allExtensions = Set(request.project.extensions(of: app).map(\.wrapperName))
+            var added = try reference.complete(bundle, executable: app.productName, warn: warn)
+            for item in extensions {
+                guard let part = manifest.part(item.target) else { continue }
+                let modules = try request.project.libraries(for: item.target) + [item.target], path = folder(for: item.target)
+                added += try ReferenceApp(root: store.app.appendingPathComponent(path), part: part, current: request.project.fingerprint(item.target, modules))
+                    .complete(bundle.appendingPathComponent(path), executable: item.target.productName, warn: warn).map { "\(path)/\($0)" }
+            }
+            if !added.isEmpty {
+                let groups = added.map { path in path.contains("/") ? String(path.prefix { $0 != "/" }) + "/" : path }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                report(.log("Aggiunti \(added.count) file preparati su GitHub: \(groups.prefix(12).joined(separator: ", "))\(groups.count > 12 ? ", …" : "")"))
+            }
+        }
         try Data("APPL????".utf8).write(to: bundle.appendingPathComponent("PkgInfo"))
 
         let name = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? app.name
-        try FileManager.default.createDirectory(at: request.output, withIntermediateDirectories: true)
+        try fm.createDirectory(at: request.output, withIntermediateDirectories: true)
         let ipa = request.output.appendingPathComponent("\(Self.fileName(app.name)).ipa")
         try Self.writeIPA(bundle, to: ipa)
-        return BuildOutput(ipa: ipa, bundleIdentifier: info["CFBundleIdentifier"] as? String ?? "", displayName: name.isEmpty ? app.name : name,
+        return BuildOutput(ipa: ipa, bundleIdentifier: identifier, displayName: name.isEmpty ? app.name : name,
                            version: "\(info["CFBundleShortVersionString"] ?? "1.0") (\(info["CFBundleVersion"] ?? "1"))", app: bundle)
     }
 
@@ -337,8 +376,8 @@ struct BuildJob {
             var parts = relative.split(separator: "/").dropLast(), missing: [String] = []
             while !parts.isEmpty, folders.insert(parts.joined(separator: "/")).inserted { missing.append(parts.joined(separator: "/")); parts.removeLast() }
             entries += missing.reversed().map { .directory(prefix + $0) }
-            entries.append(.file(prefix + relative, url: url, executable: relative == executable || (relative.hasPrefix("Frameworks/") && FileManager.default.isExecutableFile(atPath: url.path))))
+            entries.append(.file(prefix + relative, url: url, executable: relative == executable || FileManager.default.isExecutableFile(atPath: url.path)))
         }
-        do { try ZipWriter.write(entries, to: ipa) } catch ZipWriter.ZipError.tooLarge { throw OnDeviceError("L'app è troppo grande per creare l'IPA sul dispositivo.") }
+        do { try ZipWriter.write(entries, to: ipa, limits: ZipLimits(maxFileBytes: 1 << 30, maxTotalBytes: 3 << 30)) } catch ZipWriter.ZipError.tooLarge { throw OnDeviceError("L'app è troppo grande per creare l'IPA sul dispositivo.") }
     }
 }

@@ -56,11 +56,13 @@ final class OnDeviceBuildTests: XCTestCase {
               SWIFT_VERSION: 6.0
               SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
               OTHER_LDFLAGS: -lc++
+              DEAD_CODE_STRIPPING: YES
               ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: Tinta
               ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Retro
               ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
             dependencies:
               - target: Nucleo
+              - target: Widget
               - framework: Motore.xcframework
                 embed: false
               - package: Locale
@@ -69,6 +71,36 @@ final class OnDeviceBuildTests: XCTestCase {
             type: framework
             platform: iOS
             sources: [Nucleo]
+          Widget:
+            type: app-extension
+            platform: iOS
+            sources: [Widget]
+            info:
+              path: Widget/Info.plist
+              properties:
+                NSExtension:
+                  NSExtensionPointIdentifier: com.apple.widgetkit-extension
+            settings:
+              PRODUCT_BUNDLE_IDENTIFIER: it.prova.demo.widget
+            dependencies:
+              - target: Nucleo
+        """)
+        try write("Widget/Widget.swift", """
+        import Nucleo
+        import SwiftUI
+        import WidgetKit
+
+        struct Voce: TimelineEntry { let date: Date }
+        struct Fornitore: TimelineProvider {
+            func placeholder(in context: Context) -> Voce { Voce(date: .now) }
+            func getSnapshot(in context: Context, completion: @escaping (Voce) -> Void) { completion(Voce(date: .now)) }
+            func getTimeline(in context: Context, completion: @escaping (Timeline<Voce>) -> Void) { completion(Timeline(entries: [Voce(date: .now)], policy: .never)) }
+        }
+        @main struct Gruppo: WidgetBundle {
+            var body: some Widget {
+                StaticConfiguration(kind: "saluto", provider: Fornitore()) { Text(saluto(nome: "\\($0.date)")).containerBackground(.blue, for: .widget) }
+            }
+        }
         """)
         // All'avvio l'app verifica le proprie risorse e scrive l'esito, che la CI legge.
         try write("App/App.swift", """
@@ -117,6 +149,8 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(testoRisorsa() == "dentro il pacchetto", "risorsa del pacchetto")
                 verifica(Array([1, 2, 3].adjacentPairs()).count == 2, "algorithms")
                 verifica(Bundle.main.url(forResource: "dati", withExtension: "json") != nil, "dati")
+                let widget = Bundle.main.builtInPlugInsURL.flatMap { Bundle(url: $0.appending(path: "Widget.appex")) }
+                verifica(widget?.bundleIdentifier == "it.prova.demo.widget" && widget?.executableURL != nil, "widget")
                 let esito = errori.isEmpty ? "TUTTO OK" : "ERRORI: " + errori.joined(separator: ", ")
                 try? esito.write(to: URL.documentsDirectory.appending(path: "esito.txt"), atomically: true, encoding: .utf8)
             }
@@ -174,10 +208,10 @@ final class OnDeviceBuildTests: XCTestCase {
         """#)
     }
 
-    private func build(_ platform: BuildPlatform, _ configuration: String, project: URL? = nil, target: String = "Demo") async throws -> BuildOutput {
+    private func build(_ platform: BuildPlatform, _ configuration: String, project: URL? = nil, target: String = "Demo", prepared: PreparedStore? = nil) async throws -> BuildOutput {
         let toolchain = try XCTUnwrap(ToolchainBridge.toolchain)
         let layout = try OnDeviceTestSupport.layout()
-        let loader = ProjectLoader(root: project ?? work.appendingPathComponent("repo")) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
+        let loader = ProjectLoader(root: project ?? work.appendingPathComponent("repo"), prepared: prepared) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
         let started = Date()
         let builder = ProjectBuilder(toolchain: toolchain, layout: layout, folders: BuildFolders(root: work.appendingPathComponent("cache")),
                                      source: GitHubPackageSource(token: nil), compilerID: "test") { event in
@@ -189,7 +223,7 @@ final class OnDeviceBuildTests: XCTestCase {
             }
         }
         let output = try await builder.build(BuildRequest(project: try loader.load(configuration: configuration), target: target, configuration: configuration,
-                                                          platform: platform, workID: "\(platform)", output: work.appendingPathComponent("out-\(platform)")))
+                                                          platform: platform, workID: "\(platform)", output: work.appendingPathComponent("out-\(platform)"), prepared: prepared))
         print("ONDEVICE \(platform) finito in \(Date().timeIntervalSince(started))s")
         if project != nil || output.bundleIdentifier == "it.prova.demo", let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
             let target = URL(fileURLWithPath: folder).appendingPathComponent("\(platform).ipa")
@@ -215,12 +249,19 @@ final class OnDeviceBuildTests: XCTestCase {
         _ = try await build(.device, "Release")
     }
 
-    /// Un progetto vero, indicato dall'esterno.
+    /// Un progetto vero, indicato dall'esterno, con ciò che è stato preparato per lui (gli zip creati dal workflow di preparazione).
     func testBuildsAnExternalProject() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let path = environment["ONDEVICE_PROJECT"], let target = environment["ONDEVICE_PROJECT_TARGET"] else { throw XCTSkip("ONDEVICE_PROJECT non impostata") }
         for platform in [BuildPlatform.simulator, .device] {
-            _ = try await build(platform, environment["ONDEVICE_PROJECT_CONFIGURATION"] ?? "Release", project: URL(fileURLWithPath: path), target: target)
+            var store: PreparedStore?
+            if let zip = environment["ONDEVICE_PREPARED_\(platform)".uppercased()] {
+                let folder = work.appendingPathComponent("zip-\(platform)", isDirectory: true)
+                try ZipUtil.unzip(URL(fileURLWithPath: zip), to: folder)
+                store = PreparedStore(folder: work.appendingPathComponent("prepared-\(platform)", isDirectory: true))
+                try store?.install(from: folder)
+            }
+            _ = try await build(platform, environment["ONDEVICE_PROJECT_CONFIGURATION"] ?? "Release", project: URL(fileURLWithPath: path), target: target, prepared: store)
             var usage = rusage()
             getrusage(RUSAGE_SELF, &usage)
             print("ONDEVICE memoria massima: \(usage.ru_maxrss >> 20) MB")

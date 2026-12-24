@@ -45,8 +45,9 @@ final class OnDeviceEngine {
         return model
     }
 
-    nonisolated static func loader(for project: Project) -> ProjectLoader {
-        ProjectLoader(root: project.repoURL) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
+    /// - prepared: falso per leggere il progetto com'è, senza i file creati su GitHub.
+    nonisolated static func loader(for project: Project, prepared: Bool = true) -> ProjectLoader {
+        ProjectLoader(root: project.repoURL, prepared: prepared ? project.prepared : nil) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
     }
 
     func start(_ project: Project, source: AppProject.Source?, target: String, configuration: String) {
@@ -62,7 +63,7 @@ final class OnDeviceEngine {
         let stamps = ToolchainInfo.stamps(info: Bundle.main.infoDictionary ?? [:], executable: Bundle.main.executableURL, resources: Bundle.main.resourceURL,
                                           frameworks: Bundle.main.privateFrameworksURL)
         let packages = GitHubPackageSource(token: Keychain.get(GitHubAPI.tokenAccount))
-        let projectID = project.id.uuidString, binaries = project.binaries
+        let projectID = project.id.uuidString, binaries = project.binaries, prepared = project.prepared
         let previousIdle = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         let background = BackgroundTime(name: "Compilazione")
@@ -80,7 +81,7 @@ final class OnDeviceEngine {
                     DispatchQueue.main.async { MainActor.assumeIsolated { model?.add(text, .warning) } }
                 }
                 result = .success(try await builder.build(BuildRequest(project: loaded, target: target, configuration: configuration, workID: projectID,
-                                                                       output: OnDeviceEngine.output, binaries: binaries)))
+                                                                       output: OnDeviceEngine.output, binaries: binaries, prepared: prepared)))
             } catch { result = .failure(error) }
             OnDeviceEngine.lock.release()
             // Passa dalla stessa coda degli eventi, così l'esito arriva dopo l'ultima riga di log.

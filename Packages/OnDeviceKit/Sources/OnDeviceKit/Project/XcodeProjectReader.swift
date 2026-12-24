@@ -7,12 +7,13 @@ struct XcodeProjectReader {
     /// Cartella che contiene il `.xcodeproj`.
     private let base: URL
     private let root: URL
+    private let overlay: URL?
     private let configuration: String
     private let projectName: String
     /// Percorso di ogni file e gruppo, calcolato risalendo i gruppi.
     private var parents: [String: String] = [:]
 
-    init(project file: URL, root: URL, configuration: String) throws {
+    init(project file: URL, root: URL, overlay: URL? = nil, configuration: String) throws {
         let data = try Data(contentsOf: file.appendingPathComponent("project.pbxproj"))
         guard data.count < 64 << 20 else { throw OnDeviceError("project.pbxproj è troppo grande.") }
         let tree = try OpenStepParser.parse(String(decoding: data, as: UTF8.self))
@@ -22,6 +23,7 @@ struct XcodeProjectReader {
         self.objects = objects
         self.project = project
         self.root = root
+        self.overlay = overlay
         self.configuration = configuration
         projectName = file.deletingPathExtension().lastPathComponent
         base = file.deletingLastPathComponent().appendingPathComponent(project["projectDirPath"]?.string ?? "").standardizedFileURL
@@ -33,6 +35,7 @@ struct XcodeProjectReader {
     func read(path: String) throws -> AppProject {
         var result = AppProject(source: .xcodeProject(path), root: root)
         result.packages = packages()
+        result.name = projectName
         for id in project["targets"]?.strings ?? [] {
             guard let target = objects[id], target["isa"]?.string == "PBXNativeTarget" else { continue }
             result.targets.append(read(target, id: id))
@@ -45,7 +48,11 @@ struct XcodeProjectReader {
     private func read(_ target: Node, id: String) -> ProjectTarget {
         let name = target["name"]?.string ?? "App"
         var result = ProjectTarget(name: name, kind: Self.kind(target["productType"]?.string))
+        result.isExtensionKit = target["productType"]?.string == "com.apple.product-type.extensionkit-extension"
         result.settings = settings(of: target, name: name)
+        for file in [project, target].compactMap({ chosenConfiguration(of: $0)?["baseConfigurationReference"]?.string.flatMap { url(of: $0) } }) {
+            if !FileManager.default.fileExists(atPath: file.path), ProjectPaths.isInside(file, root: root) { result.missingConfigurations.append(file) }
+        }
         for phaseID in target["buildPhases"]?.strings ?? [] {
             guard let phase = objects[phaseID] else { continue }
             let refs = (phase["files"]?.strings ?? []).compactMap { objects[$0] }
@@ -83,7 +90,7 @@ struct XcodeProjectReader {
         case "PBXVariantGroup", "XCVersionGroup":
             if reference["isa"]?.string == "XCVersionGroup", let url = url(of: id) { target.files.add(url, root: root); return }
             for child in reference["children"]?.strings ?? [] {
-                if let url = url(of: child) { target.files.add(url, root: root, forceResource: asResource) }
+                if let url = url(of: child) { add(url, to: &target, asResource: asResource) }
             }
         default:
             guard let url = url(of: id) else { return }
@@ -91,9 +98,15 @@ struct XcodeProjectReader {
             if type == "folder", ProjectPaths.isDirectory(url) {
                 target.files.addFolder(url, as: url.lastPathComponent, root: root)
             } else {
-                target.files.add(url, root: root, forceResource: asResource)
+                add(url, to: &target, asResource: asResource)
             }
         }
+    }
+
+    private func add(_ url: URL, to target: inout ProjectTarget, asResource: Bool) {
+        guard !FileManager.default.fileExists(atPath: url.path), ProjectPaths.isInside(url, root: root) else { target.files.add(url, root: root, forceResource: asResource); return }
+        if let overlay, let prepared = ProjectPaths.prepared(url, root: root, overlay: overlay) { target.files.add(prepared, root: overlay, forceResource: asResource); return }
+        target.missing.append(url)
     }
 
     private func appliesToIOS(_ buildFile: Node) -> Bool {
@@ -153,7 +166,13 @@ struct XcodeProjectReader {
                 if explicit.contains(where: { relative.hasPrefix($0 + "/") }) { continue }
                 if isListed(relative) != isOwner { target.files.add(url, root: root) }
             }
+            if let overlay, let prepared = ProjectPaths.prepared(folder, root: root, overlay: overlay) {
+                for (relative, url) in FileTree.items(in: prepared, root: overlay) where isListed(relative) != isOwner {
+                    if !FileManager.default.fileExists(atPath: folder.appendingPathComponent(relative).path) { target.files.add(url, root: overlay) }
+                }
+            }
             if isOwner {
+                target.folders.append(folder)
                 for path in explicit { target.files.addFolder(folder.appendingPathComponent(path), as: (path as NSString).lastPathComponent, root: root) }
             }
         }
@@ -181,10 +200,10 @@ struct XcodeProjectReader {
         for owner in [project, target] {
             guard let config = chosenConfiguration(of: owner) else { continue }
             if let file = config["baseConfigurationReference"]?.string.flatMap({ url(of: $0) }) {
-                result.push(BuildSettings.xcconfig(at: file, root: root), configuration: configuration)
+                result.push(BuildSettings.xcconfig(at: file, root: root, overlay: overlay), configuration: configuration)
             } else if let anchor = config["baseConfigurationReferenceAnchor"]?.string.flatMap({ url(of: $0) }),
                       let relative = config["baseConfigurationReferenceRelativePath"]?.string {
-                result.push(BuildSettings.xcconfig(at: anchor.appendingPathComponent(relative), root: root), configuration: configuration)
+                result.push(BuildSettings.xcconfig(at: anchor.appendingPathComponent(relative), root: root, overlay: overlay), configuration: configuration)
             }
             result.push((config["buildSettings"]?.dictionary ?? [:]).compactMapValues(\.setting), configuration: configuration)
         }

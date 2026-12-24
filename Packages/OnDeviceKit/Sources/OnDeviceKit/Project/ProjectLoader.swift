@@ -5,9 +5,14 @@ public struct ProjectLoader: Sendable {
     public typealias YAMLParser = @Sendable (String) throws -> Node
 
     private let root: URL
+    private let overlay: URL?
     private let parseYAML: YAMLParser
 
-    public init(root: URL, parseYAML: @escaping YAMLParser) { self.root = root.standardizedFileURL; self.parseYAML = parseYAML }
+    /// - prepared: i file creati su GitHub per questo progetto.
+    public init(root: URL, prepared: PreparedStore? = nil, parseYAML: @escaping YAMLParser) {
+        self.root = root.standardizedFileURL; self.parseYAML = parseYAML
+        overlay = prepared.flatMap { $0.manifest == nil || !ProjectPaths.isDirectory($0.files) ? nil : $0.files }
+    }
 
     /// I file di progetto trovati, dal più vicino alla radice. Vuoto: si useranno i sorgenti sciolti.
     public func candidates() -> [AppProject.Source] {
@@ -39,11 +44,20 @@ public struct ProjectLoader: Sendable {
     }
 
     private func read(_ source: AppProject.Source, configuration: String) throws -> AppProject {
+        let workflow = BuildWorkflow.find(in: root, parse: parseYAML)
+        var project = try read(source, configuration: configuration, variables: workflow?.variables ?? [:])
+        project.workflow = workflow
+        project.runner = BuildWorkflow.runner(in: root, parse: parseYAML)
+        project.overlay = overlay
+        return project
+    }
+
+    private func read(_ source: AppProject.Source, configuration: String, variables: [String: String]) throws -> AppProject {
         switch source {
         case .xcodeProject(let path):
-            return try XcodeProjectReader(project: root.appendingPathComponent(path), root: root, configuration: configuration).read(path: path)
+            return try XcodeProjectReader(project: root.appendingPathComponent(path), root: root, overlay: overlay, configuration: configuration).read(path: path)
         case .xcodeGen(let path):
-            return try XcodeGenReader(file: root.appendingPathComponent(path), root: root, configuration: configuration, parse: parseYAML).read(path: path)
+            return try XcodeGenReader(file: root.appendingPathComponent(path), root: root, overlay: overlay, configuration: configuration, variables: variables, parse: parseYAML).read(path: path)
         case .files:
             return try LooseFilesReader(root: root, configuration: configuration).read()
         }

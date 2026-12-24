@@ -19,10 +19,10 @@ final class TempProject {
     }
 
     /// Nei test il "YAML" è scritto in JSON, che ne è un sottoinsieme: il lettore vero sta nell'app.
-    var loader: ProjectLoader {
-        ProjectLoader(root: root) { Node(json: try JSONSerialization.jsonObject(with: Data($0.utf8))) }
+    static func parse(_ text: String) throws -> Node { Node(json: try JSONSerialization.jsonObject(with: Data(text.utf8))) }
+    func load(_ configuration: String = "Debug", prepared: PreparedStore? = nil) throws -> AppProject {
+        try ProjectLoader(root: root, prepared: prepared) { try TempProject.parse($0) }.load(configuration: configuration)
     }
-    func load(_ configuration: String = "Debug") throws -> AppProject { try loader.load(configuration: configuration) }
 }
 
 /// Un compilatore finto che scrive i file attesi e ricorda gli argomenti.

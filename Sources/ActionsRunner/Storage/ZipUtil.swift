@@ -150,6 +150,52 @@ enum ZipUtil {
         return result
     }
 
+    /// Scrive una voce a blocchi: una libreria può pesare centinaia di MB, più della memoria che iOS lascia libera.
+    private static func extract(_ entry: Entry, in d: Data, to target: URL) throws {
+        let o = entry.localHeaderOffset
+        guard o + 30 <= d.count, u32(d, o) == 0x04034b50 else { throw ZipError(message: "intestazione locale non valida per \(entry.name)") }
+        let start = o + 30 + u16(d, o + 26) + u16(d, o + 28)
+        guard start + entry.compressedSize <= d.count else { throw ZipError(message: "dati troncati per \(entry.name)") }
+        guard entry.method == 0 || entry.method == 8 else { throw ZipError(message: "metodo di compressione \(entry.method) non supportato (\(entry.name))") }
+        guard FileManager.default.createFile(atPath: target.path, contents: nil), let file = try? FileHandle(forWritingTo: target) else {
+            throw ZipError(message: "impossibile scrivere \(entry.name)")
+        }
+        defer { try? file.close() }
+        var crc: UInt32 = 0xFFFFFFFF, written = 0
+        func write(_ bytes: UnsafeRawBufferPointer) throws {
+            for b in bytes { crc = crcTable[Int((crc ^ UInt32(b)) & 0xFF)] ^ (crc >> 8) }
+            written += bytes.count
+            guard written <= entry.size else { throw ZipError(message: "dimensione errata per \(entry.name)") }
+            try file.write(contentsOf: Data(bytes))
+        }
+        try d.withUnsafeBytes { (all: UnsafeRawBufferPointer) in
+            let source = UnsafeRawBufferPointer(rebasing: all[start..<start + entry.compressedSize])
+            let chunk = 1 << 20
+            if entry.method == 0 {
+                for at in stride(from: 0, to: source.count, by: chunk) { try write(UnsafeRawBufferPointer(rebasing: source[at..<min(at + chunk, source.count)])) }
+                return
+            }
+            guard let input = source.bindMemory(to: UInt8.self).baseAddress, entry.size > 0 else { return }
+            let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunk)
+            defer { buffer.deallocate() }
+            var stream = compression_stream(dst_ptr: buffer, dst_size: chunk, src_ptr: input, src_size: source.count, state: nil)
+            guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { throw ZipError(message: "decompressione non disponibile") }
+            defer { compression_stream_destroy(&stream) }
+            stream.src_ptr = input
+            stream.src_size = source.count
+            while true {
+                stream.dst_ptr = buffer
+                stream.dst_size = chunk
+                let status = compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                try write(UnsafeRawBufferPointer(start: buffer, count: chunk - stream.dst_size))
+                if status == COMPRESSION_STATUS_END { return }
+                guard status == COMPRESSION_STATUS_OK, stream.dst_size < chunk else { throw ZipError(message: "decompressione non riuscita per \(entry.name)") }
+            }
+        }
+        guard written == entry.size else { throw ZipError(message: "dimensione errata per \(entry.name)") }
+        guard crc ^ 0xFFFFFFFF == entry.crc else { throw ZipError(message: "CRC errato per \(entry.name)") }
+    }
+
     /// Estrae un archivio (con protezione da path traversal, permessi Unix e symlink).
     static func unzip(_ archive: URL, to destination: URL) throws {
         let fm = FileManager.default
@@ -171,15 +217,15 @@ enum ZipUtil {
                 continue
             }
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let content = try data(of: entry, in: d)
             if fm.fileExists(atPath: target.path) || (try? fm.destinationOfSymbolicLink(atPath: target.path)) != nil {
                 try? fm.removeItem(at: target)
             }
             if entry.isSymlink {
+                let content = try data(of: entry, in: d)
                 try fm.createSymbolicLink(atPath: target.path, withDestinationPath: String(decoding: content, as: UTF8.self))
                 continue
             }
-            try content.write(to: target)
+            try extract(entry, in: d, to: target)
             let perms = entry.unixMode & 0o777
             if perms != 0 { try? fm.setAttributes([.posixPermissions: NSNumber(value: perms)], ofItemAtPath: target.path) }
         }

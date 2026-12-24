@@ -157,9 +157,9 @@ private enum Tool {
         #expect(missing.map(\.name) == ["Motore.xcframework"])
         let recipe = try #require(missing.first?.recipe)
         #expect(recipe.script == "build-rust.sh" && recipe.usesRust)
-        let workflow = recipe.workflow(for: ["Motore.xcframework"], runner: "xcode-27")
-        #expect(workflow.contains("runs-on: xcode-27\n") && workflow.contains("run: SIMULATOR=0 bash './build-rust.sh'\n") && workflow.contains("aarch64-apple-ios"))
-        #expect(recipe.workflow(for: ["X"], runner: "a\nb: c").contains("runs-on: macos-latest\n"))
+        let workflow = try #require(try project.preparationFiles(for: "A", binaries: nil).first?.text)
+        #expect(workflow.contains("runs-on: \"macos-latest\"\n") && workflow.contains("SIMULATOR=0 bash './build-rust.sh'") && workflow.contains("aarch64-apple-ios"))
+        #expect(workflow.contains("xcodegen generate") && workflow.contains("xcodebuild build -project"))
         #expect(BuildFailure.missingBinaries(missing).messageText().contains("Manca Motore.xcframework: non è nel progetto."))
     }
 

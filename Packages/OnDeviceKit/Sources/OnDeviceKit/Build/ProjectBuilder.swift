@@ -77,11 +77,13 @@ public struct BuildRequest: Sendable {
     public var output: URL
     /// Framework binari creati o importati per questo progetto.
     public var binaries: BinaryStore?
+    /// Ciò che è stato preparato su GitHub per questo progetto.
+    public var prepared: PreparedStore?
 
     public init(project: AppProject, target: String, configuration: String, platform: BuildPlatform = .device, sdkVersion: String? = nil, workID: String, output: URL,
-                binaries: BinaryStore? = nil) {
+                binaries: BinaryStore? = nil, prepared: PreparedStore? = nil) {
         self.project = project; self.target = target; self.configuration = configuration; self.platform = platform
-        self.sdkVersion = sdkVersion; self.workID = workID; self.output = output; self.binaries = binaries
+        self.sdkVersion = sdkVersion; self.workID = workID; self.output = output; self.binaries = binaries; self.prepared = prepared
     }
 }
 
@@ -100,12 +102,16 @@ public enum BuildFailure: MessageDescribing, Equatable {
     case linker(String)
     /// Framework binari usati dal progetto che non ci sono.
     case missingBinaries([MissingBinary])
+    /// File che il progetto elenca e che non ci sono.
+    case missingFiles([String])
 
     public func messageText() -> String {
         switch self {
         case .compiler(let module, let errors):
             errors == 1 ? "\(module): 1 errore di compilazione." : errors > 1 ? "\(module): \(errors) errori di compilazione." : "\(module): il compilatore ha segnalato un errore, vedi il log."
         case .toolCrashed(let module, let code): "\(module): il compilatore non è partito (codice \(code))."
+        case .missingFiles(let files):
+            "\(files.count == 1 ? "Manca" : "Mancano") \(files.prefix(5).joined(separator: ", "))\(files.count > 5 ? ", …" : ""). Se li crea uno script del progetto, preparali su GitHub."
         case .linker(let detail): "Collegamento non riuscito: \(detail)"
         case .missingBinaries(let missing):
             "\(missing.count == 1 ? "Manca" : "Mancano") \(missing.map(\.name).joined(separator: ", ")): \(missing.count == 1 ? "non è" : "non sono") nel progetto. "
@@ -139,11 +145,29 @@ public struct ProjectBuilder: Sendable {
         try folders.resetIfMoved()
         try checkSpace()
         let work = folders.work(request.workID)
+        guard let app = request.project.targets.first(where: { $0.name == request.target }) else { throw OnDeviceError("Il target \(request.target) non esiste.") }
+        guard app.kind == .app else { throw OnDeviceError("\(app.name) non è un'app.") }
         let logs = work.appendingPathComponent("logs", isDirectory: true)
         try? FileManager.default.removeItem(at: logs)
-        var job = try BuildJob(request: request, work: work, tools: ToolRunner(toolchain: toolchain, logs: logs), folders: folders,
-                               compilerID: compilerID, report: report)
+        let tools = try ToolRunner(toolchain: toolchain, logs: logs)
+        var job = BuildJob(request: request, target: app, work: work, tools: tools, folders: folders, compilerID: compilerID, report: report)
         try job.prepare(layout)
+        // Prima le estensioni: sono piccole, e un errore si scopre senza aspettare tutta l'app.
+        var extensions: [BuildJob.Bundle] = []
+        for target in job.extensions {
+            report(.log("Estensione \(target.name)"))
+            var part = BuildJob(request: request, target: target, work: work.appendingPathComponent("extensions/\(target.name)", isDirectory: true), tools: tools, folders: folders,
+                                compilerID: compilerID) { event in if case .stage = event {} else { report(event) } }
+            try part.prepare(layout)
+            try await run(&part)
+            extensions.append(try part.bundle())
+        }
+        try await run(&job)
+        return try job.package(extensions)
+    }
+
+    /// Dai pacchetti all'eseguibile.
+    private func run(_ job: inout BuildJob) async throws {
         try await job.buildPackages(source)
         try Task.checkCancellation()
         try job.convertAssets()
@@ -151,7 +175,7 @@ public struct ProjectBuilder: Sendable {
         try job.compile()
         try Task.checkCancellation()
         try job.link()
-        return try job.package()
+        try Task.checkCancellation()
     }
 
     private func checkSpace() throws {

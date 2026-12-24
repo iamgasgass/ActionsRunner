@@ -7,19 +7,23 @@ struct XcodeGenReader {
     private let spec: Node
     private let base: URL
     private let root: URL
+    private let overlay: URL?
     private let configuration: String
 
-    init(file: URL, root: URL, configuration: String, parse: Parser) throws {
+    /// - variables: le variabili d'ambiente con cui il progetto viene generato su GitHub.
+    init(file: URL, root: URL, overlay: URL? = nil, configuration: String, variables: [String: String] = [:], parse: Parser) throws {
         self.root = root
+        self.overlay = overlay
         self.configuration = configuration
         base = file.deletingLastPathComponent()
-        spec = try Self.load(file, root: root, parse: parse, depth: 0)
+        spec = try Self.load(file, root: root, variables: variables, parse: parse, depth: 0)
         guard spec["targets"]?.dictionary != nil else { throw OnDeviceError("\(file.lastPathComponent) non definisce alcun target.") }
     }
 
     func read(path: String) throws -> AppProject {
         var result = AppProject(source: .xcodeGen(path), root: root)
         result.packages = packages()
+        result.name = spec["name"]?.string
         for (name, raw) in (spec["targets"]?.dictionary ?? [:]).sorted(by: { $0.key < $1.key }) {
             let target = Self.applyTemplates(to: raw, name: name, templates: spec["targetTemplates"]?.dictionary ?? [:])
             guard Self.isForIOS(target) else { continue }
@@ -30,10 +34,10 @@ struct XcodeGenReader {
 
     // MARK: Caricamento e fusione
 
-    private static func load(_ file: URL, root: URL, parse: Parser, depth: Int) throws -> Node {
+    private static func load(_ file: URL, root: URL, variables: [String: String], parse: Parser, depth: Int) throws -> Node {
         guard depth < 8, ProjectPaths.isInside(file, root: root) else { throw OnDeviceError("include non valido: \(file.lastPathComponent).") }
         guard let text = try? String(contentsOf: file, encoding: .utf8) else { throw OnDeviceError("\(file.lastPathComponent) non è leggibile.") }
-        let own = try parse(text)
+        let own = replace(try parse(text)) { variables[$0] }
         var merged = Node.dictionary([:])
         let includes = own["include"]?.array ?? own["include"].map { [$0] } ?? []
         for include in includes {
@@ -41,7 +45,7 @@ struct XcodeGenReader {
             if let enable = include["enable"], !(enable.bool ?? false) { continue }
             guard let path = include["path"]?.string ?? include.string else { continue }
             let url = file.deletingLastPathComponent().appendingPathComponent(path)
-            var part = try load(url, root: root, parse: parse, depth: depth + 1)
+            var part = try load(url, root: root, variables: variables, parse: parse, depth: depth + 1)
             let folder = (path as NSString).deletingLastPathComponent
             if !folder.isEmpty, include["relativePaths"]?.bool ?? true { part = prefix(part, with: folder) }
             merged = merge(merged, part)
@@ -96,7 +100,7 @@ struct XcodeGenReader {
         return replace(merge(merged, target)) { attributes[$0] }
     }
 
-    /// `${NOME}`: sul dispositivo non ci sono variabili d'ambiente utili, quindi valgono solo gli attributi dei modelli.
+    /// `${NOME}`: variabili d'ambiente e attributi dei modelli. Un nome sconosciuto resta com'è.
     private static func replace(_ node: Node, _ lookup: (String) -> String?) -> Node {
         switch node {
         case .string(let text):
@@ -130,10 +134,14 @@ struct XcodeGenReader {
 
     private func read(_ target: Node, name: String) throws -> ProjectTarget {
         var result = ProjectTarget(name: name, kind: Self.kind(target["type"]?.string))
+        result.isExtensionKit = target["type"]?.string == "extensionkit-extension"
         result.settings = settings(of: target, name: name)
         result.infoProperties = target["info"]?["properties"]?.dictionary ?? [:]
         if let path = target["info"]?["path"]?.string, result.settings["INFOPLIST_FILE"] == nil {
             result.settings.pushDefaults(["INFOPLIST_FILE": path])
+        }
+        for file in [spec, target].compactMap(configurationFile).map({ base.appendingPathComponent($0).standardizedFileURL }) where !FileManager.default.fileExists(atPath: file.path) {
+            result.missingConfigurations.append(file)
         }
         let sources = target["sources"]?.array ?? target["sources"].map { [$0] } ?? []
         for source in sources { addSource(source, to: &result, infoPlist: result.settings["INFOPLIST_FILE"]) }
@@ -148,9 +156,18 @@ struct XcodeGenReader {
     private func addSource(_ source: Node, to target: inout ProjectTarget, infoPlist: String?) {
         guard let path = source.string ?? source["path"]?.string else { return }
         let url = base.appendingPathComponent(path).standardizedFileURL
-        guard ProjectPaths.isInside(url, root: root), FileManager.default.fileExists(atPath: url.path) else { return }
         let phase = source["buildPhase"]?.string
-        guard phase != "none", phase != "headers", source["buildPhase"]?.dictionary == nil else { return }
+        guard phase != "none", phase != "headers", source["buildPhase"]?.dictionary == nil, ProjectPaths.isInside(url, root: root) else { return }
+        let exists = FileManager.default.fileExists(atPath: url.path), prepared = ProjectPaths.prepared(url, root: root, overlay: overlay)
+        if exists { addSource(source, at: url, root: root, to: &target, infoPlist: infoPlist) }
+        if let prepared, let overlay, !exists || ProjectPaths.isDirectory(url) { addSource(source, at: prepared, root: overlay, to: &target, infoPlist: infoPlist) }
+        if !exists, prepared == nil, !(source["optional"]?.bool ?? false) { target.missing.append(url) }
+        if exists, ProjectPaths.isDirectory(url) { target.folders.append(url) }
+    }
+
+    /// - root: la cartella a cui appartiene `url`: il progetto o i file preparati.
+    private func addSource(_ source: Node, at url: URL, root: URL, to target: inout ProjectTarget, infoPlist: String?) {
+        let phase = source["buildPhase"]?.string
         let isResource = phase == "resources"
         guard ProjectPaths.isDirectory(url) else { target.files.add(url, root: root, forceResource: isResource); return }
         if source["type"]?.string == "folder" { target.files.addFolder(url, as: source["name"]?.string ?? url.lastPathComponent, root: root); return }
@@ -160,6 +177,8 @@ struct XcodeGenReader {
         let plist = infoPlist.map { base.appendingPathComponent($0).standardizedFileURL.path }
         let items = FileTree.items(in: url, root: root) { relative in !excludes.contains { $0.matches(relative) } }
         for (relative, item) in items where includes.isEmpty || includes.contains(where: { $0.matches(relative) }) {
+            // Un file che il progetto contiene ha la precedenza su quello preparato.
+            if root != self.root, FileManager.default.fileExists(atPath: self.root.appendingPathComponent(ProjectPaths.relative(item, to: root)).path) { continue }
             if item.standardizedFileURL.path != plist { target.files.add(item, root: root, forceResource: isResource) }
         }
     }
@@ -204,13 +223,17 @@ struct XcodeGenReader {
         if let version = iosVersion(spec["options"]?["deploymentTarget"]) { push(["IPHONEOS_DEPLOYMENT_TARGET": version]) }
 
         for owner in [spec, target] {
-            if let file = owner["configFiles"]?.dictionary.flatMap({ ProjectDefaults.pick(configuration, among: $0.sorted { $0.key < $1.key }) { $0.key } })?.value.string {
-                push(BuildSettings.xcconfig(at: base.appendingPathComponent(file), root: root))
+            if let file = configurationFile(of: owner) {
+                push(BuildSettings.xcconfig(at: base.appendingPathComponent(file), root: root, overlay: overlay))
             }
             if owner == target, let version = iosVersion(owner["deploymentTarget"]) { push(["IPHONEOS_DEPLOYMENT_TARGET": version]) }
             for level in Self.levels(owner["settings"], groups: spec["settingGroups"]?.dictionary ?? [:], configuration: configuration, depth: 0) { push(level) }
         }
         return result
+    }
+
+    private func configurationFile(of owner: Node) -> String? {
+        owner["configFiles"]?.dictionary.flatMap { ProjectDefaults.pick(configuration, among: $0.sorted { $0.key < $1.key }) { $0.key } }?.value.string
     }
 
     private func iosVersion(_ node: Node?) -> String? { node?["iOS"]?.string ?? node?.string }

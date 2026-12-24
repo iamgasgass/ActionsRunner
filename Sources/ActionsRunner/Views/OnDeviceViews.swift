@@ -16,7 +16,9 @@ struct LocalBuildView: View {
     @State private var loadError: String?
     @State private var isLoading = true
     @State private var showLog = false
-    @State private var needsFrameworks = false
+    @State private var isIncomplete = false
+    /// Aumenta a ogni lettura del progetto, per aggiornare ciò che ne dipende.
+    @State private var revision = 0
     @AppStorage("ondevice.configuration") private var configuration = "Debug"
 
     var body: some View {
@@ -24,7 +26,7 @@ struct LocalBuildView: View {
         GlassScreen {
             if !engine.isAvailable {
                 GlassEmptyState(symbol: "cpu", title: "Motore non incluso",
-                                message: "Questa copia dell'app è stata creata senza il compilatore. Usa i runner di GitHub, oppure installa l'IPA completo dalle release.")
+                                message: "Questa copia dell'app è stata creata senza il compilatore. Usa i runner di GitHub, oppure installa l'IPA completo dalle release. Per compilare ActionsRunner sull'iPhone con il motore dentro, usa una copia completa e tocca Prepara con GitHub.")
             } else {
                 if !engine.sdk.isInstalled {
                     VStack(alignment: .leading, spacing: 14) {
@@ -35,7 +37,10 @@ struct LocalBuildView: View {
                     .glassSection()
                 }
                 options(model)
-                if let loaded, !target.isEmpty { FrameworksCard(project: project, loaded: loaded, target: target, isMissing: $needsFrameworks) }
+                if let loaded, !target.isEmpty {
+                    PreparationCard(project: project, loaded: loaded, target: target, revision: revision, isIncomplete: $isIncomplete) { Task { await load() } }
+                        .disabled(model.isRunning)
+                }
                 if model.state != .idle { progress(model) }
                 if case .succeeded(let output) = model.state { result(output) }
                 if !model.diagnostics.isEmpty { problems(model.diagnostics) }
@@ -95,7 +100,7 @@ struct LocalBuildView: View {
                     Label("Compila", systemImage: "hammer.fill")
                 }
                 .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                .disabled(target.isEmpty || isLoading || needsFrameworks || !engine.sdk.isInstalled || engine.isBuilding)
+                .disabled(target.isEmpty || isLoading || isIncomplete || !engine.sdk.isInstalled || engine.isBuilding)
             }
         }
         .glassSection()
@@ -240,6 +245,7 @@ struct LocalBuildView: View {
         switch result.1 {
         case .success(let value):
             loaded = value
+            revision += 1
             if !value.apps.contains(where: { $0.name == target }) { target = value.apps.first?.name ?? "" }
             if value.apps.isEmpty { loadError = "Il progetto non contiene un'app per iOS." }
         case .failure(let error):

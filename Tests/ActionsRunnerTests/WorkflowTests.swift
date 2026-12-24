@@ -289,6 +289,23 @@ final class ZipTests: XCTestCase {
         try ZipUtil.zipDirectory(base.appendingPathComponent("src"), to: base.appendingPathComponent("a.zip"))
         try ZipUtil.unzip(base.appendingPathComponent("a.zip"), to: base.appendingPathComponent("out", isDirectory: true))
         XCTAssertEqual(try Data(contentsOf: base.appendingPathComponent("out/A.xcframework/Info.plist")), Data("x".utf8))
+        // Più blocchi, compressi e no.
+        let big = Data((0..<3_500_000).map { UInt8(truncatingIfNeeded: ($0 / 1000) &* 7) })
+        try big.write(to: base.appendingPathComponent("src/grande"))
+        try Data().write(to: base.appendingPathComponent("src/vuoto"))
+        for compress in [true, false] {
+            let zip = base.appendingPathComponent("b-\(compress).zip"), out = base.appendingPathComponent("out-\(compress)", isDirectory: true)
+            try ZipUtil.zip(entries: ZipUtil.listFiles(in: base.appendingPathComponent("src")), to: zip, compress: compress)
+            try ZipUtil.unzip(zip, to: out)
+            XCTAssertEqual(try Data(contentsOf: out.appendingPathComponent("grande")), big)
+            XCTAssertEqual(try Data(contentsOf: out.appendingPathComponent("vuoto")), Data())
+            // Un byte alterato si scopre dal CRC.
+            var damaged = try Data(contentsOf: zip)
+            damaged[compress ? 1_000 : 100_000] ^= 0xFF
+            try damaged.write(to: zip)
+            XCTAssertThrowsError(try ZipUtil.unzip(zip, to: base.appendingPathComponent("rotto", isDirectory: true)))
+        }
+        try fm.removeItem(at: base.appendingPathComponent("src/grande"))
         // Un symlink già estratto non porta fuori dalla cartella.
         let trap = base.appendingPathComponent("trap", isDirectory: true)
         try fm.createDirectory(at: trap, withIntermediateDirectories: true)

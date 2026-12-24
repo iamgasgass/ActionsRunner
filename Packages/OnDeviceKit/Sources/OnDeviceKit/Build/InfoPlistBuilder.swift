@@ -5,10 +5,15 @@ struct InfoPlistBuilder {
     let target: ProjectTarget
     let sourceRoot: URL
     let root: URL
+    var overlay: URL?
     let executableName: String
     let minOS: String
     let sdkVersion: String
     let platform: BuildPlatform
+    /// Vero se lo storyboard con questo nome, già compilato, è tra i file preparati su GitHub.
+    var hasStoryboard: (String) -> Bool = { _ in false }
+
+    private var isExtension: Bool { target.kind == .appExtension }
 
     private static let listKeys: Set<String> = ["UISupportedInterfaceOrientations", "UIBackgroundModes", "UIRequiredDeviceCapabilities",
                                                 "UISupportedExternalAccessoryProtocols", "NSBonjourServices"]
@@ -21,29 +26,30 @@ struct InfoPlistBuilder {
         let name = settings["PRODUCT_NAME"] ?? target.name
         var info: [String: Any] = [
             "CFBundleInfoDictionaryVersion": "6.0", "CFBundleName": name, "CFBundleShortVersionString": settings["MARKETING_VERSION"] ?? "1.0",
-            "CFBundleVersion": settings["CURRENT_PROJECT_VERSION"] ?? "1", "LSRequiresIPhoneOS": true,
+            "CFBundleVersion": settings["CURRENT_PROJECT_VERSION"] ?? "1",
         ]
+        if !isExtension { info["LSRequiresIPhoneOS"] = true }
         if let region = settings["DEVELOPMENT_LANGUAGE"], !region.isEmpty { info["CFBundleDevelopmentRegion"] = region }
         if settings.isTrue("GENERATE_INFOPLIST_FILE") { info.merge(generated(settings)) { _, new in new } }
         if let path = settings["INFOPLIST_FILE"], !path.isEmpty { info.merge(try file(path, settings, warn)) { _, new in new } }
         info.merge(expandAll(target.infoProperties.mapValues(\.plistValue), settings)) { _, new in new }
 
-        if let main = ["UIMainStoryboardFile", "UIMainStoryboardFile~ipad", "NSMainNibFile"].first(where: { (info[$0] as? String)?.isEmpty == false }) {
-            throw OnDeviceError("L'app parte da uno storyboard (\(info[main] as? String ?? "")): sul dispositivo non si possono compilare storyboard. Usa il motore GitHub.")
+        if let main = ["UIMainStoryboardFile", "UIMainStoryboardFile~ipad", "NSMainNibFile"].first(where: { (info[$0] as? String).map { !$0.isEmpty && !hasStoryboard($0) } ?? false }) {
+            throw OnDeviceError("L'app parte da uno storyboard (\(info[main] as? String ?? "")), che sul dispositivo non si può compilare: preparalo prima su GitHub.")
         }
-        if Self.usesStoryboard(info["UIApplicationSceneManifest"]) {
-            throw OnDeviceError("L'app apre le sue scene da uno storyboard: sul dispositivo non si possono compilare storyboard. Usa il motore GitHub.")
+        if usesStoryboard(info["UIApplicationSceneManifest"]) {
+            throw OnDeviceError("L'app apre le sue scene da uno storyboard, che sul dispositivo non si può compilare: preparalo prima su GitHub.")
         }
         // Senza schermata di avvio iOS eseguirebbe l'app in una finestra ridotta.
-        for key in ["UILaunchStoryboardName", "UILaunchStoryboardName~ipad", "UILaunchStoryboards"] { info[key] = nil }
-        if info["UILaunchScreen"] == nil, info["UILaunchScreens"] == nil { info["UILaunchScreen"] = [String: Any]() }
+        for key in ["UILaunchStoryboardName", "UILaunchStoryboardName~ipad", "UILaunchStoryboards"] where !((info[key] as? String).map(hasStoryboard) ?? false) { info[key] = nil }
+        if !isExtension, info["UILaunchScreen"] == nil, info["UILaunchScreens"] == nil, info["UILaunchStoryboardName"] == nil { info["UILaunchScreen"] = [String: Any]() }
 
         // Chiavi interne di LiveContainer o legate alla firma: non devono arrivare dal progetto.
         for key in info.keys where key.hasPrefix("LC") || key.hasPrefix("ALT") { info[key] = nil }
         if !icon.isEmpty { info.merge(icon) { _, new in new } }
         info["CFBundleIdentifier"] = identifier
         info["CFBundleExecutable"] = executableName
-        info["CFBundlePackageType"] = "APPL"
+        info["CFBundlePackageType"] = isExtension ? "XPC!" : "APPL"
         info["CFBundleSupportedPlatforms"] = [platform == .device ? "iPhoneOS" : "iPhoneSimulator"]
         info["MinimumOSVersion"] = minOS
         info["DTPlatformName"] = platform.sdkName
@@ -58,7 +64,7 @@ struct InfoPlistBuilder {
     private func file(_ path: String, _ settings: BuildSettings, _ warn: (String) -> Void) throws -> [String: Any] {
         let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : sourceRoot.appendingPathComponent(path)
         guard ProjectPaths.isInside(url, root: root) else { throw OnDeviceError("L'Info.plist indicato è fuori dal progetto.") }
-        guard let data = try? Data(contentsOf: url) else {
+        guard let data = try? Data(contentsOf: ProjectPaths.prepared(url, root: root, overlay: overlay).flatMap { FileManager.default.fileExists(atPath: url.path) ? nil : $0 } ?? url) else {
             // Con XcodeGen il file spesso non è nel repository perché viene generato.
             if target.infoProperties.isEmpty { warn("\(path) non esiste: uso i valori predefiniti.") }
             return [:]
@@ -114,8 +120,8 @@ struct InfoPlistBuilder {
         return info
     }
 
-    private static func usesStoryboard(_ value: Any?) -> Bool {
-        if let map = value as? [String: Any] { return map.contains { $0.key == "UISceneStoryboardFile" || usesStoryboard($0.value) } }
+    private func usesStoryboard(_ value: Any?) -> Bool {
+        if let map = value as? [String: Any] { return map.contains { ($0.key == "UISceneStoryboardFile" && !(($0.value as? String).map(hasStoryboard) ?? false)) || usesStoryboard($0.value) } }
         if let list = value as? [Any] { return list.contains(where: usesStoryboard) }
         return false
     }

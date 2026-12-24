@@ -17,14 +17,15 @@ import FoundationNetworking
          "info": {"path": "App/Info.plist", "properties": {"LCBundleIdentifier": "no", "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)", "CFBundleShortVersionString": "1.5"}},
          "dependencies": [{"target": "Core"}, {"target": "Widget"}, {"package": "Loc", "product": "Loc"}], "postBuildScripts": [{"name": "Lint", "script": "x"}]},
        "Core": {"type": "framework", "platform": "iOS", "sources": ["Core"]},
-       "Widget": {"type": "app-extension", "platform": "iOS", "sources": ["Widget"]}}}
+       "Widget": {"type": "app-extension", "platform": "iOS", "sources": ["Widget"], "settings": {"PRODUCT_BUNDLE_IDENTIFIER": "it.prova.demo.widget"},
+         "info": {"path": "Widget/Info.plist", "properties": {"NSExtension": {"NSExtensionPointIdentifier": "com.apple.widgetkit-extension"}}}}}}
     """
 
     private func project(_ extra: [String: String] = [:]) throws -> TempProject {
         try TempProject([
             "project.yml": Self.spec, "App/App.swift": "import SwiftUI\nimport Core\nimport Loc\n@main struct Demo {}", "App/PkgInfo": "x", "App/dati.json": "{}",
             "App/Localizable.xcstrings": #"{"sourceLanguage": "it", "version": "1.0", "strings": {"ciao": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "hi"}}}}}}"#,
-            "Core/Core.swift": "public struct C {}", "Core/dati.json": "[]", "Widget/W.swift": "",
+            "Core/Core.swift": "public struct C {}", "Core/dati.json": "[]", "Widget/W.swift": "import WidgetKit\n@main struct W {}",
             "Pacchetti/Loc/Package.swift": """
             // swift-tools-version: 5.9
             import PackageDescription
@@ -54,22 +55,22 @@ import FoundationNetworking
             ])
         }
 
-        func build(target: String = "App", configuration: String = "Debug", binaries: BinaryStore? = nil) async throws -> BuildOutput {
+        func build(target: String = "App", configuration: String = "Debug", binaries: BinaryStore? = nil, prepared: PreparedStore? = nil) async throws -> BuildOutput {
             let app = engine.root.appendingPathComponent("app")
             let layout = ToolchainLayout(resources: app, frameworks: app.appendingPathComponent("Frameworks"),
                                          sdks: SDKLocator(sdkRoot: engine.root.appendingPathComponent("nessuno"), bundleResources: app),
                                          runtimeCache: engine.root.appendingPathComponent("runtime"))
             let builder = ProjectBuilder(toolchain: fake.toolchain, layout: layout, folders: BuildFolders(root: engine.root.appendingPathComponent("cache")),
                                          source: NoPackages(), compilerID: "prova", report: { [events] in events.add($0) })
-            return try await builder.build(BuildRequest(project: try temp.load(configuration), target: target, configuration: configuration, workID: "w",
-                                                        output: engine.root.appendingPathComponent("out"), binaries: binaries))
+            return try await builder.build(BuildRequest(project: try temp.load(configuration, prepared: prepared), target: target, configuration: configuration, workID: "w",
+                                                        output: engine.root.appendingPathComponent("out"), binaries: binaries, prepared: prepared))
         }
     }
 
     @Test func buildsModulesInOrderAndPackagesTheApp() async throws {
         let setup = try Setup(try project())
         let output = try await setup.build()
-        #expect(setup.fake.modules == ["Base", "Loc", "Core", "La_Mia_App"])
+        #expect(setup.fake.modules == ["Widget", "Base", "Loc", "Core", "La_Mia_App"])
         #expect(output.bundleIdentifier == "it.prova.demo")
         #expect(output.version == "1.5 (1)")
 
@@ -78,7 +79,7 @@ import FoundationNetworking
         #expect(args.contains("-Onone") && args.contains("EXTRA") && args.contains("DEBUG") && args.contains("NonisolatedNonsendingByDefault"))
         #expect(args.value(after: "-default-isolation") == "MainActor")
         #expect(!args.contains("-load-plugin-library") && !args.contains("/x"))
-        #expect(setup.events.warnings.contains { $0.contains("Widget") } && setup.events.warnings.contains { $0.contains("Lint") })
+        #expect(setup.events.warnings.contains { $0.contains("Lint") })
         #expect(setup.events.warnings.contains { $0.contains("PkgInfo") } && setup.events.warnings.contains { $0.contains("dati.json") })
         #expect(setup.events.warnings.contains { $0.contains("iOS 16") })
 
@@ -90,6 +91,14 @@ import FoundationNetworking
         #expect(info["UIDeviceFamily"] as? [Int] == [1, 2])
         let files = Set(FileTree.allFiles(in: output.app).map(\.0))
         #expect(files.isSuperset(of: ["La Mia App", "Info.plist", "PkgInfo", "dati.json", "en.lproj/Localizable.strings", "Base_Base.bundle/r.txt"]))
+        // L'estensione è un programma a parte, dentro all'app.
+        #expect(files.isSuperset(of: ["PlugIns/Widget.appex/Widget", "PlugIns/Widget.appex/Info.plist"]))
+        let widget = try #require(try PropertyListSerialization.propertyList(from: Data(contentsOf: output.app.appendingPathComponent("PlugIns/Widget.appex/Info.plist")), format: nil) as? [String: Any])
+        #expect(widget["CFBundlePackageType"] as? String == "XPC!" && widget["CFBundleIdentifier"] as? String == "it.prova.demo.widget")
+        #expect(widget["NSExtension"] != nil && widget["LSRequiresIPhoneOS"] == nil && widget["UILaunchScreen"] == nil)
+        let links = setup.fake.calls.filter { $0.contains("-platform_version") }
+        #expect(links.count == 2 && links[0].value(after: "-e") == "_NSExtensionMain" && links[0].contains("-application_extension") && !links[1].contains("-e"))
+        #expect(setup.fake.calls.first?.contains("-application-extension") == true && !args.contains("-application-extension"))
         #expect(try Data(contentsOf: output.ipa).prefix(2) == Data("PK".utf8))
         #expect(BuildMarker.takeInterrupted(BuildFolders(root: setup.engine.root.appendingPathComponent("cache"))) == nil)
     }

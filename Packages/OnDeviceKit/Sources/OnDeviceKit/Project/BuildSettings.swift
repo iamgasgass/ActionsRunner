@@ -134,8 +134,10 @@ struct BuildSettings: Sendable {
     // MARK: xcconfig
 
     /// Legge un `.xcconfig` seguendo gli `#include` senza uscire da `root`.
-    static func xcconfig(at url: URL, root: URL, depth: Int = 0) -> [String: String] {
-        guard depth < 8, ProjectPaths.isInside(url, root: root), let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
+    static func xcconfig(at url: URL, root: URL, overlay: URL? = nil, depth: Int = 0) -> [String: String] {
+        guard depth < 8, ProjectPaths.isInside(url, root: root) else { return [:] }
+        let url = FileManager.default.fileExists(atPath: url.path) ? url : ProjectPaths.prepared(url, root: root, overlay: overlay) ?? url
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
         var result: [String: String] = [:]
         for raw in text.split(whereSeparator: \.isNewline) {
             var line = String(raw)
@@ -145,7 +147,7 @@ struct BuildSettings: Sendable {
                 let parts = line.split(separator: "\"", omittingEmptySubsequences: false)
                 guard parts.count >= 2 else { continue }
                 let included = url.deletingLastPathComponent().appendingPathComponent(String(parts[1]))
-                result.merge(xcconfig(at: included, root: root, depth: depth + 1)) { _, new in new }
+                result.merge(xcconfig(at: included, root: root, overlay: overlay, depth: depth + 1)) { _, new in new }
                 continue
             }
             // `NOME[sdk=x*] = valore`: il primo "=" utile è fuori dalle parentesi quadre.
@@ -176,6 +178,13 @@ enum ProjectPaths {
     static func isInside(_ url: URL, root: URL) -> Bool {
         let base = canonical(root.resolvingSymlinksInPath()), path = canonical(url.resolvingSymlinksInPath())
         return path == base || path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
+    }
+
+    /// Lo stesso percorso tra i file preparati su GitHub, se lì esiste.
+    static func prepared(_ url: URL, root: URL, overlay: URL?) -> URL? {
+        guard let overlay, canonical(url).hasPrefix(canonical(root) + "/") else { return nil }
+        let other = overlay.appendingPathComponent(relative(url, to: root))
+        return isInside(other, root: overlay) && FileManager.default.fileExists(atPath: other.path) ? other : nil
     }
 
     /// Percorso relativo a `root`, per i messaggi.
