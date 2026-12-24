@@ -58,9 +58,6 @@ final class OnDeviceEngine {
             return
         }
         model.begin()
-        if let free = Self.availableMemory(), free < 900 << 20 {
-            model.add("Memoria disponibile per l'app: \(free >> 20) MB. Con progetti grandi iOS potrebbe chiuderla: chiudi le altre app prima di compilare.", .warning)
-        }
         let layout = layout, folders = Self.folders
         let stamps = ToolchainInfo.stamps(info: Bundle.main.infoDictionary ?? [:], executable: Bundle.main.executableURL, resources: Bundle.main.resourceURL,
                                           frameworks: Bundle.main.privateFrameworksURL)
@@ -78,6 +75,10 @@ final class OnDeviceEngine {
             let result: Result<BuildOutput, Error>
             do {
                 let loaded = try OnDeviceEngine.loader(for: project).load(source, configuration: configuration)
+                if let free = OnDeviceEngine.availableMemory(), let need = loaded.apps.first(where: { $0.name == target })?.estimatedMemory(configuration: configuration), free >> 20 < need {
+                    let text = "Servono circa \(need) MB di memoria e iOS ne concede \(free >> 20): potrebbe chiudere l'app. Chiudi le altre app\(configuration == "Debug" ? "" : " o prova Debug, che ne usa un po' meno")."
+                    DispatchQueue.main.async { MainActor.assumeIsolated { model?.add(text, .warning) } }
+                }
                 result = .success(try await builder.build(BuildRequest(project: loaded, target: target, configuration: configuration, workID: projectID,
                                                                        output: OnDeviceEngine.output, binaries: binaries)))
             } catch { result = .failure(error) }
@@ -107,7 +108,7 @@ final class OnDeviceEngine {
         return size
     }
 
-    private static func availableMemory() -> Int? {
+    nonisolated private static func availableMemory() -> Int? {
         #if targetEnvironment(simulator)
         nil
         #else

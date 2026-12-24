@@ -78,6 +78,11 @@ public struct ProjectTarget: Sendable, Identifiable {
     public var id: String { name }
     public var bundleIdentifier: String? { settings["PRODUCT_BUNDLE_IDENTIFIER"].flatMap { $0.isEmpty ? nil : $0 } }
     public var swiftFileCount: Int { files.swift.count }
+    /// Memoria che serve al compilatore, in MB. Misurata: 3,6 MB di sorgenti SwiftUI in un modulo ne usano circa 1650 in Debug e 1950 in Release.
+    public func estimatedMemory(configuration: String) -> Int {
+        let bytes = files.swift.reduce(0) { $0 + (((try? FileManager.default.attributesOfItem(atPath: $1.path))?[.size] as? NSNumber)?.intValue ?? 0) }
+        return 500 + Int(Double(bytes) / 1_048_576 * (configuration == "Debug" ? 320 : 405))
+    }
     var moduleName: String { BuildSettings.moduleName(settings["PRODUCT_MODULE_NAME"] ?? settings["PRODUCT_NAME"] ?? name) }
 
     init(name: String, kind: Kind) { self.name = name; self.kind = kind }

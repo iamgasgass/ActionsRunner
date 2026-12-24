@@ -173,7 +173,9 @@ l'app: il codice non lascia l'iPhone. Il motore GitHub resta com'è, i due sono 
 3. **Installa in LiveContainer**, oppure condividi l'IPA. Resta anche nell'app File, nella cartella *IPA*.
 
 La prima compilazione è la più lenta, perché prepara i moduli di sistema; le successive ricompilano solo i
-moduli cambiati. Tieni l'app aperta fino alla fine: serve circa 1 GB di memoria e, se manca, iOS chiude l'app.
+moduli cambiati. Tieni l'app aperta fino alla fine: la memoria
+necessaria cresce con il progetto (da circa 500 MB a 2 GB per un'app di 66.000 righe) e, se manca, iOS chiude l'app.
+Debug è più veloce di Release e ne usa un po' meno.
 
 ### SDK di iOS
 
