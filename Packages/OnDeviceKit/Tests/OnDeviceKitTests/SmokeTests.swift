@@ -1,0 +1,8 @@
+import XCTest
+@testable import OnDeviceKit
+
+final class SmokeTests: XCTestCase {
+    func testSHA256() {
+        XCTAssertEqual(MachOHash.sha256Hex(of: Data("abc".utf8)), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+}

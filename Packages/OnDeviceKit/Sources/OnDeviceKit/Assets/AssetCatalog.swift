@@ -1,0 +1,169 @@
+import Foundation
+
+/// Il contenuto di un `.xcassets`, letto dai suoi `Contents.json`.
+///
+/// Sul dispositivo non c'è `actool`, quindi non si può produrre `Assets.car`: le immagini diventano PNG sciolti, che
+/// `UIImage(named:)` e `Image(_:)` trovano comunque, e i colori diventano codice Swift.
+struct AssetCatalog: Sendable {
+    struct Image: Equatable, Sendable {
+        struct Variant: Equatable, Sendable {
+            let file: URL
+            /// `universal`, `iphone` o `ipad`.
+            let idiom: String
+            let scale: Int?
+        }
+        let name: String
+        var variants: [Variant]
+        let isTemplate: Bool
+        let hasDarkVariant: Bool
+    }
+
+    struct Color: Equatable, Sendable {
+        enum Value: Equatable, Sendable {
+            case rgb(red: Double, green: Double, blue: Double, alpha: Double, displayP3: Bool)
+            /// Un colore di sistema, per esempio `systemBlueColor`.
+            case system(String)
+        }
+        let name: String
+        let light: Value
+        let dark: Value?
+    }
+
+    private(set) var images: [Image] = []
+    private(set) var colors: [Color] = []
+    /// L'immagine più grande dell'icona scelta.
+    private(set) var icon: URL?
+    private(set) var warnings: [String] = []
+
+    private let iconName: String?
+    private let root: URL
+
+    init(_ catalog: URL, root: URL, iconName: String?) {
+        self.iconName = iconName
+        self.root = root
+        if catalog.pathExtension == "icon" {
+            warnings.append("\(catalog.lastPathComponent): le icone di Icon Composer non si possono convertire sul dispositivo.")
+        } else {
+            visit(catalog, namespace: "", depth: 0)
+        }
+    }
+
+    private mutating func visit(_ folder: URL, namespace: String, depth: Int) {
+        guard depth < 12, ProjectPaths.isInside(folder, root: root) else { return }
+        for name in ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() where !name.hasPrefix(".") {
+            let url = folder.appendingPathComponent(name)
+            guard ProjectPaths.isDirectory(url), ProjectPaths.isInside(url, root: root) else { continue }
+            let asset = namespace + (name as NSString).deletingPathExtension
+            switch url.pathExtension {
+            case "imageset": addImage(asset, url)
+            case "colorset": addColor(asset, url)
+            case "appiconset": if (name as NSString).deletingPathExtension == iconName { addIcon(url) }
+            case "":
+                let provides = contents(url)["properties"]?["provides-namespace"]?.bool ?? false
+                visit(url, namespace: provides ? "\(namespace)\(name)/" : namespace, depth: depth + 1)
+            case "launchimage": continue
+            default: warnings.append("\(asset): gli elementi .\(url.pathExtension) dei cataloghi non sono supportati sul dispositivo.")
+            }
+        }
+    }
+
+    private func contents(_ folder: URL) -> Node {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("Contents.json")), data.count < 4 << 20,
+              let json = try? JSONSerialization.jsonObject(with: data) else { return .null }
+        return Node(json: json)
+    }
+
+    private static func isDark(_ item: Node) -> Bool? {
+        guard let appearances = item["appearances"]?.array, !appearances.isEmpty else { return false }
+        let luminosity = appearances.filter { $0["appearance"]?.string == "luminosity" }.compactMap { $0["value"]?.string }
+        // Le varianti ad alto contrasto si ignorano: nil.
+        guard luminosity.count == appearances.count else { return nil }
+        return luminosity == ["dark"] ? true : luminosity == ["light"] ? false : nil
+    }
+
+    private func file(_ item: Node, in folder: URL) -> URL? {
+        guard let name = item["filename"]?.string, AssetName.isPlainName(name) else { return nil }
+        let url = folder.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) && ProjectPaths.isInside(url, root: root) ? url : nil
+    }
+
+    private mutating func addImage(_ name: String, _ folder: URL) {
+        let contents = contents(folder)
+        var variants: [Image.Variant] = []
+        var hasDark = false
+        for item in contents["images"]?.array ?? [] {
+            guard let file = file(item, in: folder) else { continue }
+            let idiom = item["idiom"]?.string ?? "universal"
+            guard ["universal", "iphone", "ipad"].contains(idiom), let dark = Self.isDark(item) else { continue }
+            // Le varianti per classi di dimensioni o tipi di schermo non hanno un equivalente tra i file sciolti.
+            guard item["width-class"] == nil, item["height-class"] == nil, item["subtype"] == nil, item["display-gamut"]?.string != "display-P3" else { continue }
+            if dark { hasDark = true; continue }
+            let scale = item["scale"]?.string.flatMap { Int($0.dropLast()) }
+            let variant = Image.Variant(file: file, idiom: idiom, scale: scale)
+            if !variants.contains(where: { $0.idiom == idiom && $0.scale == scale }) { variants.append(variant) }
+        }
+        guard !variants.isEmpty else { return }
+        if hasDark { warnings.append("Immagine \(name): la variante per l'aspetto scuro non viene usata.") }
+        images.append(Image(name: name, variants: variants, isTemplate: contents["properties"]?["template-rendering-intent"]?.string == "template",
+                            hasDarkVariant: hasDark))
+    }
+
+    private mutating func addColor(_ name: String, _ folder: URL) {
+        var light: Color.Value?, dark: Color.Value?
+        for item in contents(folder)["colors"]?.array ?? [] where ["universal", "iphone", nil].contains(item["idiom"]?.string) {
+            guard let color = item["color"], let value = Self.color(color), let isDark = Self.isDark(item) else { continue }
+            if isDark { dark = value } else { light = light ?? value }
+        }
+        // Un set senza colori (come l'AccentColor predefinito) vale "nessun colore".
+        guard let base = light ?? dark else { return }
+        colors.append(Color(name: name, light: base, dark: dark))
+    }
+
+    private static func color(_ node: Node) -> Color.Value? {
+        if let reference = node["reference"]?.string {
+            return reference.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) ? .system(reference) : nil
+        }
+        guard let parts = node["components"] else { return nil }
+        func component(_ key: String) -> Double? {
+            guard let text = parts[key]?.string?.trimmingCharacters(in: .whitespaces) else { return nil }
+            if text.lowercased().hasPrefix("0x") { return Int(text.dropFirst(2), radix: 16).map { Double($0) / 255 } }
+            // "128" è su base 255, "0.5" e "1.000" sono frazioni.
+            guard let value = Double(text), value.isFinite else { return nil }
+            return text.contains(".") ? value : value / 255
+        }
+        let alpha = parts["alpha"]?.string.flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil } ?? 1
+        if let white = component("white") { return .rgb(red: white, green: white, blue: white, alpha: alpha, displayP3: false) }
+        guard let red = component("red"), let green = component("green"), let blue = component("blue") else { return nil }
+        return .rgb(red: red, green: green, blue: blue, alpha: alpha, displayP3: node["color-space"]?.string == "display-p3")
+    }
+
+    private mutating func addIcon(_ folder: URL) {
+        var best: (points: Double, url: URL)?
+        for item in contents(folder)["images"]?.array ?? [] {
+            guard let file = file(item, in: folder), Self.isDark(item) == false,
+                  ["universal", "iphone", "ipad", "ios-marketing"].contains(item["idiom"]?.string ?? "universal") else { continue }
+            let side = item["size"]?.string.flatMap { Double($0.prefix { $0 != "x" }) } ?? 0
+            let scale = item["scale"]?.string.flatMap { Double($0.dropLast()) } ?? 1
+            if best == nil || side * scale > best!.points { best = (side * scale, file) }
+        }
+        icon = best?.url
+    }
+}
+
+extension Node {
+    init(json: Any) {
+        switch json {
+        case let value as String: self = .string(value)
+        case let value as [Any]: self = .array(value.map(Node.init(json:)))
+        case let value as [String: Any]: self = .dictionary(value.mapValues(Node.init(json:)))
+        case let value as NSNumber:
+            #if canImport(Darwin)
+            let isBool = CFGetTypeID(value) == CFBooleanGetTypeID()
+            #else
+            let isBool = value.objCType.pointee == 99  // "c"
+            #endif
+            self = isBool ? .bool(value.boolValue) : .number(value.doubleValue)
+        default: self = .null
+        }
+    }
+}

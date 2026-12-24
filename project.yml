@@ -9,6 +9,16 @@ options:
   groupSortPosition: top
   xcodeVersion: "26.0"
 
+# Il motore sul dispositivo si aggiunge con: OnDevice/prepare.sh && ONDEVICE=YES xcodegen generate
+include:
+  - path: OnDevice/ondevice.yml
+    relativePaths: false
+    enable: ${ONDEVICE}
+
+packages:
+  OnDeviceKit:
+    path: Packages/OnDeviceKit
+
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -36,6 +46,12 @@ targets:
         excludes:
           - "**/*.md"
           - "**/.gitkeep"
+      - path: LICENSE
+        buildPhase: resources
+      - path: NOTICE
+        buildPhase: resources
+    dependencies:
+      - package: OnDeviceKit
     info:
       path: Sources/ActionsRunner/Resources/Info.plist
       properties:

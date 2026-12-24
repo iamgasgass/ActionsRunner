@@ -1,0 +1,229 @@
+import Foundation
+import Testing
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+@testable import OnDeviceKit
+
+@Suite struct BuildTests {
+    private static let spec = """
+    {"name": "Demo", "packages": {"Loc": {"path": "Pacchetti/Loc"}},
+     "targets": {
+       "App": {"type": "application", "platform": "iOS", "deploymentTarget": "16.0", "sources": ["App"],
+         "settings": {"PRODUCT_BUNDLE_IDENTIFIER": "it.prova.demo", "PRODUCT_NAME": "La Mia App", "GENERATE_INFOPLIST_FILE": true, "SWIFT_VERSION": "5.0",
+           "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone": "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft",
+           "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": true, "SWIFT_APPROACHABLE_CONCURRENCY": true, "SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor",
+           "OTHER_SWIFT_FLAGS": "-DEXTRA -Xfrontend -warn-long-expression-type-checking=100 -load-plugin-library /x"},
+         "info": {"path": "App/Info.plist", "properties": {"LCBundleIdentifier": "no", "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)", "CFBundleShortVersionString": "1.5"}},
+         "dependencies": [{"target": "Core"}, {"target": "Widget"}, {"package": "Loc", "product": "Loc"}], "postBuildScripts": [{"name": "Lint", "script": "x"}]},
+       "Core": {"type": "framework", "platform": "iOS", "sources": ["Core"]},
+       "Widget": {"type": "app-extension", "platform": "iOS", "sources": ["Widget"]}}}
+    """
+
+    private func project(_ extra: [String: String] = [:]) throws -> TempProject {
+        try TempProject([
+            "project.yml": Self.spec, "App/App.swift": "import SwiftUI\nimport Core\nimport Loc\n@main struct Demo {}", "App/PkgInfo": "x", "App/dati.json": "{}",
+            "App/Localizable.xcstrings": #"{"sourceLanguage": "it", "version": "1.0", "strings": {"ciao": {"localizations": {"en": {"stringUnit": {"state": "translated", "value": "hi"}}}}}}"#,
+            "Core/Core.swift": "public struct C {}", "Core/dati.json": "[]", "Widget/W.swift": "",
+            "Pacchetti/Loc/Package.swift": """
+            // swift-tools-version: 5.9
+            import PackageDescription
+            let package = Package(name: "Loc", products: [.library(name: "Loc", targets: ["Loc"])], dependencies: [.package(path: "../Base")],
+                                  targets: [.target(name: "Loc", dependencies: [.product(name: "Base", package: "Base")])])
+            """,
+            "Pacchetti/Loc/Sources/Loc/L.swift": "import Base",
+            "Pacchetti/Base/Package.swift": """
+            // swift-tools-version: 6.0
+            import PackageDescription
+            let package = Package(name: "Base", products: [.library(name: "Base", targets: ["Base"])], targets: [.target(name: "Base", resources: [.process("r.txt")])])
+            """,
+            "Pacchetti/Base/Sources/Base/B.swift": "", "Pacchetti/Base/Sources/Base/r.txt": "risorsa",
+        ].merging(extra) { _, new in new })
+    }
+
+    private struct Setup {
+        let temp: TempProject, engine: TempProject, fake = FakeToolchain(), events = EventLog()
+
+        init(_ temp: TempProject) throws {
+            self.temp = temp
+            engine = try TempProject([
+                "app/ResourceDir/clang/include/stddef.h": "", "app/ResourceDir/libclang_rt.ios.a.lzfse": "x", "app/Frameworks/libSwiftInProcPluginServer.dylib": "",
+                // Già estratta: LZFSE esiste solo sulle piattaforme Apple.
+                "runtime/ClangRuntime/\(MachOHash.sha256Hex(of: Data("x".utf8)).prefix(16))/libclang_rt.ios.a": "!<arch>\n",
+                "app/SDK/iphoneos/SDKSettings.json": #"{"Version": "27.2"}"#,
+            ])
+        }
+
+        func build(target: String = "App", configuration: String = "Debug") async throws -> BuildOutput {
+            let app = engine.root.appendingPathComponent("app")
+            let layout = ToolchainLayout(resources: app, frameworks: app.appendingPathComponent("Frameworks"),
+                                         sdks: SDKLocator(sdkRoot: engine.root.appendingPathComponent("nessuno"), bundleResources: app),
+                                         runtimeCache: engine.root.appendingPathComponent("runtime"))
+            let builder = ProjectBuilder(toolchain: fake.toolchain, layout: layout, folders: BuildFolders(root: engine.root.appendingPathComponent("cache")),
+                                         source: NoPackages(), compilerID: "prova", report: { [events] in events.add($0) })
+            return try await builder.build(BuildRequest(project: try temp.load(configuration), target: target, configuration: configuration, workID: "w",
+                                                        output: engine.root.appendingPathComponent("out")))
+        }
+    }
+
+    @Test func buildsModulesInOrderAndPackagesTheApp() async throws {
+        let setup = try Setup(try project())
+        let output = try await setup.build()
+        #expect(setup.fake.modules == ["Base", "Loc", "Core", "La_Mia_App"])
+        #expect(output.bundleIdentifier == "it.prova.demo")
+        #expect(output.version == "1.5 (1)")
+
+        let args = try #require(setup.fake.calls.first { $0.value(after: "-module-name") == "La_Mia_App" })
+        #expect(args.value(after: "-target") == "arm64-apple-ios17.0")
+        #expect(args.contains("-Onone") && args.contains("EXTRA") && args.contains("DEBUG") && args.contains("NonisolatedNonsendingByDefault"))
+        #expect(args.value(after: "-default-isolation") == "MainActor")
+        #expect(!args.contains("-load-plugin-library") && !args.contains("/x"))
+        #expect(setup.events.warnings.contains { $0.contains("Widget") } && setup.events.warnings.contains { $0.contains("Lint") })
+        #expect(setup.events.warnings.contains { $0.contains("PkgInfo") } && setup.events.warnings.contains { $0.contains("dati.json") })
+        #expect(setup.events.warnings.contains { $0.contains("iOS 16") })
+
+        let info = try #require(try PropertyListSerialization.propertyList(from: Data(contentsOf: output.app.appendingPathComponent("Info.plist")), format: nil) as? [String: Any])
+        #expect(info["CFBundleExecutable"] as? String == "La Mia App")
+        #expect(info["UISupportedInterfaceOrientations~iphone"] as? [String] == ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft"])
+        #expect(info["UIApplicationSceneManifest"] != nil && info["UILaunchScreen"] != nil && info["LCBundleIdentifier"] == nil)
+        #expect(info["MinimumOSVersion"] as? String == "17.0")
+        #expect(info["UIDeviceFamily"] as? [Int] == [1, 2])
+        let files = Set(FileTree.allFiles(in: output.app).map(\.0))
+        #expect(files.isSuperset(of: ["La Mia App", "Info.plist", "PkgInfo", "dati.json", "en.lproj/Localizable.strings", "Base_Base.bundle/r.txt"]))
+        #expect(try Data(contentsOf: output.ipa).prefix(2) == Data("PK".utf8))
+        #expect(BuildMarker.takeInterrupted(BuildFolders(root: setup.engine.root.appendingPathComponent("cache"))) == nil)
+    }
+
+    @Test func recompilesOnlyWhatChanged() async throws {
+        let setup = try Setup(try project())
+        _ = try await setup.build()
+        let first = setup.fake.modules.count
+        _ = try await setup.build()
+        #expect(setup.fake.modules.count == first)
+        try setup.temp.write("App/App.swift", "import Core\nimport Loc\n@main struct Demo { let a = 1 }")
+        _ = try await setup.build()
+        #expect(Array(setup.fake.modules.dropFirst(first)) == ["La_Mia_App"])
+        try setup.temp.write("Core/Core.swift", "public struct C { let b = 2 }")
+        _ = try await setup.build()
+        #expect(Array(setup.fake.modules.dropFirst(first + 1)) == ["Core", "La_Mia_App"])
+    }
+
+    @Test func reportsCompilerErrorsWithRelativePaths() async throws {
+        let setup = try Setup(try project())
+        setup.fake.failModule = "Core"
+        await #expect(throws: BuildFailure.compiler(module: "Core", errors: 1)) { try await setup.build() }
+        #expect(setup.events.diagnostics.first?.file == "Core/Core.swift")
+        #expect(setup.events.diagnostics.first?.line == 3)
+        setup.fake.failModule = nil
+        _ = try await setup.build()
+    }
+
+    @Test func refusesWhatCannotBeCompiledHere() async throws {
+        let native = try Setup(try project(["App/Vecchio.m": ""]))
+        await #expect(throws: OnDeviceError.self) { try await native.build() }
+        #expect(native.fake.calls.isEmpty)
+        let storyboard = try Setup(try project(["project.yml": Self.spec.replacingOccurrences(of: "\"LCBundleIdentifier\": \"no\"", with: "\"UIMainStoryboardFile\": \"Main\"")]))
+        await #expect(throws: OnDeviceError.self) { try await storyboard.build() }
+        let missing = try Setup(try project(["project.yml": Self.spec.replacingOccurrences(of: "\"product\": \"Loc\"", with: "\"product\": \"Niente\"")
+            .replacingOccurrences(of: "it.prova.demo", with: "id non valido")]))
+        await #expect(throws: OnDeviceError.self) { try await missing.build() }
+    }
+
+    @Test func movedContainerStartsClean() async throws {
+        let setup = try Setup(try project())
+        _ = try await setup.build()
+        let count = setup.fake.modules.count
+        try setup.engine.write("cache/.location", "/altrove")
+        _ = try await setup.build()
+        #expect(setup.fake.modules.count == count * 2)
+    }
+
+    @Test func interruptedBuildIsReportedOnce() throws {
+        let folders = BuildFolders(root: try TempProject().root)
+        try FileManager.default.createDirectory(at: folders.root, withIntermediateDirectories: true)
+        BuildMarker.write(project: "App", step: "Core", in: folders)
+        #expect(BuildMarker.takeInterrupted(folders)?.step == "Core")
+        #expect(BuildMarker.takeInterrupted(folders) == nil)
+    }
+}
+
+@Suite struct AssetTests {
+    @Test func readsCatalogsAndGeneratesSymbols() throws {
+        let temp = try TempProject([
+            "A.xcassets/Contents.json": "{}",
+            "A.xcassets/AccentColor.colorset/Contents.json": #"{"colors": [{"idiom": "universal"}]}"#,
+            "A.xcassets/Sfondo.colorset/Contents.json": #"""
+            {"colors": [{"idiom": "universal", "color": {"color-space": "srgb", "components": {"red": "0xFF", "green": "0.500", "blue": "51", "alpha": "1.000"}}},
+             {"idiom": "universal", "appearances": [{"appearance": "luminosity", "value": "dark"}], "color": {"platform": "ios", "reference": "systemBlueColor"}}]}
+            """#,
+            "A.xcassets/Icone/Contents.json": #"{"properties": {"provides-namespace": true}}"#,
+            "A.xcassets/Icone/cuore-pieno.imageset/Contents.json": #"{"images": [{"idiom": "universal", "scale": "2x", "filename": "c.png"}], "properties": {"template-rendering-intent": "template"}}"#,
+            "A.xcassets/Icone/cuore-pieno.imageset/c.png": "png",
+            "A.xcassets/AppIcon.appiconset/Contents.json": #"{"images": [{"idiom": "universal", "platform": "ios", "size": "1024x1024", "filename": "i.png"}]}"#,
+            "A.xcassets/AppIcon.appiconset/i.png": "png",
+            "A.xcassets/dati.dataset/Contents.json": "{}",
+        ])
+        let catalog = AssetCatalog(temp.root.appendingPathComponent("A.xcassets"), root: temp.root, iconName: "AppIcon")
+        #expect(catalog.images.map(\.name) == ["Icone/cuore-pieno"])
+        #expect(catalog.icon?.lastPathComponent == "i.png")
+        #expect(catalog.warnings.count == 1)
+        #expect(catalog.colors == [.init(name: "Sfondo", light: .rgb(red: 1, green: 0.5, blue: 0.2, alpha: 1, displayP3: false), dark: .system("systemBlueColor"))])
+        let source = try #require(AssetSymbols.source(own: [catalog], all: [catalog], symbolExtensions: true))
+        #expect(source.contains("enum Icone {\n        static let cuorePieno = "))
+        #expect(source.contains(#"case "Sfondo": make(light: UIColor(red: 1.0000, green: 0.5000, blue: 0.2000, alpha: 1.0000), dark: system("systemBlueColor"))"#))
+        #expect(source.contains("static var sfondo: SwiftUI.Color { SwiftUI.Color(.sfondo) }"))
+        let output = try AssetRenderer(directory: temp.root.appendingPathComponent("out")).render([catalog])
+        #expect(output.files.first?.path == "Icone/cuore-pieno@2x.png")
+    }
+
+    @Test(arguments: [("URLIcon", "urlIcon"), ("AccentColor", "accent"), ("my-image 2", "myImage2"), ("2x", "_2x"), ("Color", "color"), ("ABC", "abc"), ("già", "già")])
+    func derivesIdentifiers(name: String, expected: String) { #expect(AssetSymbols.identifier(name, dropping: "Color") == expected) }
+
+    @Test func escapesLiterals() { #expect(AssetSymbols.literal("a\"\\(b)\n") == #""a\"\\(b)\u{a}""#) }
+}
+
+@Suite struct HandoffTests {
+    @Test func detectsTheHost() {
+        #expect(HostEnvironment.detect(environment: [:]) { _ in nil } == .standalone)
+        #expect(HostEnvironment.detect(environment: ["LC_HOME_PATH": "/x"]) { $0 == "lcAppUrlScheme" ? "livecontainer2" : nil } == .liveContainer(scheme: "livecontainer2"))
+        #expect(HostEnvironment.detect(environment: ["LC_HOME_PATH": "/x"]) { $0 == "isLiveProcess" ? NSNumber(value: true) : nil } == .liveContainerMultitask(scheme: "livecontainer"))
+        #expect(HostEnvironment.detect(environment: [:]) { $0 == "lcGuestAppId" ? "it.app" : $0 == "lcAppUrlScheme" ? "a b" : nil } == .liveContainer(scheme: "livecontainer"))
+    }
+
+    @Test func choosesHowToInstall() {
+        let ipa = URL(fileURLWithPath: "/var/App & Co+.ipa")
+        #expect(LiveContainerHandoff.plan(ipa: ipa, host: .standalone) == .serve(scheme: "livecontainer"))
+        #expect(LiveContainerHandoff.plan(ipa: ipa, host: .liveContainer(scheme: "livecontainer"), scheme: "livecontainer2") == .serve(scheme: "livecontainer2"))
+        guard case .open(let url) = LiveContainerHandoff.plan(ipa: ipa, host: .liveContainerMultitask(scheme: "livecontainer")) else { Issue.record("atteso open"); return }
+        #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == ipa.absoluteString)
+        #expect(LiveContainerHandoff.plan(ipa: ipa, host: .liveContainer(scheme: "livecontainer"))
+            == .paste(address: ipa.absoluteString, returnTo: URL(string: "livecontainer://livecontainer-launch?bundle-name=ui")!))
+        #expect(LiveContainerHandoff.installURL(scheme: "livecontainer", port: 81, fileName: "a b.ipa").absoluteString
+            == "livecontainer://install?url=http%3A%2F%2F127.0.0.1%3A81%2Fa%2520b.ipa")
+    }
+}
+
+@Suite struct GitHubSourceTests {
+    @Test func pktLinesRoundTrip() throws {
+        #expect(PktLine.encode("peel\n") == "0009peel\n")
+        #expect(try PktLine.decode(Data((PktLine.encode("a b\n") + "0001" + PktLine.encode("c") + "0000").utf8)) == ["a b\n", "c"])
+        #expect(throws: PackageSourceError.badResponse) { try PktLine.decode(Data("00ffabc".utf8)) }
+        #expect(throws: PackageSourceError.badResponse) { try PktLine.decode(Data("zzzz".utf8)) }
+    }
+
+    @Test func tokenStaysOnTheSameHost() {
+        var request = URLRequest(url: URL(string: "https://codeload.github.com/x")!)
+        request.setValue("Bearer t", forHTTPHeaderField: "Authorization")
+        #expect(BoundedHTTP.redirected(request, from: URL(string: "https://api.github.com/y"))?.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(BoundedHTTP.redirected(request, from: URL(string: "https://codeload.github.com/y"))?.value(forHTTPHeaderField: "Authorization") == "Bearer t")
+        request.url = URL(string: "http://codeload.github.com/x")
+        #expect(BoundedHTTP.redirected(request, from: request.url) == nil)
+    }
+
+    @Test func readsPackageResolved() throws {
+        let v2 = #"{"pins": [{"identity": "a", "location": "https://github.com/X/A.git", "state": {"version": "1.2.3", "revision": "z"}}, {"location": "https://github.com/x/b", "state": {"branch": "main"}}], "version": 2}"#
+        #expect(PackageResolvedFile.parse(Data(v2.utf8)) == [PackageIdentity(owner: "x", repo: "a"): SemanticVersion(1, 2, 3)])
+        let v1 = #"{"object": {"pins": [{"repositoryURL": "https://github.com/x/c", "state": {"version": "2.0.0"}}]}, "version": 1}"#
+        #expect(PackageResolvedFile.parse(Data(v1.utf8)).count == 1)
+    }
+}

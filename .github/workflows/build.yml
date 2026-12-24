@@ -2,7 +2,7 @@ name: Build iOS App
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, wright]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -24,12 +24,16 @@ env:
   PROJECT: ActionsRunner.xcodeproj
   SCHEME: ActionsRunner
   APP_NAME: ActionsRunner
+  # Il motore sul dispositivo va compilato con lo stesso Swift di ToolchainKit (vedi OnDevice/deps.json).
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  ONDEVICE: "YES"
+  ONDEVICE_CACHE: ${{ github.workspace }}/.ondevice-cache
 
 jobs:
   build:
     name: Build IPA
-    runs-on: macos-26
-    timeout-minutes: 45
+    runs-on: xcode-27
+    timeout-minutes: 60
     env:
       CONFIGURATION: ${{ inputs.configuration || 'Release' }}
       HAS_SIGNING: ${{ secrets.BUILD_CERTIFICATE_BASE64 != '' && secrets.BUILD_PROVISION_PROFILE_BASE64 != '' }}
@@ -41,6 +45,17 @@ jobs:
 
       - name: Installa XcodeGen
         run: brew install xcodegen
+
+      - name: Cache di ToolchainKit
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ONDEVICE_CACHE }}
+          key: toolchainkit-ios-${{ hashFiles('OnDevice/deps.json') }}
+
+      - name: Prepara il motore sul dispositivo
+        run: |
+          command -v zstd > /dev/null || brew install zstd
+          OnDevice/prepare.sh ios
 
       - name: Genera il progetto Xcode
         run: xcodegen generate --spec project.yml
@@ -68,6 +83,7 @@ jobs:
           cp -R "$APP_PATH" build/Payload/
           (cd build && zip -qry "$APP_NAME-unsigned.ipa" Payload)
           ls -lh "build/$APP_NAME-unsigned.ipa"
+          python3 -I OnDevice/check-ipa.py "build/$APP_NAME-unsigned.ipa"
           echo "### IPA non firmato pronto" >> "$GITHUB_STEP_SUMMARY"
           echo "Installalo con AltStore, SideStore, Sideloadly o TrollStore." >> "$GITHUB_STEP_SUMMARY"
 
@@ -163,3 +179,64 @@ jobs:
           gh release create "$GITHUB_REF_NAME" $FILES \
             --title "$APP_NAME $GITHUB_REF_NAME" \
             --generate-notes
+
+  test:
+    name: Test (pacchetto e simulatore)
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Test di OnDeviceKit (macOS)
+        run: swift test --package-path Packages/OnDeviceKit
+
+      - name: Installa XcodeGen
+        run: brew install xcodegen
+
+      - name: Cache di ToolchainKit
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ONDEVICE_CACHE }}
+          key: toolchainkit-iossim-${{ hashFiles('OnDevice/deps.json') }}
+
+      - name: Prepara il motore sul dispositivo
+        run: |
+          command -v zstd > /dev/null || brew install zstd
+          OnDevice/prepare.sh ios iossim
+
+      - name: Genera il progetto Xcode
+        run: xcodegen generate --spec project.yml
+
+      - name: Prepara gli SDK per le prove
+        run: |
+          mkdir -p "$RUNNER_TEMP/sdks/SDK"
+          ln -s "$(xcrun --sdk iphonesimulator --show-sdk-path)" "$RUNNER_TEMP/sdks/SDK/iphonesimulator"
+          version=$(xcrun --sdk iphoneos --show-sdk-version)
+          python3 -I OnDevice/make-sdk-zip.py "$version" "$RUNNER_TEMP/sdk.zip"
+          mkdir "$RUNNER_TEMP/sdks/SDK/iphoneos"
+          unzip -q "$RUNNER_TEMP/sdk.zip" -d "$RUNNER_TEMP/sdks/SDK/iphoneos"
+
+      - name: Test dell'app nel simulatore, con il compilatore vero
+        env:
+          TEST_RUNNER_ONDEVICE_SDKS: ${{ runner.temp }}/sdks
+          TEST_RUNNER_ONDEVICE_SDK_ZIP: ${{ runner.temp }}/sdk.zip
+          TEST_RUNNER_ONDEVICE_OUTPUT: ${{ runner.temp }}/ondevice-output
+        run: |
+          set -o pipefail
+          mkdir -p "$TEST_RUNNER_ONDEVICE_OUTPUT" build
+          device=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
+          found = [(r, d["udid"]) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone")]
+          print(max(found)[1])')
+          xcodebuild test -project "$PROJECT" -scheme "$SCHEME" -destination "id=$device" \
+            -resultBundlePath build/test.xcresult CODE_SIGN_IDENTITY=- | tee build/test.log | grep -E "error:|warning: |ONDEVICE|Test Case|Executed|\*\*"
+
+      - name: Log dei test
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: log-test
+          path: build/test.log
+          if-no-files-found: ignore
+          retention-days: 7

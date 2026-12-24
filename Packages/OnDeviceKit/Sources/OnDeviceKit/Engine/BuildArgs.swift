@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Derivato da Appwright / EditRunKit (Blackpaw Studio): `BuildArgs.swift`. Modificato, vedi NOTICE.
+
+import Foundation
+
+/// Tutto ciò che serve a costruire gli argomenti di compilatore e linker.
+public struct BuildEnvironment: Equatable, Sendable {
+    public let triple, sdk, resourceDir, moduleCachePath: String
+    public let pluginServerPath, pluginPath: String
+    public let linkPlatform, minOS, sdkVersion, clangRuntime: String
+    /// Identifica il compilatore che ha scritto i `.swiftmodule`: fa parte della chiave della cache.
+    public let compilerID: String
+
+    public init(triple: String, sdk: String, resourceDir: String, moduleCachePath: String, pluginServerPath: String, pluginPath: String,
+                linkPlatform: String, minOS: String, sdkVersion: String, clangRuntime: String, compilerID: String) {
+        self.triple = triple; self.sdk = sdk; self.resourceDir = resourceDir; self.moduleCachePath = moduleCachePath
+        self.pluginServerPath = pluginServerPath; self.pluginPath = pluginPath
+        self.linkPlatform = linkPlatform; self.minOS = minOS; self.sdkVersion = sdkVersion
+        self.clangRuntime = clangRuntime; self.compilerID = compilerID
+    }
+
+    public var packageBuild: PackageBuildEnvironment {
+        PackageBuildEnvironment(triple: triple, sdk: sdk, resourceDir: resourceDir, moduleCachePath: moduleCachePath,
+                                compilerID: compilerID, sdkVersion: sdkVersion)
+    }
+}
+
+public enum ToolchainInfo {
+    /// Versione del compilatore incluso. Va cambiata insieme a ToolchainKit (`scripts/ondevice/deps.json`).
+    public static let swiftVersion = "swiftlang-6.4.2.1.9"
+    /// Come mostrarla a schermo.
+    public static let displayVersion = "Swift 6.4.2"
+
+    public static func compilerID(stamps: [String]) -> String { ([swiftVersion] + stamps).joined(separator: "|") }
+
+    /// Versione dell'app più data e dimensione dei file da cui dipende il compilatore: un aggiornamento cambia le chiavi di cache.
+    public static func stamps(info: [String: Any], executable: URL?, resources: URL?, frameworks: URL?) -> [String] {
+        ["\(info["CFBundleShortVersionString"] ?? "")/\(info["CFBundleVersion"] ?? "")",
+         fileStamp(executable), fileStamp(resources), fileStamp(frameworks)]
+    }
+
+    static func fileStamp(_ url: URL?) -> String {
+        guard let url, let a = try? FileManager.default.attributesOfItem(atPath: url.path) else { return "-" }
+        return "\((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)/\((a[.size] as? NSNumber)?.intValue ?? 0)"
+    }
+}
+
+/// Opzioni di compilazione di un modulo del progetto.
+public struct SwiftModuleOptions: Equatable, Sendable {
+    public var optimize = false
+    public var languageMode = 5
+    /// `targeted` o `complete`; nil quando è `minimal` o già implicito in Swift 6.
+    public var strictConcurrency: String?
+    /// Condizioni `#if` (senza `-D`).
+    public var conditions: [String] = []
+    /// Altri argomenti del frontend già validati.
+    public var flags: [String] = []
+    public var bridgingHeader: String?
+
+    public init() {}
+}
+
+public enum BuildArgs {
+    private static func common(_ sources: [URL], moduleName: String, env: BuildEnvironment) throws -> [String] {
+        guard !sources.isEmpty else { throw PackageBuildStepError.noSources }
+        return ["-c"] + sources.map(\.path) + [
+            "-target", env.triple, "-sdk", env.sdk, "-resource-dir", env.resourceDir, "-module-name", moduleName,
+            "-module-cache-path", env.moduleCachePath, "-diagnostic-style", "llvm", "-no-color-diagnostics",
+            // Il driver `swiftc` lo passa sempre; il frontend da solo no, e nasconderebbe gli overlay di SwiftUI (Map, VideoPlayer).
+            "-enable-cross-import-overlays",
+        ]
+    }
+
+    /// Un modulo del progetto (app o framework interno), compilato per intero in una sola chiamata.
+    /// Con `moduleOut` si emette anche il `.swiftmodule`, per i moduli che altri importano.
+    public static func project(sources: [URL], moduleName: String, options: SwiftModuleOptions, isLibrary: Bool, env: BuildEnvironment,
+                               importPaths: [String], clangFlags: [String], objectOut: String, moduleOut: String? = nil) throws -> [String] {
+        var args = try common(sources, moduleName: moduleName, env: env)
+        args += [options.optimize ? "-O" : "-Onone", "-swift-version", String(options.languageMode)]
+        if let level = options.strictConcurrency { args.append("-strict-concurrency=\(level)") }
+        args += options.conditions.flatMap { ["-D", $0] }
+        if isLibrary || !sources.contains(where: { $0.lastPathComponent == "main.swift" }) { args.append("-parse-as-library") }
+        if let header = options.bridgingHeader { args += ["-import-objc-header", header] }
+        args += importPaths.flatMap { ["-I", $0] }
+        args += options.flags + clangFlags
+        args += plugins(env)
+        if let moduleOut { args += ["-emit-module-path", moduleOut] }
+        return args + ["-o", objectOut]
+    }
+
+    /// Un modulo di un pacchetto Swift.
+    public static func package(_ compile: PackageModuleCompile, env: BuildEnvironment, optimize: Bool) throws -> [String] {
+        var args = try common(compile.sources, moduleName: compile.moduleName, env: env)
+        args += ["-parse-as-library", optimize ? "-O" : "-Onone", "-swift-version", String(compile.swiftVersion)]
+        args += compile.importPaths.flatMap { ["-I", $0] }
+        // I pacchetti possono usare le macro di Apple (@Observable, #Preview): servono gli stessi plugin dell'app.
+        args += compile.settings + plugins(env)
+        return args + ["-emit-module-path", compile.moduleOut, "-o", compile.objectOut]
+    }
+
+    private static func plugins(_ env: BuildEnvironment) -> [String] {
+        ["-in-process-plugin-server-path", env.pluginServerPath, "-plugin-path", env.pluginPath]
+    }
+
+    /// `-headerpad_max_install_names` lascia lo spazio con cui LiveContainer inserisce i suoi load command.
+    public static func link(objects: [String], output: String, frameworks: [String] = [], libraries: [String] = [],
+                            weakFrameworks: [String] = [], env: BuildEnvironment) -> [String] {
+        ["-arch", "arm64", "-platform_version", env.linkPlatform, env.minOS, env.sdkVersion,
+         "-syslibroot", env.sdk, "-L\(env.sdk)/usr/lib/swift", "-rpath", "/usr/lib/swift", "-rpath", "@executable_path/Frameworks"]
+            + objects
+            + frameworks.flatMap { ["-framework", $0] } + weakFrameworks.flatMap { ["-weak_framework", $0] } + libraries.map { "-l\($0)" }
+            + ["-lSystem", env.clangRuntime, "-fixup_chains", "-headerpad_max_install_names", "-adhoc_codesign", "-o", output]
+    }
+}

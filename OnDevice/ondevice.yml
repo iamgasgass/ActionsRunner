@@ -1,0 +1,17 @@
+# Incluso da project.yml quando ONDEVICE=YES, dopo OnDevice/prepare.sh. Senza, l'app si compila con il solo motore GitHub.
+targets:
+  ActionsRunner:
+    dependencies:
+      - framework: OnDevice/build/ToolchainKit.xcframework
+        embed: false
+    settings:
+      base:
+        OTHER_LDFLAGS: ["$(inherited)", "-lc++"]
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        # ToolchainKit esiste solo per arm64.
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+    postCompileScripts:
+      - name: Motore sul dispositivo
+        shell: /bin/bash
+        script: exec "${PROJECT_DIR}/OnDevice/bundle.sh"
+        basedOnDependencyAnalysis: false

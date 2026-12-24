@@ -1,0 +1,35 @@
+ActionsRunner
+
+ActionsRunner include codice di Appwright, distribuito con licenza GNU Affero General Public License versione 3.
+L'opera complessiva, come codice e come app compilata, è quindi distribuita con licenza AGPL-3.0; il testo completo è nel
+file LICENSE. Chi riceve l'app ha diritto al codice sorgente: https://github.com/iamgasgass/ActionsRunner
+
+Il programma è distribuito SENZA ALCUNA GARANZIA, neppure quella implicita di commerciabilità o di idoneità a uno scopo
+particolare. Vedi la GNU Affero General Public License per i dettagli.
+
+Componenti di terze parti
+-------------------------
+
+Appwright / EditRunKit — AGPL-3.0 (i file di Blackpaw Studio anche AGPL-3.0-or-later)
+  https://github.com/blackpaw-studio/appwright (commit 1bc4ef31494c67aecc2c69fdc706c04ce4c3247a)
+  Copyright (C) 2026 Blackpaw Studio
+  Dove: Packages/OnDeviceKit/Sources/OnDeviceKit/Appwright, i file di Engine che lo dichiarano in testa,
+  Packages/OnDeviceKit/Tests/OnDeviceKitTests/Upstream e Fixtures, OnDevice/ (retag-plugins.sh, MacroOSCompat.c,
+  make-sdk-zip.py, SDKIndex/).
+  Modifiche (dicembre 2026): messaggi in italiano, rimossi agente, anteprime e Swift Testing, adattati i percorsi.
+
+AgentKit 0.4.1 — Apache License 2.0
+  https://github.com/blackpaw-studio/agentkit-swift (commit 762c1bfa7b40e6fe61b95fe68a599cb2d614da0f)
+  Copyright 2026 Blackpaw Studio
+  Dove: Packages/OnDeviceKit/Sources/OnDeviceKit/AgentKit e i relativi test.
+  Modifiche (dicembre 2026): messaggi in italiano, limiti più ampi per i pacchetti.
+  Licenza: https://www.apache.org/licenses/LICENSE-2.0
+
+ToolchainKit: compilatore Swift 6.4.2, LLVM, Clang, LLD e swift-syntax — Apache License 2.0 con Runtime Library Exception /
+LLVM Exceptions
+  https://github.com/swiftlang/swift, https://github.com/swiftlang/llvm-project, https://github.com/swiftlang/swift-syntax
+  Precompilato da Blackpaw Studio; non è nel repository: lo scarica OnDevice/prepare.sh.
+
+Parti di Apple
+  I plugin delle macro e il compiler runtime inclusi nell'app provengono dall'Xcode usato per compilarla; l'SDK di iOS non
+  è incluso e si scarica da Apple con il proprio account. Restano soggetti ai contratti di Apple.

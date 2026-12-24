@@ -1,0 +1,196 @@
+import Foundation
+
+/// Un progetto letto dal disco, pronto per essere compilato sul dispositivo.
+public struct AppProject: Sendable {
+    public enum Source: Equatable, Sendable {
+        case xcodeGen(String)
+        case xcodeProject(String)
+        /// Nessun file di progetto: i sorgenti sono stati trovati cercando `@main`.
+        case files
+    }
+
+    public let source: Source
+    public let root: URL
+    public var targets: [ProjectTarget] = []
+    var packages: [PackageReference] = []
+    public var warnings: [String] = []
+
+    public var apps: [ProjectTarget] { targets.filter { $0.kind == .app } }
+
+    /// Come mostrarlo nell'interfaccia.
+    public var sourceDescription: String {
+        switch source {
+        case .xcodeGen(let path), .xcodeProject(let path): path
+        case .files: "file sorgenti"
+        }
+    }
+}
+
+public struct ProjectTarget: Sendable, Identifiable {
+    public enum Kind: Equatable, Sendable { case app, library, appExtension, other }
+
+    /// Un file da copiare nell'app e il suo percorso relativo nel bundle.
+    struct Resource: Equatable, Sendable { let destination: String; let url: URL }
+    struct Product: Equatable, Sendable { let name: String; let package: String? }
+
+    public let name: String
+    public let kind: Kind
+    var files = TargetFiles()
+    var settings = BuildSettings()
+    /// Proprietà di `Info.plist` scritte nel file di progetto (XcodeGen); quelle del file indicato da `INFOPLIST_FILE` si aggiungono dopo.
+    var infoProperties: [String: Node] = [:]
+    var products: [Product] = []
+    var dependencies: [String] = []
+    /// Framework di sistema richiesti esplicitamente (nome senza estensione) e quelli collegati come opzionali.
+    var frameworks: [String] = []
+    var weakFrameworks: [String] = []
+    /// Fasi di build che eseguono script: sul dispositivo non si possono eseguire.
+    var scripts: [String] = []
+    /// Framework e librerie binarie incluse nel progetto, non utilizzabili.
+    var binaries: [String] = []
+
+    public var id: String { name }
+    public var bundleIdentifier: String? { settings["PRODUCT_BUNDLE_IDENTIFIER"].flatMap { $0.isEmpty ? nil : $0 } }
+    public var swiftFileCount: Int { files.swift.count }
+    var moduleName: String { BuildSettings.moduleName(settings["PRODUCT_MODULE_NAME"] ?? settings["PRODUCT_NAME"] ?? name) }
+
+    init(name: String, kind: Kind) { self.name = name; self.kind = kind }
+}
+
+struct PackageReference: Equatable, Sendable {
+    enum Location: Equatable, Sendable {
+        case remote(url: String, requirement: PackageManifest.Dependency.Requirement)
+        case local(URL)
+    }
+    /// Il nome con cui i target lo indicano.
+    let name: String
+    let location: Location
+}
+
+/// I file di un target divisi per uso.
+struct TargetFiles: Sendable {
+    var swift: [URL] = []
+    var resources: [ProjectTarget.Resource] = []
+    var assetCatalogs: [URL] = []
+    /// Sorgenti che il compilatore incluso non sa tradurre (C, Objective-C, Metal, ...).
+    var uncompilable: [URL] = []
+    var interfaces: [URL] = []
+    var dataModels: [URL] = []
+
+    enum Role { case swift, clang, catalog, interface, dataModel, resource, folder, ignored }
+
+    private static let clang: Set<String> = ["c", "m", "mm", "cpp", "cc", "cxx", "s", "metal", "intentdefinition", "mlmodel", "mlpackage", "rcproject"]
+    private static let ignored: Set<String> = ["h", "hh", "hpp", "pch", "modulemap", "xcconfig", "entitlements", "xcodeproj", "xcworkspace",
+                                              "playground", "docc", "swp", "orig", "xctestplan", "apinotes", "def", "gyb", "storekit"]
+    /// Cartelle da copiare intere, come fa Xcode.
+    static let bundles: Set<String> = ["bundle", "scnassets", "spriteatlas", "momd", "mlmodelc"]
+    static let binary: Set<String> = ["framework", "xcframework", "a", "dylib", "tbd"]
+
+    static func role(of url: URL) -> Role {
+        let ext = url.pathExtension.lowercased()
+        switch ext {
+        case "swift": return .swift
+        case "xcassets", "icon": return .catalog
+        case "storyboard", "xib": return .interface
+        case "xcdatamodeld", "xcdatamodel", "xcmappingmodel": return .dataModel
+        case _ where clang.contains(ext): return .clang
+        case _ where ignored.contains(ext) || binary.contains(ext): return .ignored
+        case _ where bundles.contains(ext): return .folder
+        default: return url.lastPathComponent.hasPrefix(".") ? .ignored : .resource
+        }
+    }
+
+    /// Aggiunge un file (o una cartella che va trattata come un file unico). `forceResource` vale per la fase "Copy Bundle Resources".
+    mutating func add(_ url: URL, root: URL, forceResource: Bool = false) {
+        guard ProjectPaths.isInside(url, root: root) else { return }
+        switch Self.role(of: url) {
+        case .swift where !forceResource: append(url, to: \.swift)
+        case .clang where !forceResource || ["metal", "mlmodel", "mlpackage", "intentdefinition", "rcproject"].contains(url.pathExtension.lowercased()):
+            append(url, to: \.uncompilable)
+        case .catalog: append(url, to: \.assetCatalogs)
+        case .interface: append(url, to: \.interfaces)
+        case .dataModel: append(url, to: \.dataModels)
+        case .folder: addFolder(url, as: url.lastPathComponent, root: root)
+        case .ignored where !forceResource: return
+        case .resource, .ignored, .swift, .clang:
+            guard url.lastPathComponent != "Info.plist", !Self.binary.contains(url.pathExtension.lowercased()) else { return }
+            // Le lingue restano nella loro cartella; tutto il resto finisce alla radice dell'app, come con Xcode.
+            let parent = url.deletingLastPathComponent().lastPathComponent
+            addResource(url, as: parent.hasSuffix(".lproj") ? "\(parent)/\(url.lastPathComponent)" : url.lastPathComponent)
+        }
+    }
+
+    /// Un riferimento a cartella: si copia mantenendo la struttura.
+    mutating func addFolder(_ folder: URL, as name: String, root: URL) {
+        for (relative, url) in FileTree.files(in: folder, root: root) { addResource(url, as: "\(name)/\(relative)") }
+    }
+
+    private mutating func addResource(_ url: URL, as destination: String) {
+        guard !resources.contains(where: { $0.destination == destination && $0.url == url }) else { return }
+        resources.append(.init(destination: destination, url: url))
+    }
+
+    private mutating func append(_ url: URL, to list: WritableKeyPath<TargetFiles, [URL]>) {
+        let url = url.standardizedFileURL
+        if !self[keyPath: list].contains(url) { self[keyPath: list].append(url) }
+    }
+}
+
+/// Visita delle cartelle del progetto, saltando file nascosti e collegamenti simbolici.
+enum FileTree {
+    private static let maxFiles = 50_000
+    private static let maxDepth = 40
+    /// Cartelle che contano come un solo elemento.
+    static let packages: Set<String> = Set(["xcassets", "icon", "xcdatamodeld", "xcdatamodel", "xcmappingmodel", "xcodeproj", "xcworkspace", "playground",
+                                        "docc", "framework", "xcframework", "mlpackage", "rcproject"]).union(TargetFiles.bundles)
+
+    /// Tutti i file sotto `directory`, con il percorso relativo.
+    static func files(in directory: URL, root: URL) -> [(String, URL)] {
+        var found: [(String, URL)] = []
+        walk(directory, root: root, stopAtPackages: false) { found.append(($0, $1)); return true }
+        return found
+    }
+
+    /// Tutti i file di una cartella creata dal motore, compresi quelli il cui nome inizia con un punto.
+    static func allFiles(in directory: URL) -> [(String, URL)] {
+        guard let names = try? FileManager.default.subpathsOfDirectory(atPath: directory.path) else { return [] }
+        return names.sorted().map { ($0, directory.appendingPathComponent($0)) }.filter { !ProjectPaths.isDirectory($0.1) }
+    }
+
+    /// File e "pacchetti" (cataloghi, bundle, ...) sotto `directory`. `descend` decide se entrare in una cartella.
+    static func items(in directory: URL, root: URL, where include: (String) -> Bool = { _ in true }) -> [(String, URL)] {
+        var found: [(String, URL)] = []
+        walk(directory, root: root, stopAtPackages: true) { relative, url in
+            guard include(relative) else { return false }
+            if !ProjectPaths.isDirectory(url) || packages.contains(url.pathExtension.lowercased()) { found.append((relative, url)) }
+            return true
+        }
+        return found
+    }
+
+    /// `visit` riceve ogni file (e ogni cartella, se `stopAtPackages`) e risponde se scendere.
+    private static func walk(_ directory: URL, root: URL, stopAtPackages: Bool, visit: (String, URL) -> Bool) {
+        guard ProjectPaths.isInside(directory, root: root) else { return }
+        var count = 0
+        func go(_ folder: URL, _ prefix: String, _ depth: Int) {
+            guard depth < maxDepth, let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
+            for name in names.sorted() where !name.hasPrefix(".") {
+                guard count < maxFiles else { return }
+                let url = folder.appendingPathComponent(name), relative = prefix + name
+                switch (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType {
+                case .typeRegular?:
+                    count += 1
+                    _ = visit(relative, url)
+                case .typeDirectory?:
+                    if stopAtPackages {
+                        if visit(relative, url), !packages.contains(url.pathExtension.lowercased()) { go(url, relative + "/", depth + 1) }
+                    } else {
+                        go(url, relative + "/", depth + 1)
+                    }
+                default: continue
+                }
+            }
+        }
+        go(directory, "", 0)
+    }
+}

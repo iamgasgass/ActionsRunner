@@ -1,0 +1,269 @@
+import Foundation
+
+/// Legge target, file, impostazioni e pacchetti da `project.pbxproj`.
+struct XcodeProjectReader {
+    private let objects: [String: Node]
+    private let project: Node
+    /// Cartella che contiene il `.xcodeproj`.
+    private let base: URL
+    private let root: URL
+    private let configuration: String
+    private let projectName: String
+    /// Percorso di ogni file e gruppo, calcolato risalendo i gruppi.
+    private var parents: [String: String] = [:]
+
+    init(project file: URL, root: URL, configuration: String) throws {
+        let data = try Data(contentsOf: file.appendingPathComponent("project.pbxproj"))
+        guard data.count < 64 << 20 else { throw OnDeviceError("project.pbxproj è troppo grande.") }
+        let tree = try OpenStepParser.parse(String(decoding: data, as: UTF8.self))
+        guard let objects = tree["objects"]?.dictionary, let id = tree["rootObject"]?.string, let project = objects[id] else {
+            throw OnDeviceError("\(file.lastPathComponent) non contiene un progetto valido.")
+        }
+        self.objects = objects
+        self.project = project
+        self.root = root
+        self.configuration = configuration
+        projectName = file.deletingPathExtension().lastPathComponent
+        base = file.deletingLastPathComponent().appendingPathComponent(project["projectDirPath"]?.string ?? "").standardizedFileURL
+        for (id, object) in objects {
+            for child in object["children"]?.strings ?? [] { parents[child] = id }
+        }
+    }
+
+    func read(path: String) throws -> AppProject {
+        var result = AppProject(source: .xcodeProject(path), root: root)
+        result.packages = packages()
+        for id in project["targets"]?.strings ?? [] {
+            guard let target = objects[id], target["isa"]?.string == "PBXNativeTarget" else { continue }
+            result.targets.append(read(target, id: id))
+        }
+        return result
+    }
+
+    // MARK: Target
+
+    private func read(_ target: Node, id: String) -> ProjectTarget {
+        let name = target["name"]?.string ?? "App"
+        var result = ProjectTarget(name: name, kind: Self.kind(target["productType"]?.string))
+        result.settings = settings(of: target, name: name)
+        for phaseID in target["buildPhases"]?.strings ?? [] {
+            guard let phase = objects[phaseID] else { continue }
+            let refs = (phase["files"]?.strings ?? []).compactMap { objects[$0] }
+            switch phase["isa"]?.string {
+            case "PBXSourcesBuildPhase": refs.forEach { add($0, to: &result, asResource: false) }
+            case "PBXResourcesBuildPhase": refs.forEach { add($0, to: &result, asResource: true) }
+            case "PBXFrameworksBuildPhase": refs.forEach { link($0, to: &result) }
+            case "PBXShellScriptBuildPhase": result.scripts.append(phase["name"]?.string ?? "Run Script")
+            default: break
+            }
+        }
+        for productID in target["packageProductDependencies"]?.strings ?? [] { addProduct(productID, to: &result) }
+        for dependencyID in target["dependencies"]?.strings ?? [] {
+            guard let dependency = objects[dependencyID] else { continue }
+            if let other = dependency["target"]?.string.flatMap({ objects[$0] })?["name"]?.string { result.dependencies.append(other) }
+            if let productID = dependency["productRef"]?.string { addProduct(productID, to: &result) }
+        }
+        addSynchronizedFolders(targetID: id, owned: target["fileSystemSynchronizedGroups"]?.strings ?? [], to: &result)
+        return result
+    }
+
+    private static func kind(_ productType: String?) -> ProjectTarget.Kind {
+        switch productType ?? "" {
+        case "com.apple.product-type.application", "com.apple.product-type.application.on-demand-install-capable": .app
+        case "com.apple.product-type.framework", "com.apple.product-type.framework.static", "com.apple.product-type.library.static",
+             "com.apple.product-type.library.dynamic": .library
+        case let type where type.contains("extension"): .appExtension
+        default: .other
+        }
+    }
+
+    private func add(_ buildFile: Node, to target: inout ProjectTarget, asResource: Bool) {
+        guard appliesToIOS(buildFile), let id = buildFile["fileRef"]?.string, let reference = objects[id] else { return }
+        switch reference["isa"]?.string {
+        case "PBXVariantGroup", "XCVersionGroup":
+            if reference["isa"]?.string == "XCVersionGroup", let url = url(of: id) { target.files.add(url, root: root); return }
+            for child in reference["children"]?.strings ?? [] {
+                if let url = url(of: child) { target.files.add(url, root: root, forceResource: asResource) }
+            }
+        default:
+            guard let url = url(of: id) else { return }
+            let type = reference["lastKnownFileType"]?.string ?? reference["explicitFileType"]?.string ?? ""
+            if type == "folder", ProjectPaths.isDirectory(url) {
+                target.files.addFolder(url, as: url.lastPathComponent, root: root)
+            } else {
+                target.files.add(url, root: root, forceResource: asResource)
+            }
+        }
+    }
+
+    private func appliesToIOS(_ buildFile: Node) -> Bool {
+        let filters = (buildFile["platformFilters"]?.strings ?? []) + (buildFile["platformFilter"]?.strings ?? [])
+        return filters.isEmpty || filters.contains("ios")
+    }
+
+    private func link(_ buildFile: Node, to target: inout ProjectTarget) {
+        guard appliesToIOS(buildFile) else { return }
+        if let product = buildFile["productRef"]?.string { addProduct(product, to: &target); return }
+        guard let id = buildFile["fileRef"]?.string, let reference = objects[id] else { return }
+        let path = reference["path"]?.string ?? reference["name"]?.string ?? ""
+        let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        let isWeak = (buildFile["settings"]?["ATTRIBUTES"]?.strings ?? []).contains("Weak")
+        switch reference["sourceTree"]?.string {
+        case "BUILT_PRODUCTS_DIR": break  // un altro target del progetto: arriva dalle dipendenze
+        case "SDKROOT", "DEVELOPER_DIR":
+            if path.hasSuffix(".framework") { if isWeak { target.weakFrameworks.append(name) } else { target.frameworks.append(name) } }
+        default:
+            if path.hasPrefix("System/Library/Frameworks/") { target.frameworks.append(name) } else if !path.isEmpty { target.binaries.append((path as NSString).lastPathComponent) }
+        }
+    }
+
+    private func addProduct(_ id: String, to target: inout ProjectTarget) {
+        guard let product = objects[id], let raw = product["productName"]?.string else { return }
+        // I plugin di build compaiono come "plugin:Nome".
+        guard !raw.hasPrefix("plugin:") else { target.scripts.append(raw); return }
+        let package = product["package"]?.string.flatMap { objects[$0] }.flatMap(Self.packageName)
+        let entry = ProjectTarget.Product(name: raw, package: package)
+        if !target.products.contains(entry) { target.products.append(entry) }
+    }
+
+    /// Cartelle sincronizzate di Xcode 16: ogni file che contengono appartiene al target, salvo le eccezioni.
+    private func addSynchronizedFolders(targetID: String, owned: [String], to target: inout ProjectTarget) {
+        for (id, group) in objects.sorted(by: { $0.key < $1.key }) where group["isa"]?.string == "PBXFileSystemSynchronizedRootGroup" {
+            var listed: Set<String> = []
+            for exceptionID in group["exceptions"]?.strings ?? [] {
+                guard let set = objects[exceptionID], set["target"]?.string == targetID else { continue }
+                listed.formUnion(set["membershipExceptions"]?.strings ?? [])
+            }
+            // Per chi possiede la cartella le eccezioni sono file esclusi, per gli altri target sono i file inclusi.
+            let isOwner = owned.contains(id)
+            guard isOwner || !listed.isEmpty, let folder = url(of: id) else { continue }
+            let explicit = group["explicitFolders"]?.strings ?? []
+            func isListed(_ path: String) -> Bool { listed.contains(path) || listed.contains { path.hasPrefix($0 + "/") } }
+            for (relative, url) in FileTree.items(in: folder, root: root) {
+                if explicit.contains(where: { relative.hasPrefix($0 + "/") }) { continue }
+                if isListed(relative) != isOwner { target.files.add(url, root: root) }
+            }
+            if isOwner {
+                for path in explicit { target.files.addFolder(folder.appendingPathComponent(path), as: (path as NSString).lastPathComponent, root: root) }
+            }
+        }
+    }
+
+    // MARK: Percorsi
+
+    private func url(of id: String, depth: Int = 0) -> URL? {
+        guard depth < 64, let object = objects[id] else { return nil }
+        let path = object["path"]?.string
+        switch object["sourceTree"]?.string ?? "<group>" {
+        case "<absolute>", "SDKROOT", "DEVELOPER_DIR", "BUILT_PRODUCTS_DIR": return nil
+        case "SOURCE_ROOT": return base.appendingPathComponent(path ?? "").standardizedFileURL
+        default:
+            let parent = parents[id].flatMap { url(of: $0, depth: depth + 1) } ?? base
+            return path.map { parent.appendingPathComponent($0).standardizedFileURL } ?? parent
+        }
+    }
+
+    // MARK: Impostazioni
+
+    private func settings(of target: Node, name: String) -> BuildSettings {
+        var result = BuildSettings()
+        result.push(ProjectDefaults.settings(target: name, project: projectName, directory: base, configuration: configuration), configuration: configuration)
+        for owner in [project, target] {
+            guard let config = chosenConfiguration(of: owner) else { continue }
+            if let file = config["baseConfigurationReference"]?.string.flatMap({ url(of: $0) }) {
+                result.push(BuildSettings.xcconfig(at: file, root: root), configuration: configuration)
+            } else if let anchor = config["baseConfigurationReferenceAnchor"]?.string.flatMap({ url(of: $0) }),
+                      let relative = config["baseConfigurationReferenceRelativePath"]?.string {
+                result.push(BuildSettings.xcconfig(at: anchor.appendingPathComponent(relative), root: root), configuration: configuration)
+            }
+            result.push((config["buildSettings"]?.dictionary ?? [:]).compactMapValues(\.setting), configuration: configuration)
+        }
+        return result
+    }
+
+    private func chosenConfiguration(of owner: Node) -> Node? {
+        guard let list = owner["buildConfigurationList"]?.string.flatMap({ objects[$0] }) else { return nil }
+        let configs = (list["buildConfigurations"]?.strings ?? []).compactMap { objects[$0] }
+        return ProjectDefaults.pick(configuration, among: configs) { $0["name"]?.string ?? "" }
+    }
+
+    // MARK: Pacchetti
+
+    private static func packageName(_ reference: Node) -> String? {
+        if let url = reference["repositoryURL"]?.string { return PackageNames.name(ofURL: url) }
+        return reference["relativePath"]?.string.map { ($0 as NSString).lastPathComponent }
+    }
+
+    private func packages() -> [PackageReference] {
+        var result: [PackageReference] = []
+        for (_, object) in objects.sorted(by: { $0.key < $1.key }) {
+            switch object["isa"]?.string {
+            case "XCRemoteSwiftPackageReference":
+                guard let url = object["repositoryURL"]?.string else { continue }
+                result.append(.init(name: PackageNames.name(ofURL: url), location: .remote(url: url, requirement: requirement(object["requirement"]))))
+            case "XCLocalSwiftPackageReference":
+                guard let path = object["relativePath"]?.string else { continue }
+                result.append(.init(name: (path as NSString).lastPathComponent, location: .local(base.appendingPathComponent(path).standardizedFileURL)))
+            default: continue
+            }
+        }
+        // Prima di Xcode 15 i pacchetti locali erano semplici riferimenti a cartelle con un Package.swift.
+        for (id, object) in objects.sorted(by: { $0.key < $1.key }) where object["isa"]?.string == "PBXFileReference" {
+            guard let url = url(of: id), FileManager.default.fileExists(atPath: url.appendingPathComponent("Package.swift").path),
+                  !result.contains(where: { $0.location == .local(url) }) else { continue }
+            result.append(.init(name: url.lastPathComponent, location: .local(url)))
+        }
+        return result
+    }
+
+    private func requirement(_ node: Node?) -> PackageManifest.Dependency.Requirement {
+        PackageNames.requirement(kind: node?["kind"]?.string ?? "", minimum: node?["minimumVersion"]?.string ?? node?["version"]?.string,
+                                 maximum: node?["maximumVersion"]?.string)
+    }
+}
+
+enum PackageNames {
+    static func name(ofURL url: String) -> String {
+        var name = (url.split(separator: "/").last.map(String.init) ?? url)
+        if name.lowercased().hasSuffix(".git") { name.removeLast(4) }
+        return name
+    }
+
+    static func requirement(kind: String, minimum: String?, maximum: String?) -> PackageManifest.Dependency.Requirement {
+        func version(_ text: String?) -> SemanticVersion? {
+            guard var core = text.map({ String($0.prefix { $0 != "-" && $0 != "+" }) }) else { return nil }
+            while core.split(separator: ".").count < 3 { core += ".0" }
+            return SemanticVersion(tag: core)
+        }
+        switch kind {
+        case "branch": return .unsupported("è indicato con un branch: sul dispositivo servono versioni pubblicate")
+        case "revision": return .unsupported("è indicato con una revisione: sul dispositivo servono versioni pubblicate")
+        default: break
+        }
+        guard let lower = version(minimum) else { return .unsupported("la versione richiesta non è leggibile") }
+        switch kind {
+        case "exactVersion": return .versions(.exact(lower))
+        case "upToNextMinorVersion": return .versions(.upToNextMinor(from: lower))
+        case "versionRange":
+            guard let upper = version(maximum) else { return .unsupported("la versione richiesta non è leggibile") }
+            return .versions(.range(lower, upTo: upper, inclusive: false))
+        default: return .versions(.upToNextMajor(from: lower))
+        }
+    }
+}
+
+enum ProjectDefaults {
+    static func settings(target: String, project: String, directory: URL, configuration: String) -> [String: String] {
+        ["TARGET_NAME": target, "TARGETNAME": target, "PROJECT_NAME": project, "PROJECT": project, "CONFIGURATION": configuration,
+         "PRODUCT_NAME": "$(TARGET_NAME)", "EXECUTABLE_NAME": "$(PRODUCT_NAME)", "PRODUCT_MODULE_NAME": "$(PRODUCT_NAME:c99extidentifier)",
+         "SRCROOT": directory.path, "PROJECT_DIR": directory.path, "SOURCE_ROOT": directory.path,
+         "PLATFORM_NAME": "iphoneos", "EFFECTIVE_PLATFORM_NAME": "-iphoneos", "SDK_NAME": "iphoneos", "ARCHS": "arm64",
+         "PRODUCT_BUNDLE_PACKAGE_TYPE": "APPL", "DEVELOPMENT_LANGUAGE": "en", "SWIFT_VERSION": "5.0"]
+    }
+
+    /// La configurazione con il nome voluto, altrimenti una che lo contiene ("Debug Dev"), altrimenti la prima.
+    static func pick<T>(_ wanted: String, among items: [T], name: (T) -> String) -> T? {
+        items.first { name($0).caseInsensitiveCompare(wanted) == .orderedSame }
+            ?? items.first { name($0).lowercased().contains(wanted.lowercased()) } ?? items.first
+    }
+}

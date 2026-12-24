@@ -1,0 +1,298 @@
+import Foundation
+
+/// Lo stato di una singola compilazione. I passi vanno chiamati nell'ordine usato da `ProjectBuilder`.
+struct BuildJob {
+    private struct Module {
+        let target: ProjectTarget
+        let sourceRoot: URL
+        let options: SwiftModuleOptions
+        var catalogs: [AssetCatalog] = []
+        var generated: [URL] = []
+    }
+
+    private let request: BuildRequest
+    private let app: ProjectTarget
+    private let work: URL
+    private let tools: ToolRunner
+    private let folders: BuildFolders
+    private let compilerID: String
+    private let report: ProjectBuilder.Report
+
+    /// Framework interni in ordine di dipendenza, poi l'app.
+    private var modules: [Module] = []
+    private var env: BuildEnvironment!
+    private var packages = PackageBuildPlan(steps: [])
+    private var assets = AssetRenderer.Output()
+    private var objects: [String] = []
+    private var executable: URL { work.appendingPathComponent("link/app") }
+
+    init(request: BuildRequest, work: URL, tools: ToolRunner, folders: BuildFolders, compilerID: String, report: @escaping ProjectBuilder.Report) throws {
+        guard let app = request.project.targets.first(where: { $0.name == request.target }) else { throw OnDeviceError("Il target \(request.target) non esiste.") }
+        guard app.kind == .app else { throw OnDeviceError("\(app.name) non è un'app.") }
+        self.request = request; self.app = app; self.work = work; self.tools = tools; self.folders = folders
+        self.compilerID = compilerID; self.report = report
+    }
+
+    private func warn(_ text: String) { report(.warning(text)) }
+    private func mark(_ step: String) { BuildMarker.write(project: app.name, step: step, in: folders) }
+
+    // MARK: Preparazione
+
+    mutating func prepare(_ layout: ToolchainLayout) throws {
+        for warning in request.project.warnings { warn(warning) }
+        let targets = try orderedLibraries() + [app]
+        for target in targets {
+            try checkSupported(target)
+            let sourceRoot = target.settings["SRCROOT"].map { URL(fileURLWithPath: $0) } ?? request.project.root
+            let options = SwiftModuleOptions(settings: target.settings, configuration: request.configuration, sourceRoot: sourceRoot,
+                                             root: request.project.root, warn: { warn("\(target.name): \($0)") })
+            modules.append(Module(target: target, sourceRoot: sourceRoot, options: options))
+        }
+        let wanted = app.settings["IPHONEOS_DEPLOYMENT_TARGET"] ?? DeploymentTarget.minimum
+        env = try layout.environment(platform: request.platform, sdkVersion: request.sdkVersion, minOS: wanted, moduleCaches: folders.moduleCaches, compilerID: compilerID)
+        if env.minOS.compare(wanted, options: .numeric) == .orderedDescending, env.minOS != wanted + ".0" {
+            warn("Il progetto supporta iOS \(wanted), ma sul dispositivo la versione minima è iOS \(env.minOS).")
+        }
+        report(.log("\(ToolchainInfo.displayVersion) · SDK iOS \(env.sdkVersion) · \(env.triple) · \(request.configuration)"))
+    }
+
+    /// Le librerie del progetto da cui dipende l'app, dichiarate o soltanto importate.
+    private func orderedLibraries() throws -> [ProjectTarget] {
+        let project = request.project
+        let byName = Dictionary(project.targets.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let byModule = Dictionary(project.targets.filter { $0.kind == .library }.map { ($0.moduleName, $0) }, uniquingKeysWith: { first, _ in first })
+        var ordered: [ProjectTarget] = [], path: [String] = []
+        func visit(_ target: ProjectTarget) throws {
+            guard !path.contains(target.name) else { throw OnDeviceError("I target dipendono l'uno dall'altro in modo circolare (\((path + [target.name]).joined(separator: " → "))).") }
+            guard !ordered.contains(where: { $0.name == target.name }) else { return }
+            path.append(target.name)
+            defer { path.removeLast() }
+            var needed = target.dependencies.compactMap { byName[$0] }
+            for skipped in needed where skipped.kind == .appExtension { warn("L'estensione \(skipped.name) non viene inclusa: sul dispositivo si compila solo l'app.") }
+            needed = needed.filter { $0.kind == .library }
+            needed += Self.imports(of: target).sorted().compactMap { byModule[$0] }.filter { library in library.name != target.name && !needed.contains { $0.name == library.name } }
+            for library in needed { try visit(library) }
+            if target.name != app.name { ordered.append(target) }
+        }
+        try visit(app)
+        return ordered
+    }
+
+    private static func imports(of target: ProjectTarget) -> Set<String> {
+        ImportScanner.modules(in: target.files.swift.compactMap { try? String(contentsOf: $0, encoding: .utf8) })
+    }
+
+    private func checkSupported(_ target: ProjectTarget) throws {
+        let files = target.files, root = request.project.root
+        func names(_ urls: [URL]) -> String { urls.prefix(5).map { ProjectPaths.relative($0, to: root) }.joined(separator: ", ") + (urls.count > 5 ? ", …" : "") }
+        let native = files.uncompilable.filter { ["c", "m", "mm", "cpp", "cc", "cxx", "s"].contains($0.pathExtension.lowercased()) }
+        guard native.isEmpty else {
+            throw OnDeviceError("\(target.name) contiene codice C o Objective-C (\(names(native))): sul dispositivo si compila solo Swift. Usa il motore GitHub.")
+        }
+        guard !files.swift.isEmpty else { throw OnDeviceError("\(target.name) non contiene file Swift.") }
+        let others = files.uncompilable.filter { !native.contains($0) }
+        if !others.isEmpty { warn("\(target.name): file non compilabili sul dispositivo, ignorati: \(names(others)).") }
+        if !files.dataModels.isEmpty { warn("\(target.name): i modelli Core Data non si possono compilare sul dispositivo, ignorati: \(names(files.dataModels)).") }
+        let interfaces = files.interfaces.filter { !$0.lastPathComponent.lowercased().contains("launch") }
+        if !interfaces.isEmpty { warn("\(target.name): storyboard e xib non si possono compilare sul dispositivo, ignorati: \(names(interfaces)).") }
+        if !target.scripts.isEmpty { warn("\(target.name): script di build non eseguiti: \(target.scripts.joined(separator: ", ")).") }
+        if !target.binaries.isEmpty { warn("\(target.name): framework binari non inclusi: \(target.binaries.joined(separator: ", ")).") }
+    }
+
+    // MARK: Pacchetti
+
+    mutating func buildPackages(_ source: any PackageSource) async throws {
+        let products = modules.flatMap(\.target.products).reduce(into: [ProjectTarget.Product]()) { if !$0.contains($1) { $0.append($1) } }
+        guard !products.isEmpty else { return }
+        report(.stage(.packages))
+        let imports = modules.reduce(into: Set<String>()) { $0.formUnion(Self.imports(of: $1.target)) }
+        let report = report
+        let workspace = PackageWorkspace(project: request.project, store: PackageSourceStore(root: folders.packages), source: source) { progress in
+            switch progress {
+            case .resolving: report(.log("Risolvo le versioni dei pacchetti…"))
+            case .downloading(let id): report(.log("Scarico \(LocalPackages.clean(id))…"))
+            case .checking: break
+            }
+        }
+        let inputs = try await workspace.resolve(products, imports: imports)
+        for input in inputs { report(.log("\(input.manifest.name) \(LocalPackages.isLocal(input.identity) ? "(locale)" : input.tag.name)")) }
+        try Task.checkCancellation()
+        do { packages = try PackageBuildPlan.make(imports: imports, packages: inputs, env: env.packageBuild, cacheRoot: folders.packageProducts) }
+        catch let error as MessageDescribing { throw OnDeviceError(LocalPackages.clean(error.messageText())) }
+
+        // I pacchetti si compilano ottimizzati anche in Debug: restano in cache e il codice generico è molto più veloce.
+        let env = env!, tools = tools, folders = folders, app = app.name
+        let runner = PackageBuildRunner(moduleArguments: { try BuildArgs.package($0, env: env, optimize: true) }, compile: { step, arguments in
+            BuildMarker.write(project: app, step: step.module, in: folders)
+            let result = tools.frontend(arguments, label: step.module)
+            return PackageCompileOutput(exitCode: result.exitCode, log: result.log)
+        })
+        switch runner.run(packages, progress: { report(.log("Compilo \($0.module) (\($0.index)/\($0.total))…")) }) {
+        case .built(_, let reused): if !reused.isEmpty { report(.log("Moduli già compilati: \(reused.joined(separator: ", ")).")) }
+        case .setupFailed(let message): throw OnDeviceError(message)
+        case .failed(let step, let code, let log): throw failure(module: "\(step.package)/\(step.module)", code: code, log: log, root: step.packageRoot)
+        }
+    }
+
+    // MARK: Risorse
+
+    mutating func convertAssets() throws {
+        report(.stage(.resources))
+        let iconName = app.settings["ASSETCATALOG_COMPILER_APPICON_NAME"] ?? "AppIcon"
+        for index in modules.indices {
+            let isApp = modules[index].target.name == app.name
+            modules[index].catalogs = modules[index].target.files.assetCatalogs.map { AssetCatalog($0, root: request.project.root, iconName: isApp ? iconName : nil) }
+        }
+        let all = modules.reversed().flatMap(\.catalogs)
+        if all.isEmpty { return }
+        assets = try AssetRenderer(directory: work.appendingPathComponent("assets", isDirectory: true)).render(all)
+        for warning in all.flatMap(\.warnings) + assets.warnings { warn(warning) }
+        if let accent = app.settings["ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME"], all.contains(where: { $0.colors.contains { $0.name == accent } }) {
+            warn("Il colore d'accento globale (\(accent)) non viene applicato da solo: usa .tint(Color(\"\(accent)\")).")
+        }
+        for index in modules.indices {
+            let settings = modules[index].target.settings
+            guard let source = AssetSymbols.source(own: modules[index].catalogs, all: all,
+                                                   symbolExtensions: settings.isTrue("ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS")) else { continue }
+            let folder = work.appendingPathComponent("generated/\(modules[index].target.moduleName)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent(AssetSymbols.fileName)
+            try source.write(to: file, atomically: true, encoding: .utf8)
+            modules[index].generated = [file]
+        }
+    }
+
+    // MARK: Compilazione
+
+    mutating func compile() throws {
+        report(.stage(.compile))
+        var importPaths = packages.appImportPaths, salts = packages.digestSalt
+        for (index, module) in modules.enumerated() {
+            try Task.checkCancellation()
+            let name = module.target.moduleName, isLibrary = index < modules.count - 1
+            guard !modules[..<index].contains(where: { $0.target.moduleName == name }) else { throw OnDeviceError("Due target producono lo stesso modulo \(name).") }
+            let folder = work.appendingPathComponent("modules/\(name)", isDirectory: true)
+            let object = folder.appendingPathComponent("\(name).o"), swiftmodule = folder.appendingPathComponent("\(name).swiftmodule"), note = folder.appendingPathComponent("key")
+            let sources = module.target.files.swift + module.generated
+            let arguments = try BuildArgs.project(sources: sources, moduleName: name, options: module.options, isLibrary: isLibrary, env: env, importPaths: importPaths,
+                                                  clangFlags: packages.appClangFlags, objectOut: object.path, moduleOut: isLibrary ? swiftmodule.path : nil)
+            let headers = try bridgingHeaders(module)
+            let key = SourceDigest.compute(files: try (sources + headers).map { ($0.path, try Data(contentsOf: $0)) }, salt: arguments + salts + [env.compilerID])
+            salts.append(key)
+            objects.append(object.path)
+            if isLibrary { importPaths.append(folder.path) }
+            if (try? String(contentsOf: note, encoding: .utf8)) == key, FileManager.default.fileExists(atPath: object.path) {
+                report(.log("\(name): nessuna modifica."))
+                continue
+            }
+            try? FileManager.default.removeItem(at: folder)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            report(.log("Compilo \(name) (\(sources.count) file)…"))
+            mark(name)
+            let result = tools.frontend(arguments, label: name)
+            guard result.succeeded, FileManager.default.fileExists(atPath: object.path) else {
+                throw failure(module: name, code: result.exitCode, log: result.log, root: request.project.root)
+            }
+            let diagnostics = DiagnosticsParser.parse(log: result.log, snapshotDir: request.project.root.path)
+            if !diagnostics.isEmpty { report(.diagnostics(diagnostics)) }
+            try key.write(to: note, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// Il bridging header e gli header del progetto che potrebbe includere, per accorgersi quando cambiano.
+    private func bridgingHeaders(_ module: Module) throws -> [URL] {
+        guard module.options.bridgingHeader != nil else { return [] }
+        return FileTree.items(in: request.project.root, root: request.project.root) { !ProjectLoader.isSkipped($0) }
+            .map(\.1).filter { ["h", "pch"].contains($0.pathExtension) }
+    }
+
+    private func failure(module: String, code: Int32, log: String, root: URL) -> BuildFailure {
+        report(.log(log))
+        guard code != ToolRunner.setupError else { return .toolCrashed(module: module, code: code) }
+        let diagnostics = DiagnosticsParser.parse(log: log, snapshotDir: root.path)
+        report(.diagnostics(diagnostics))
+        return .compiler(module: module, errors: diagnostics.filter { $0.severity == .error }.count)
+    }
+
+    // MARK: Collegamento e IPA
+
+    func link() throws {
+        report(.stage(.link))
+        mark("collegamento")
+        try? FileManager.default.removeItem(at: executable)
+        try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let targets = modules.map(\.target)
+        func unique(_ names: [String]) -> [String] { names.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
+        let weak = unique(targets.flatMap(\.weakFrameworks))
+        let arguments = BuildArgs.link(objects: objects + packages.objectPaths, output: executable.path,
+                                       frameworks: unique(targets.flatMap(\.frameworks)).filter { !weak.contains($0) && Self.isPlain($0) },
+                                       weakFrameworks: weak.filter(Self.isPlain), env: env)
+        let result = tools.link(arguments, label: "link")
+        guard result.succeeded, FileManager.default.fileExists(atPath: executable.path) else {
+            report(.log(result.log))
+            let line = result.log.split(whereSeparator: \.isNewline).first { $0.contains("error:") } ?? "vedi il log."
+            throw BuildFailure.linker(line.replacingOccurrences(of: "ld64.lld: error: ", with: "").replacingOccurrences(of: "error: ", with: ""))
+        }
+    }
+
+    private static func isPlain(_ name: String) -> Bool { !name.isEmpty && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") } }
+
+    func package() throws -> BuildOutput {
+        report(.stage(.package))
+        let settings = app.settings
+        let executableName = Self.fileName(settings["EXECUTABLE_NAME"] ?? app.name)
+        let info = try InfoPlistBuilder(target: app, sourceRoot: modules.last!.sourceRoot, root: request.project.root, executableName: executableName,
+                                        minOS: env.minOS, sdkVersion: env.sdkVersion, platform: request.platform).build(icon: assets.iconInfo, warn: warn)
+        let bundle = work.appendingPathComponent("app/\(executableName).app", isDirectory: true)
+        try? FileManager.default.removeItem(at: bundle.deletingLastPathComponent())
+        try FileManager.default.createDirectory(at: bundle.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let files = resources(executableName: executableName)
+        // Un catalogo di testi che non si riesce a compilare va segnalato, non ignorato: `assemble` lancia un errore.
+        try GuestBundleAssembler.assemble(executable: executable, executableName: executableName, infoPlist: info, assets: files,
+                                          resourceBundles: packages.resourceBundles, into: bundle)
+        try Data("APPL????".utf8).write(to: bundle.appendingPathComponent("PkgInfo"))
+
+        let name = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? app.name
+        try FileManager.default.createDirectory(at: request.output, withIntermediateDirectories: true)
+        let ipa = request.output.appendingPathComponent("\(Self.fileName(app.name)).ipa")
+        try Self.writeIPA(bundle, to: ipa)
+        return BuildOutput(ipa: ipa, bundleIdentifier: info["CFBundleIdentifier"] as? String ?? "", displayName: name.isEmpty ? app.name : name,
+                           version: "\(info["CFBundleShortVersionString"] ?? "1.0") (\(info["CFBundleVersion"] ?? "1"))", app: bundle)
+    }
+
+    /// Le risorse dell'app e dei framework interni, che finiscono tutte nella cartella dell'app perché il codice è collegato staticamente.
+    private func resources(executableName: String) -> [(path: String, url: URL)] {
+        var result: [(path: String, url: URL)] = []
+        var taken = Set<String>()
+        let project = modules.reversed().flatMap { $0.target.files.resources.map { (path: $0.destination, url: $0.url) } }
+        for file in project + assets.files {
+            let parts = file.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count <= AssetPath.maxDepth, parts.allSatisfy(AssetName.isPlainName), !AssetPath.isReservedTopLevel(parts[0], executableName: executableName) else {
+                warn("Risorsa \(file.path) non inclusa: il nome è riservato o non valido.")
+                continue
+            }
+            // Il file system dell'iPhone distingue le maiuscole, ma quello di chi apre l'IPA può non farlo.
+            guard taken.insert(file.path.lowercased()).inserted else { warn("Più risorse si chiamano \(file.path): uso la prima."); continue }
+            result.append(file)
+        }
+        return result
+    }
+
+    private static func fileName(_ text: String) -> String {
+        let name = String(text.map { $0 == "/" || $0 == ":" || $0 == "\\" || $0.unicodeScalars.contains { $0.value < 0x20 } ? "-" : $0 }.prefix(100))
+        return name.isEmpty || name.hasPrefix(".") ? "App" + name : name
+    }
+
+    private static func writeIPA(_ bundle: URL, to ipa: URL) throws {
+        let prefix = "Payload/\(bundle.lastPathComponent)/", executable = bundle.deletingPathExtension().lastPathComponent
+        var entries: [ZipWriter.Entry] = [.directory("Payload"), .directory(prefix)]
+        var folders = Set<String>()
+        for (relative, url) in FileTree.allFiles(in: bundle) {
+            var parent = (relative as NSString).deletingLastPathComponent, missing: [String] = []
+            while !parent.isEmpty, folders.insert(parent).inserted { missing.append(parent); parent = (parent as NSString).deletingLastPathComponent }
+            entries += missing.reversed().map { .directory(prefix + $0) }
+            entries.append(.file(prefix + relative, url: url, executable: relative == executable))
+        }
+        do { try ZipWriter.write(entries, to: ipa) } catch ZipWriter.ZipError.tooLarge { throw OnDeviceError("L'app è troppo grande per creare l'IPA sul dispositivo.") }
+    }
+}

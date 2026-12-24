@@ -1,0 +1,20 @@
+{
+  "comment": "ToolchainKit precompilato (Swift 6.4.2 + ld64.lld) pubblicato da Blackpaw Studio per Appwright. Aggiornare insieme a ToolchainInfo.swiftVersion.",
+  "xcodeBuild": "27B52",
+  "xcodeVersion": "27.2",
+  "baseURL": "https://github.com/blackpaw-studio/appwright/releases/download/deps-2b184e628505/",
+  "assets": {
+    "ios": {
+      "name": "toolchainkit-ios-2b184e628505.tar.zst",
+      "sha256": "2865fb3df242cef630550c517d90d9b0c7cddbe6a09fb0fc498780b0d6696d0e"
+    },
+    "iossim": {
+      "name": "toolchainkit-iossim-2b184e628505.tar.zst",
+      "sha256": "d62ec1689374bb3014b2bdbc542d0dae94d1e15437a1ae42d9be572a6d17c390"
+    },
+    "clang-headers": {
+      "name": "clang-headers-2b184e628505.tar.zst",
+      "sha256": "cf0a544ad18e51c747fc7a7c926b2ec287d1d64bf8b75bd9461127c01796f5bf"
+    }
+  }
+}
