@@ -207,18 +207,28 @@ interni e pacchetti Swift (locali o su GitHub, con versioni pubblicate).
 | Swift, SwiftUI, UIKit, macro di Apple | sì |
 | Immagini (PNG, JPEG, PDF, SVG), colori, icone, colore d'accento, testi `.xcstrings` | sì |
 | Framework già compilati (`.xcframework`, `.framework`, `.a`), `OTHER_LDFLAGS` | sì, statici e dinamici |
-| C, C++, Objective-C, storyboard principali | no, la compilazione si ferma e lo spiega |
-| Estensioni e widget, script di build, Core Data, Metal | ignorati, con un avviso |
+| Estensioni e widget in Swift | sì, compilati e inseriti nell'app |
+| Script di build, storyboard, Core Data, Metal, azioni di Comandi Rapidi, app per Apple Watch | sì, dopo la preparazione su GitHub |
+| C, C++, Objective-C fra i sorgenti dell'app | no, la compilazione si ferma e lo spiega |
 | Versione minima di iOS | 17.0 o successiva |
 
 Di `UIImage(named:)` vale sempre la variante chiara; `Image("nome")` e `UIImage.nome` seguono l'aspetto.
 
-Se il progetto usa un framework che non contiene, perché lo crea uno script (per esempio da codice Rust, che su
-iPhone non si può compilare), la compilazione non parte e l'app propone due strade:
+### App complete: la preparazione su GitHub
 
-- **Crea con GitHub**: carica una copia nel branch `actionsrunner-frameworks`, esegue lo script su un Mac e importa
-  il risultato. Si fa una volta: da lì in poi l'app si compila tutta sul dispositivo;
-- **Importa da uno zip** che contiene il framework.
+Alcune parti si creano solo su un Mac: ciò che producono gli script del progetto, le librerie in Rust o C++, gli
+storyboard, i modelli Core Data. Se al progetto ne servono, l'app le elenca e propone:
+
+- **Prepara con GitHub**: carica una copia nel branch `actionsrunner-frameworks`. Un Mac esegue i passaggi del
+  workflow del progetto fino alla compilazione, saltando quelli che pubblicano, e al termine l'app importa il
+  risultato. Si fa una volta: poi il codice Swift si compila sempre sul dispositivo e l'IPA contiene tutto;
+- **Importa da uno zip**: l'artifact di una preparazione, oppure un framework già pronto.
+
+> I passaggi eseguiti possono usare i secrets del repository. Il risultato resta su GitHub per 7 giorni e, se il
+> repository è pubblico, chiunque abbia un account può scaricarlo, compresi i file creati a partire da un secret.
+
+Se cambia ciò da cui dipendono le parti preparate, l'app chiede di rifare la preparazione. Non può accorgersi di
+modifiche ai file letti solo dagli script: in quel caso tocca **Prepara di nuovo**.
 
 Per tutto il resto c'è il motore GitHub.
 

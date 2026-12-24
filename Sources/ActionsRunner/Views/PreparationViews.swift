@@ -214,9 +214,9 @@ private struct PreparationView: View {
         GlassScreen {
             VStack(alignment: .leading, spacing: 14) {
                 GlassSectionHeading(title: "Prepara con GitHub", subtitle: target, symbol: "cloud")
-                Text("ActionsRunner carica una copia del progetto nel branch \(BinaryRecipe.branch), e un Mac di GitHub esegue gli stessi passaggi del workflow del progetto fino alla compilazione, senza pubblicare nulla. "
+                Text("ActionsRunner carica una copia del progetto nel branch \(BinaryRecipe.branch), e un Mac di GitHub esegue gli stessi passaggi del workflow del progetto fino alla compilazione, saltando quelli che pubblicano. "
                      + "Gli altri branch non cambiano. Possono servire parecchi minuti: puoi chiudere questa schermata. "
-                     + "Se il repository è pubblico, il risultato resta scaricabile da chiunque abbia un account GitHub per 7 giorni.")
+                     + "Se il repository è pubblico, per 7 giorni chiunque abbia un account GitHub può scaricare il risultato, compresi i file che gli script creano dai secrets.")
                     .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let api {
                     GlassFieldLabel("Repository")
