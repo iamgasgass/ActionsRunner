@@ -96,11 +96,12 @@ final class OnDeviceBuildTests: XCTestCase {
             func getSnapshot(in context: Context, completion: @escaping (Voce) -> Void) { completion(Voce(date: .now)) }
             func getTimeline(in context: Context, completion: @escaping (Timeline<Voce>) -> Void) { completion(Timeline(entries: [Voce(date: .now)], policy: .never)) }
         }
-        @main struct Gruppo: WidgetBundle {
-            var body: some Widget {
+        struct Saluto: Widget {
+            var body: some WidgetConfiguration {
                 StaticConfiguration(kind: "saluto", provider: Fornitore()) { Text(saluto(nome: "\\($0.date)")).containerBackground(.blue, for: .widget) }
             }
         }
+        @main struct Gruppo: WidgetBundle { var body: some Widget { Saluto() } }
         """)
         // All'avvio l'app verifica le proprie risorse e scrive l'esito, che la CI legge.
         try write("App/App.swift", """
@@ -253,7 +254,9 @@ final class OnDeviceBuildTests: XCTestCase {
     func testBuildsAnExternalProject() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let path = environment["ONDEVICE_PROJECT"], let target = environment["ONDEVICE_PROJECT_TARGET"] else { throw XCTSkip("ONDEVICE_PROJECT non impostata") }
-        for platform in [BuildPlatform.simulator, .device] {
+        // Con una preparazione, solo le piattaforme per cui è stata fatta.
+        let all = [BuildPlatform.simulator, .device], prepared = all.filter { environment["ONDEVICE_PREPARED_\($0)".uppercased()] != nil }
+        for platform in prepared.isEmpty ? all : prepared {
             var store: PreparedStore?
             if let zip = environment["ONDEVICE_PREPARED_\(platform)".uppercased()] {
                 let folder = work.appendingPathComponent("zip-\(platform)", isDirectory: true)

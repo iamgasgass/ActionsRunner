@@ -2,31 +2,38 @@
 name: Prova
 on: {"push": {"branches": ["wright"]}}
 permissions: {"contents": "read"}
-env: {"APP_NAME": "ActionsRunner", "DEVELOPER_DIR": "/Applications/Xcode_27.2.app/Contents/Developer", "ONDEVICE": "YES", "ONDEVICE_CACHE": "${{ github.workspace }}/.ondevice-cache", "PROJECT": "ActionsRunner.xcodeproj", "SCHEME": "ActionsRunner"}
+env: {"HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_NO_INSTALL_CLEANUP": "1"}
 jobs:
   prepara:
     name: Prepara i file per il dispositivo
-    env: {"CONFIGURATION": "${{ inputs.configuration || 'Release' }}", "HAS_SIGNING": "${{ secrets.BUILD_CERTIFICATE_BASE64 != '' && secrets.BUILD_PROVISION_PROFILE_BASE64 != '' }}"}
     runs-on: "xcode-27"
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
-      - {"uses": "actions/checkout@v6"}
-      - {"name": "Versione Xcode", "run": "xcodebuild -version"}
-      - {"name": "Installa XcodeGen", "run": "brew install xcodegen"}
-      - {"name": "Cache di ToolchainKit", "uses": "actions/cache@v4", "with": {"key": "toolchainkit-ios-${{ hashFiles('OnDevice/deps.json') }}", "path": "${{ env.ONDEVICE_CACHE }}"}}
-      - {"name": "Prepara il motore sul dispositivo", "run": "command -v zstd > /dev/null || brew install zstd\nOnDevice/prepare.sh ios\n"}
-      - {"name": "Genera il progetto Xcode", "run": "xcodegen generate --spec project.yml"}
-      - {"continue-on-error": true, "name": "Archivia (senza firma)", "run": "set -o pipefail\nxcodebuild archive \\\n  -project \"$PROJECT\" \\\n  -scheme \"$SCHEME\" \\\n  -configuration \"$CONFIGURATION\" \\\n  -sdk iphoneos \\\n  -destination \"generic/platform=iOS\" \\\n  -archivePath \"build/$APP_NAME.xcarchive\" \\\n  CODE_SIGNING_ALLOWED=NO \\\n  CODE_SIGNING_REQUIRED=NO \\\n  CODE_SIGN_IDENTITY=\"\" \\\n  CODE_SIGN_ENTITLEMENTS=\"\" | tee build-archive.log\n"}
-      - {"if": "${{ !cancelled() }}", "name": "Raccogli ciò che serve al dispositivo", "run": "python3 -I .github/actionsrunner/collect.py .github/actionsrunner/request.json \"$RUNNER_TEMP/actionsrunner\"", "shell": "bash", "working-directory": "${{ github.workspace }}"}
-      - {"uses": "actions/upload-artifact@v6", "with": {"if-no-files-found": "error", "include-hidden-files": true, "name": "actionsrunner-frameworks", "path": "${{ runner.temp }}/actionsrunner", "retention-days": 7}}
-
+      - {"uses": "actions/checkout@v4", "with": {"repository": "iamgasgass/iLoaderX", "ref": "49b621afb1c3950e1577e7b6021adf7c1ec8d7bd"}}
+      - {"uses": "actions/checkout@v4", "with": {"path": ".ar"}}
+      - {"env": {"PIN": "${{ vars.ILOADERX_XCODE || '27.2' }}", "WANT_SDK": "${{ vars.ILOADERX_IOS_SDK || '27.2' }}"}, "name": "Select Xcode (the newest SDK on the runner)", "run": "set -euo pipefail\n# Every Xcode on the runner, by the version in its own Info.plist (folder names vary: Xcode_27.0.app,\n# Xcode_27.0_beta.app, Xcode-beta.app, symlinks), with its iOS SDK. The newest wins, betas included;\n# at an equal version a release beats a beta. ILOADERX_XCODE (a version, e.g. 27.1) pins one instead.\necho \"### Xcode on this runner\" >> \"$GITHUB_STEP_SUMMARY\"\necho \"| Xcode | build | iOS SDK | path |\" >> \"$GITHUB_STEP_SUMMARY\"\necho \"| --- | --- | --- | --- |\" >> \"$GITHUB_STEP_SUMMARY\"\ncandidates=\"\"\nfor app in /Applications/Xcode*.app; do\n  [ -L \"$app\" ] && continue\n  plist=\"$app/Contents/Info.plist\"\n  [ -f \"$plist\" ] || continue\n  ver=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"$plist\" 2>/dev/null || true)\"\n  [ -n \"$ver\" ] || continue\n  build=\"$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' \"$app/Contents/version.plist\" 2>/dev/null || echo '?')\"\n  sdk=\"$(DEVELOPER_DIR=\"$app/Contents/Developer\" xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo '?')\"\n  case \"$app\" in *[Bb]eta*|*_RC*|*_rc*|*Release_Candidate*) rel=0 ;; *) rel=1 ;; esac\n  echo \"  $ver ($build), iOS SDK $sdk: $app\"\n  echo \"| $ver | $build | $sdk | \\`$app\\` |\" >> \"$GITHUB_STEP_SUMMARY\"\n  candidates+=\"$ver.$rel $app\"$'\\n'\ndone\nif [ -n \"$PIN\" ]; then\n  app=\"$(printf '%s' \"$candidates\" | awk -v pin=\"$PIN\" 'index($1, pin\".\") == 1' | sort -V -k1,1 | tail -1 | cut -d' ' -f2)\"\nelse\n  app=\"$(printf '%s' \"$candidates\" | sort -V -k1,1 | tail -1 | cut -d' ' -f2)\"\nfi\n[ -n \"$app\" ] && [ -d \"$app\" ] || { echo \"::error::no Xcode found (pin: ${PIN:-none})\"; exit 1; }\nsudo xcode-select -s \"$app/Contents/Developer\"\necho \"DEVELOPER_DIR=$app/Contents/Developer\" >> \"$GITHUB_ENV\"\nxcodebuild -version\nver=\"$(xcodebuild -version | awk '/^Xcode/{print $2}')\"\n[ \"${ver%%.*}\" -ge 27 ] || { echo \"::error::Xcode $ver is too old: iLoader X needs Xcode 27 and the iOS 27 SDK\"; exit 1; }\nsdk_now=\"$(xcrun --sdk iphoneos --show-sdk-version)\"\n[ -z \"$WANT_SDK\" ] || [ \"$sdk_now\" = \"$WANT_SDK\" ] || {\n  echo \"::error::Xcode $ver has the iOS SDK $sdk_now, not $WANT_SDK: iLoader X must build with the iOS $WANT_SDK SDK\"; exit 1; }\necho \"Building with Xcode $ver, iOS SDK $sdk_now ($app)\"\necho \"**Building with Xcode $ver, iOS SDK $sdk_now**\" >> \"$GITHUB_STEP_SUMMARY\"\necho \"XCODE_BUILD=$(xcodebuild -version | awk '/Build version/{print $3}')\" >> \"$GITHUB_ENV\"\necho \"IOS_SDK=$sdk_now\" >> \"$GITHUB_ENV\"\n"}
+      - {"name": "Install build tools", "run": "set -euxo pipefail\ncommand -v xcodegen >/dev/null 2>&1 || brew install xcodegen\nif ! command -v rustup >/dev/null 2>&1; then\n  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y\n  echo \"$HOME/.cargo/bin\" >> \"$GITHUB_PATH\"\n  export PATH=\"$HOME/.cargo/bin:$PATH\"\nfi\nrustup default stable\nrustup target add aarch64-apple-ios\nxcodegen --version | tail -1\nrustc --version\n"}
+      - {"env": {"RELEASE_INPUT": "${{ inputs.release }}", "VERSION_INPUT": "${{ inputs.version }}"}, "id": "version", "name": "Version", "run": "set -euo pipefail\nif [[ \"$GITHUB_REF\" == refs/tags/v* ]]; then\n  version=\"${GITHUB_REF#refs/tags/v}\"\nelif [ -n \"$VERSION_INPUT\" ]; then\n  version=\"${VERSION_INPUT#[vV]}\"\nelse\n  version=\"$(awk -F'\"' '/MARKETING_VERSION:/{print $2; exit}' project.yml)\"\nfi\nversion=\"${version%%-*}\"\n[[ \"$version\" =~ ^[0-9]+(\\.[0-9]+){1,2}$ ]] || { echo \"::error::Version must look like 1.0.0 (got: $version)\"; exit 1; }\nrelease=false\nif [[ \"$GITHUB_REF\" == refs/tags/v* ]] || [ \"$RELEASE_INPUT\" = \"true\" ]; then release=true; fi\necho \"VERSION=$version\" >> \"$GITHUB_ENV\"\n{ echo \"version=$version\"; echo \"tag=v$version\"; echo \"release=$release\"; } >> \"$GITHUB_OUTPUT\"\n"}
+      - {"id": "ffi-cache", "name": "Cache the Rust library", "uses": "actions/cache@v4", "with": {"key": "iloaderx-ffi-${{ env.XCODE_BUILD }}-${{ hashFiles('rust-core/**', 'build-rust.sh') }}", "path": "SideInstallerFFI.xcframework"}}
+      - {"if": "steps.ffi-cache.outputs.cache-hit != 'true'", "name": "Cache the Rust build folder", "uses": "actions/cache@v4", "with": {"key": "iloaderx-cargo-${{ hashFiles('rust-core/Cargo.lock') }}", "path": "~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\nrust-core/target\n", "restore-keys": "iloaderx-cargo-"}}
+      - {"continue-on-error": true, "env": {"BUILD_NUMBER": "${{ github.run_number }}", "BUNDLE_ID": "com.iamgasgass.iloaderx", "DERIVED_DATA": "${{ runner.temp }}/DerivedData", "MIN_IOS_SDK": "${{ env.IOS_SDK }}", "OUTPUT": "${{ runner.temp }}/out/iLoaderX.ipa", "VERSION": "${{ steps.version.outputs.version }}"}, "name": "Build iLoaderX.ipa", "run": "bash scripts/build-ipa.sh"}
+      - {"if": "${{ !cancelled() }}", "name": "Raccogli ciò che serve al dispositivo", "run": "python3 -I .ar/.github/actionsrunner/collect.py .ar/.github/actionsrunner/request.json \"$RUNNER_TEMP/actionsrunner\"", "shell": "bash", "working-directory": "${{ github.workspace }}"}
+      - {"uses": "actions/upload-artifact@v6", "with": {"if-no-files-found": "error", "include-hidden-files": true, "name": "actionsrunner-frameworks", "path": "${{ runner.temp }}/actionsrunner", "retention-days": 1}}
   autocompila:
     needs: prepara
     runs-on: xcode-27
     timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      ONDEVICE: "YES"
+      ONDEVICE_CACHE: ${{ github.workspace }}/.ondevice-cache
     steps:
       - uses: actions/checkout@v6
-      - run: cp -R . "$RUNNER_TEMP/progetto" && cd "$RUNNER_TEMP/progetto" && cp OnDevice/prova/Prova.swift Sources/ActionsRunner/ && sed -i '' 's/    @State private var runs = RunCenter()/&; init() { Prova.avvia() }/' Sources/ActionsRunner/App/ActionsRunnerApp.swift && git diff
+      - uses: actions/checkout@v6
+        with:
+          repository: iamgasgass/iLoaderX
+          ref: 49b621afb1c3950e1577e7b6021adf7c1ec8d7bd
+          path: app
       - uses: actions/cache@v4
         with:
           path: ${{ env.ONDEVICE_CACHE }}
@@ -43,20 +50,13 @@ jobs:
           ln -s "$(xcrun --sdk iphonesimulator --show-sdk-path)" "$RUNNER_TEMP/sdks/SDK/iphonesimulator"
           python3 -I OnDevice/make-sdk-zip.py "$(xcrun --sdk iphoneos --show-sdk-version)" "$RUNNER_TEMP/sdk.zip"
           unzip -q "$RUNNER_TEMP/sdk.zip" -d "$RUNNER_TEMP/sdks/SDK/iphoneos"
-      - name: Preparazione per il simulatore
-        run: |
-          set -o pipefail
-          xcodebuild build -project "$PROJECT" -scheme "$SCHEME" -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGN_IDENTITY=- | grep -E "error:|\*\*"
-          sed 's/"iphoneos"/"iphonesimulator"/' .github/actionsrunner/request.json > "$RUNNER_TEMP/request.json"
-          python3 -I .github/actionsrunner/collect.py "$RUNNER_TEMP/request.json" "$RUNNER_TEMP/simulatore"
-          for n in dispositivo simulatore; do (cd "$RUNNER_TEMP/$n" && ls && du -sh . && zip -qr "../$n.zip" .); done
+      - run: cd "$RUNNER_TEMP/dispositivo" && ls && du -sh . && zip -qr ../dispositivo.zip . && ls app/PlugIns
       - name: ActionsRunner compila ActionsRunner
         env:
           TEST_RUNNER_ONDEVICE_SDKS: ${{ runner.temp }}/sdks
           TEST_RUNNER_ONDEVICE_OUTPUT: ${{ runner.temp }}/out
-          TEST_RUNNER_ONDEVICE_PROJECT: ${{ runner.temp }}/progetto
-          TEST_RUNNER_ONDEVICE_PROJECT_TARGET: ActionsRunner
-          TEST_RUNNER_ONDEVICE_PREPARED_SIMULATOR: ${{ runner.temp }}/simulatore.zip
+          TEST_RUNNER_ONDEVICE_PROJECT: ${{ github.workspace }}/app
+          TEST_RUNNER_ONDEVICE_PROJECT_TARGET: iLoaderX
           TEST_RUNNER_ONDEVICE_PREPARED_DEVICE: ${{ runner.temp }}/dispositivo.zip
         run: |
           set -o pipefail
@@ -67,13 +67,4 @@ jobs:
           xcodebuild test -project ActionsRunner.xcodeproj -scheme ActionsRunner -destination "id=$device" CODE_SIGN_IDENTITY=-             -only-testing:ActionsRunnerTests/OnDeviceBuildTests/testBuildsAnExternalProject | grep -E "error:|ONDEVICE|Test Case|Executed|\*\*"
       - run: python3 -I OnDevice/check-ipa.py "$RUNNER_TEMP/out/device.ipa"
       - run: python3 -I OnDevice/prova/confronta.py "$RUNNER_TEMP/dispositivo/app" "$RUNNER_TEMP/out/device.ipa"
-      - name: La copia compilata dal motore compila a sua volta
-        run: |
-          device=$(xcrun simctl list devices booted -j | python3 -I -c 'import json,sys; print([d["udid"] for ds in json.load(sys.stdin)["devices"].values() for d in ds][0])')
-          mkdir "$RUNNER_TEMP/x"; unzip -q "$RUNNER_TEMP/out/simulator.ipa" -d "$RUNNER_TEMP/x"
-          xcrun simctl uninstall "$device" com.iamgasgass.actionsrunner || true
-          xcrun simctl install "$device" "$RUNNER_TEMP"/x/Payload/*.app
-          SIMCTL_CHILD_PROVA_SDKS="$RUNNER_TEMP/sdks" xcrun simctl launch "$device" com.iamgasgass.actionsrunner
-          result="$(xcrun simctl get_app_container "$device" com.iamgasgass.actionsrunner data)/Documents/esito.txt"
-          for _ in $(seq 240); do [ -s "$result" ] && break; sleep 1; done
-          sed 's/^/ONDEVICE esito /' "$result"; grep -q "TUTTO OK" "$result"
+      - run: mkdir "$RUNNER_TEMP/x" && unzip -q "$RUNNER_TEMP/out/device.ipa" -d "$RUNNER_TEMP/x" && cd "$RUNNER_TEMP"/x/Payload/*.app && file PlugIns/*/iLoaderXLiveActivity && plutil -p PlugIns/*/Info.plist | sed 's/^/ONDEVICE /'

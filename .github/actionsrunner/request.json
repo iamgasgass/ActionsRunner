@@ -1,7 +1,8 @@
 {
   "app" : {
-    "assets" : "adb21d1a8f1c5b7d788598c19484abe44cdb002ffa01bcfc664b0750f74c1f14",
+    "assets" : "f39623e033c937e2c6467b988165a7392c446e2a588b1a1428761c6e689e0399",
     "infoKeys" : [
+      "BGTaskSchedulerPermittedIdentifiers",
       "CFBundleDevelopmentRegion",
       "CFBundleDisplayName",
       "CFBundleDocumentTypes",
@@ -12,44 +13,79 @@
       "CFBundlePackageType",
       "CFBundleShortVersionString",
       "CFBundleSupportedPlatforms",
+      "CFBundleURLTypes",
       "CFBundleVersion",
       "DTPlatformName",
       "DTPlatformVersion",
       "DTSDKName",
-      "ITSAppUsesNonExemptEncryption",
       "LSApplicationQueriesSchemes",
       "LSRequiresIPhoneOS",
       "LSSupportsOpeningDocumentsInPlace",
       "MinimumOSVersion",
-      "NSAppTransportSecurity",
-      "UIApplicationSceneManifest",
+      "NSBonjourServices",
+      "NSLocalNetworkUsageDescription",
+      "NSLocationAlwaysAndWhenInUseUsageDescription",
+      "NSLocationWhenInUseUsageDescription",
+      "NSSupportsLiveActivities",
+      "UIBackgroundModes",
       "UIDeviceFamily",
       "UIFileSharingEnabled",
       "UILaunchScreen",
       "UISupportedInterfaceOrientations",
-      "UISupportedInterfaceOrientations~ipad"
+      "UISupportedInterfaceOrientations~ipad",
+      "UTExportedTypeDeclarations",
+      "UTImportedTypeDeclarations"
     ],
-    "intents" : "",
+    "intents" : "511363db631355f1bf7696f7339c1a6f9c67dd26c3250135d89e9e8b7d156c72",
     "outputs" : [
-      "LICENSE",
-      "NOTICE"
+      "CydiaSubstrate.lzfse",
+      "ElleKit-LICENSE.txt"
     ],
     "resources" : "",
     "scripts" : [
-      "Motore sul dispositivo"
+
     ]
   },
   "companions" : [
 
   ],
   "extensions" : {
+    "iLoaderXLiveActivity.appex" : {
+      "assets" : "",
+      "infoKeys" : [
+        "CFBundleDevelopmentRegion",
+        "CFBundleDisplayName",
+        "CFBundleExecutable",
+        "CFBundleIdentifier",
+        "CFBundleInfoDictionaryVersion",
+        "CFBundleName",
+        "CFBundlePackageType",
+        "CFBundleShortVersionString",
+        "CFBundleSupportedPlatforms",
+        "CFBundleVersion",
+        "DTPlatformName",
+        "DTPlatformVersion",
+        "DTSDKName",
+        "MinimumOSVersion",
+        "NSExtension",
+        "UIDeviceFamily"
+      ],
+      "intents" : "",
+      "outputs" : [
 
+      ],
+      "resources" : "",
+      "scripts" : [
+
+      ]
+    }
   },
   "files" : [
-    "OnDevice/build/ToolchainKit.xcframework"
+    "SideInstallerFFI.xcframework"
   ],
   "folders" : [
-    "Sources/ActionsRunner"
+    "ios-app",
+    "ios-live-activity"
   ],
   "modules" : [
 
@@ -58,7 +94,7 @@
 
   ],
   "platform" : "iphoneos",
-  "product" : "ActionsRunner",
-  "target" : "ActionsRunner",
+  "product" : "iLoaderX",
+  "target" : "iLoaderX",
   "version" : 1
 }
