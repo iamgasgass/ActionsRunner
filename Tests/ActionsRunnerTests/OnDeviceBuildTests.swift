@@ -220,7 +220,7 @@ final class OnDeviceBuildTests: XCTestCase {
         let environment = ProcessInfo.processInfo.environment
         guard let path = environment["ONDEVICE_PROJECT"], let target = environment["ONDEVICE_PROJECT_TARGET"] else { throw XCTSkip("ONDEVICE_PROJECT non impostata") }
         for platform in [BuildPlatform.simulator, .device] {
-            _ = try await build(platform, "Release", project: URL(fileURLWithPath: path), target: target)
+            _ = try await build(platform, environment["ONDEVICE_PROJECT_CONFIGURATION"] ?? "Release", project: URL(fileURLWithPath: path), target: target)
             var usage = rusage()
             getrusage(RUSAGE_SELF, &usage)
             print("ONDEVICE memoria massima: \(usage.ru_maxrss >> 20) MB")

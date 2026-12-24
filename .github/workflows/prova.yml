@@ -13,30 +13,6 @@ env:
   ONDEVICE: "YES"
   ONDEVICE_CACHE: ${{ github.workspace }}/.ondevice-cache
 jobs:
-  meccanismi:
-    runs-on: xcode-27
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v6
-      - run: |
-          app="$RUNNER_TEMP/P.app"; mkdir "$app"
-          xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -target arm64-apple-ios17.0-simulator OnDevice/prova/probe.swift -o "$app/P"
-          plutil -create xml1 "$app/Info.plist"
-          for kv in CFBundleIdentifier=it.prova.p CFBundleExecutable=P CFBundlePackageType=APPL CFBundleName=P CFBundleVersion=1 MinimumOSVersion=17.0; do plutil -insert "${kv%%=*}" -string "${kv#*=}" "$app/Info.plist"; done
-          plutil -insert UILaunchScreen -dictionary "$app/Info.plist"
-          device=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
-          print(max((r, d["udid"]) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone"))[1])')
-          xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "$app"; xcrun simctl launch "$device" it.prova.p
-          f="$(xcrun simctl get_app_container "$device" it.prova.p data)/Documents/esito.txt"
-          for _ in $(seq 60); do [ -s "$f" ] && break; sleep 1; done
-          sed 's/^/ESITO /' "$f"
-          for s in light dark; do xcrun simctl ui "$device" appearance $s; sleep 3; xcrun simctl io "$device" screenshot "$RUNNER_TEMP/m-$s.png"; done
-      - uses: actions/upload-artifact@v6
-        with:
-          name: prova-meccanismi
-          path: ${{ runner.temp }}/m-*.png
-          retention-days: 1
   iloaderx:
     runs-on: xcode-27
     timeout-minutes: 90
@@ -46,7 +22,7 @@ jobs:
       - id: chiave
         run: echo "k=$(git -C "$RUNNER_TEMP/app" rev-parse HEAD:rust-core)" >> "$GITHUB_OUTPUT"
       - id: ffi
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/app/SideInstallerFFI.xcframework
           key: prova-ffi-${{ steps.chiave.outputs.k }}
@@ -56,6 +32,11 @@ jobs:
           rustup show active-toolchain > /dev/null 2>&1 || rustup default stable
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
           cd "$RUNNER_TEMP/app" && bash ./build-rust.sh
+      - if: steps.ffi.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/app/SideInstallerFFI.xcframework
+          key: prova-ffi-${{ steps.chiave.outputs.k }}
       - uses: actions/cache@v4
         with:
           path: ${{ env.ONDEVICE_CACHE }}
@@ -74,11 +55,12 @@ jobs:
           TEST_RUNNER_ONDEVICE_OUTPUT: ${{ runner.temp }}/out
           TEST_RUNNER_ONDEVICE_PROJECT: ${{ runner.temp }}/app
           TEST_RUNNER_ONDEVICE_PROJECT_TARGET: iLoaderX
+          TEST_RUNNER_ONDEVICE_PROJECT_CONFIGURATION: Debug
         run: |
           set -o pipefail
           mkdir -p "$TEST_RUNNER_ONDEVICE_OUTPUT"
           device=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
-          print(max((r, d["udid"]) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone"))[1])')
+          print(max((r, d["udid"]) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone") and d["name"].endswith("Pro"))[1])')
           xcrun simctl boot "$device" || true
           xcodebuild test -project ActionsRunner.xcodeproj -scheme ActionsRunner -destination "id=$device" CODE_SIGN_IDENTITY=- \
             -only-testing:ActionsRunnerTests/OnDeviceBuildTests/testBuildsAnExternalProject | grep -E "error:|ONDEVICE|Test Case|Executed|\*\*"
@@ -91,7 +73,7 @@ jobs:
           xcrun simctl install "$device" "$app"
           for style in light dark; do
             xcrun simctl ui "$device" appearance $style
-            xcrun simctl launch --terminate-running-process "$device" "$id"; sleep 12
+            xcrun simctl launch --terminate-running-process "$device" "$id"; sleep 15
             xcrun simctl io "$device" screenshot "$RUNNER_TEMP/$style.png"
           done
           xcrun simctl spawn "$device" launchctl list | grep "$id"
