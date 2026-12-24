@@ -278,4 +278,22 @@ final class ZipTests: XCTestCase {
         XCTAssertEqual(ZipUtil.crc32(Data("123456789".utf8)), 0xCBF43926)
         try? fm.removeItem(at: base)
     }
+
+    /// In LiveContainer la cartella temporanea inizia con "/private/var": l'estrazione non deve scartare i file.
+    func testUnzipsIntoAPrivatePath() throws {
+        let fm = FileManager.default
+        let base = URL(fileURLWithPath: "/private/tmp/ziptest-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: base.appendingPathComponent("src/A.xcframework"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+        try Data("x".utf8).write(to: base.appendingPathComponent("src/A.xcframework/Info.plist"))
+        try ZipUtil.zipDirectory(base.appendingPathComponent("src"), to: base.appendingPathComponent("a.zip"))
+        try ZipUtil.unzip(base.appendingPathComponent("a.zip"), to: base.appendingPathComponent("out", isDirectory: true))
+        XCTAssertEqual(try Data(contentsOf: base.appendingPathComponent("out/A.xcframework/Info.plist")), Data("x".utf8))
+        // Un symlink già estratto non porta fuori dalla cartella.
+        let trap = base.appendingPathComponent("trap", isDirectory: true)
+        try fm.createDirectory(at: trap, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: trap.appendingPathComponent("A.xcframework"), withDestinationURL: base.appendingPathComponent("src"))
+        try ZipUtil.unzip(base.appendingPathComponent("a.zip"), to: trap)
+        XCTAssertFalse(fm.fileExists(atPath: base.appendingPathComponent("src/Info.plist").path))
+    }
 }

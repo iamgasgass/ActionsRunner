@@ -165,16 +165,22 @@ struct BuildSettings: Sendable {
 }
 
 enum ProjectPaths {
+    /// Foundation toglie "/private" solo dai percorsi che esistono già: senza questo passo un file ancora da creare sembrerebbe
+    /// fuori dalla sua cartella. Succede in LiveContainer, dove la cartella temporanea inizia con "/private/var".
+    static func canonical(_ url: URL) -> String {
+        let path = url.standardizedFileURL.path
+        return ["/private/var/", "/private/tmp/", "/private/etc/"].contains(where: path.hasPrefix) ? String(path.dropFirst(8)) : path
+    }
+
     /// Vero se `url`, risolti `..` e collegamenti simbolici, resta dentro `root`: i progetti importati non sono fidati.
     static func isInside(_ url: URL, root: URL) -> Bool {
-        let base = root.resolvingSymlinksInPath().standardizedFileURL.path
-        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let base = canonical(root.resolvingSymlinksInPath()), path = canonical(url.resolvingSymlinksInPath())
         return path == base || path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
     }
 
     /// Percorso relativo a `root`, per i messaggi.
     static func relative(_ url: URL, to root: URL) -> String {
-        let base = root.standardizedFileURL.path, path = url.standardizedFileURL.path
+        let base = canonical(root), path = canonical(url)
         return path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : url.lastPathComponent
     }
 

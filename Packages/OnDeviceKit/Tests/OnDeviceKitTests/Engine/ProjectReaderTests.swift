@@ -150,6 +150,13 @@ import Testing
         #expect(throws: OnDeviceError.self) { try TempProject(["leggimi.md": ""]).load() }
     }
 
+    @Test func recognizesPrivatePathsThatDoNotExistYet() {
+        let root = URL(fileURLWithPath: "/private/tmp"), file = root.appendingPathComponent("non-esiste-\(UUID().uuidString)/a")
+        #expect(ProjectPaths.isInside(file, root: root) && ProjectPaths.isInside(file, root: URL(fileURLWithPath: "/tmp")))
+        #expect(ProjectPaths.relative(file, to: root).hasSuffix("/a"))
+        #expect(!ProjectPaths.isInside(URL(fileURLWithPath: "/private/tmpx/a"), root: root))
+    }
+
     @Test func staysInsideTheProject() throws {
         let outside = try TempProject(["segreto.swift": "", "x.xcconfig": "A = 1"])
         let temp = try TempProject(["project.yml": #"{"targets": {"App": {"type": "application", "platform": "iOS", "sources": ["../\#(outside.root.lastPathComponent)", "link", "App"]}}}"#, "App/A.swift": ""])

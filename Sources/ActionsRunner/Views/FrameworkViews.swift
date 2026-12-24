@@ -135,7 +135,9 @@ struct FrameworksCard: View {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("frameworks-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         try ZipUtil.unzip(url, to: folder)
-        try store.install(try names ?? FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") }, from: folder)
+        let found = try names ?? FileManager.default.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") }
+        guard !found.isEmpty else { throw OnDeviceError("Lo zip è vuoto.") }
+        try store.install(found, from: folder)
     }
 }
 

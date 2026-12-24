@@ -155,12 +155,17 @@ enum ZipUtil {
         let fm = FileManager.default
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         let d = try Data(contentsOf: archive, options: .alwaysMapped)
-        let base = destination.standardizedFileURL.path
         for entry in try entries(of: d) {
             let comps = entry.name.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." }
             guard !comps.isEmpty, !comps.contains("..") else { continue }
+            // Senza ".." si esce da `destination` solo passando per un symlink creato dall'archivio stesso. Non si confrontano i
+            // percorsi "standardizzati": iOS toglie "/private" solo a quelli che esistono già, e in LiveContainer scarterebbe tutto.
+            var parent = destination
+            guard !comps.dropLast().contains(where: { name in
+                parent.appendPathComponent(name)
+                return (try? fm.destinationOfSymbolicLink(atPath: parent.path)) != nil
+            }) else { continue }
             let target = destination.appendingPathComponent(comps.joined(separator: "/"))
-            guard target.standardizedFileURL.path.hasPrefix(base) else { continue }
             if entry.isDirectory {
                 try fm.createDirectory(at: target, withIntermediateDirectories: true)
                 continue
