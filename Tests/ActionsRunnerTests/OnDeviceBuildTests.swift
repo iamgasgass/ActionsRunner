@@ -161,7 +161,7 @@ final class OnDeviceBuildTests: XCTestCase {
         let output = try await builder.build(BuildRequest(project: try loader.load(configuration: configuration), target: "Demo", configuration: configuration,
                                                           platform: platform, workID: "\(platform)", output: work.appendingPathComponent("out-\(platform)")))
         print("ONDEVICE \(platform) finito in \(Date().timeIntervalSince(started))s")
-        if let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
+        if output.bundleIdentifier == "it.prova.demo", let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
             let target = URL(fileURLWithPath: folder).appendingPathComponent("\(platform).ipa")
             try? FileManager.default.removeItem(at: target)
             try FileManager.default.copyItem(at: output.ipa, to: target)

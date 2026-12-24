@@ -11,6 +11,7 @@
 
 Importa lo **ZIP di una repository**, esegue i suoi `.github/workflows/*.yml` sui **runner reali di GitHub**
 (Ubuntu, Windows, macOS con Xcode) e porta nell'app job, step, log, annotazioni e artifact.
+Oppure **compila l'app direttamente sull'iPhone**, senza runner né Mac.
 
 [![Build iOS App](https://github.com/iamgasgass/ActionsRunner/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/iamgasgass/ActionsRunner/actions/workflows/build.yml)
 [![Ultimo commit](https://img.shields.io/github/last-commit/iamgasgass/ActionsRunner/main?style=flat&label=ultimo%20commit&color=2f81f7)](https://github.com/iamgasgass/ActionsRunner/commits/main)
@@ -20,9 +21,9 @@ Importa lo **ZIP di una repository**, esegue i suoi `.github/workflows/*.yml` su
 [![Liquid Glass](https://img.shields.io/badge/Liquid%20Glass-iOS%2026-5e5ce6?style=flat&logo=apple&logoColor=white)](#interfaccia)
 [![Swift](https://img.shields.io/badge/Swift-5-F05138?style=flat&logo=swift&logoColor=white)](https://www.swift.org)
 [![SwiftUI](https://img.shields.io/badge/UI-SwiftUI-0071e3?style=flat&logo=swift&logoColor=white)](https://developer.apple.com/xcode/swiftui/)
-[![Xcode](https://img.shields.io/badge/Xcode-26-147EFB?style=flat&logo=xcode&logoColor=white)](https://developer.apple.com/xcode/)
+[![Xcode](https://img.shields.io/badge/Xcode-27.2-147EFB?style=flat&logo=xcode&logoColor=white)](https://developer.apple.com/xcode/)
 [![XcodeGen](https://img.shields.io/badge/progetto-XcodeGen-8e8e93?style=flat)](https://github.com/yonaskolb/XcodeGen)
-[![Dipendenze](https://img.shields.io/badge/dipendenze%20esterne-0-2ea043?style=flat)](#architettura)
+[![Licenza](https://img.shields.io/badge/licenza-AGPL--3.0-2ea043?style=flat)](#licenza)
 [![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-REST%20API-2088FF?style=flat&logo=githubactions&logoColor=white)](https://docs.github.com/rest/actions)
 [![Sideload](https://img.shields.io/badge/IPA-AltStore%20%C2%B7%20SideStore%20%C2%B7%20TrollStore-1c2140?style=flat)](#installazione)
 
@@ -30,6 +31,7 @@ Importa lo **ZIP di una repository**, esegue i suoi `.github/workflows/*.yml` su
 [Installazione](#installazione) ·
 [Primi passi](#primi-passi) ·
 [Come funziona](#come-funziona) ·
+[Sul dispositivo](#compilare-sul-dispositivo) ·
 [Build](#build-con-github-actions) ·
 [Architettura](#architettura)
 
@@ -47,6 +49,10 @@ Importa lo **ZIP di una repository**, esegue i suoi `.github/workflows/*.yml` su
   - [Token di GitHub](#token-di-github)
 - [Come funziona](#come-funziona)
   - [Aggiornamento in tempo reale](#aggiornamento-in-tempo-reale)
+- [Compilare sul dispositivo](#compilare-sul-dispositivo)
+  - [SDK di iOS](#sdk-di-ios)
+  - [LiveContainer](#livecontainer)
+  - [Cosa si può compilare](#cosa-si-può-compilare)
 - [Interfaccia](#interfaccia)
 - [Privacy e sicurezza](#privacy-e-sicurezza)
 - [Build con GitHub Actions](#build-con-github-actions)
@@ -55,6 +61,7 @@ Importa lo **ZIP di una repository**, esegue i suoi `.github/workflows/*.yml` su
 - [Test](#test)
 - [Architettura](#architettura)
 - [Limiti noti](#limiti-noti)
+- [Licenza](#licenza)
 
 ## Panoramica
 
@@ -64,18 +71,19 @@ ospitati da GitHub e ne segue l'esecuzione. Tutto ciò che GitHub produce arriva
 per step, annotazioni e artifact come un `.ipa`.
 
 Puoi quindi compilare un'app iOS su un **Mac di GitHub con Xcode** partendo da uno ZIP sull'iPhone, senza
-avere un Mac.
+avere un Mac. Per le app scritte in Swift c'è anche un secondo motore, che
+[compila sul dispositivo](#compilare-sul-dispositivo).
 
 > [!NOTE]
-> Il codice usa solo framework Apple (SwiftUI, UIKit, Foundation, Observation, CryptoKit, Compression,
-> Security, UserNotifications, UniformTypeIdentifiers): **nessun pacchetto di terze parti**, né Swift
-> Package né CocoaPods.
+> Il motore GitHub usa solo framework Apple. Quello sul dispositivo contiene codice di terze parti
+> (compilatore Swift, parti di Appwright): vedi [Licenza](#licenza).
 
 ## Funzionalità
 
 | Area | Cosa fa |
 | --- | --- |
 | **Progetti** | Importa uno `.zip` o una cartella da File, dal foglio Condividi o con «Apri con». Va bene anche il *Download ZIP* di GitHub: la cartella radice `repo-main/` viene tolta, come `__MACOSX` e `.DS_Store`. Puoi sfogliare i file, modificare i file di testo, rinominare il progetto e riesportarlo come ZIP. |
+| **Sul dispositivo** | Compila l'app del progetto con il compilatore Swift incluso e crea un IPA da installare in LiveContainer o da condividere. Vedi [Compilare sul dispositivo](#compilare-sul-dispositivo). |
 | **Workflow** | Legge `.github/workflows/*.yml` e `*.yaml` con un parser YAML proprio. Mostra job, `runs-on`, `needs`, combinazioni della `matrix`, step e sorgente YAML. |
 | **Validazione** | Prima dell'invio segnala chiavi sconosciute, `jobs` o `on` mancanti, ID di job e step non validi o duplicati, `needs` verso job inesistenti, dipendenze circolari, step con `uses` e `run` insieme, `uses` senza `@ref`, errori di sintassi in `${{ }}` e nelle condizioni `if`. |
 | **Caricamento** | Calcola in locale lo SHA-1 git di ogni file e crea un commit con la **Git Data API**. L'albero è identico al progetto: permessi eseguibili (`100755`) e symlink (`120000`) inclusi, file rimossi cancellati. I file di testo viaggiano dentro l'albero; i binari come blob, solo quelli che GitHub non ha, 4 in parallelo e con una cache dei blob già inviati. La storia del branch non viene riscritta. |
@@ -96,7 +104,7 @@ avere un Mac.
 | **Dispositivo** | iPhone o iPad con **iOS / iPadOS 17.0** o successivo |
 | **Liquid Glass** | nativo (`glassEffect`) su **iOS 26**, materiali di sistema come ripiego su iOS 17–25 |
 | **Account** | account GitHub con un token di accesso personale (vedi [Token di GitHub](#token-di-github)) |
-| **Per compilare** | solo GitHub Actions, oppure Xcode 26 su macOS con [XcodeGen](https://github.com/yonaskolb/XcodeGen) |
+| **Per compilare** | solo GitHub Actions, oppure Xcode 27.2 su macOS con [XcodeGen](https://github.com/yonaskolb/XcodeGen) |
 | **Bundle ID** | `com.iamgasgass.actionsrunner` |
 
 ## Installazione
@@ -155,6 +163,53 @@ flowchart LR
 Un `404` subito dopo la creazione della run, quando le repliche di GitHub non sono ancora allineate, viene
 ritentato. Solo un `404` che dura più di 10 minuti è considerato definitivo.
 
+## Compilare sul dispositivo
+
+Apri un progetto e tocca **Compila sul dispositivo**. Il compilatore Swift 6.4.2 e il linker girano dentro
+l'app: il codice non lascia l'iPhone. Il motore GitHub resta com'è, i due sono indipendenti.
+
+1. **Impostazioni → Motore sul dispositivo**: installa l'SDK di iOS (una volta sola).
+2. Nel progetto, **Compila sul dispositivo** → scegli app e configurazione → **Compila**.
+3. **Installa in LiveContainer**, oppure condividi l'IPA. Resta anche nell'app File, nella cartella *IPA*.
+
+La prima compilazione è la più lenta, perché prepara i moduli di sistema; le successive ricompilano solo i
+moduli cambiati. Tieni l'app aperta fino alla fine: serve circa 1 GB di memoria e, se manca, iOS chiude l'app.
+
+### SDK di iOS
+
+L'SDK appartiene ad Apple e non è incluso. Due modi per averlo:
+
+- **da Apple**: accedi con il tuo Apple ID nella pagina di Apple. L'app scarica solo la parte che serve
+  (circa 385 MB, 163 MB installati), la verifica e, se si interrompe, riprende. Non vede Apple ID e password:
+  riceve un permesso temporaneo per il download, tenuto in memoria e inviato solo ad Apple;
+- **da un Mac** con Xcode 27.2 o 27.3: `OnDevice/make-sdk-zip.py 27.2 sdk.zip`, poi **Scegli lo zip**.
+
+### LiveContainer
+
+ActionsRunner può girare da sola o dentro [LiveContainer](https://github.com/LiveContainer/LiveContainer), e
+sceglie da sé come consegnare l'IPA:
+
+| ActionsRunner gira | Installazione |
+| --- | --- |
+| da sola | LiveContainer si apre e scarica l'IPA da `127.0.0.1` |
+| in LiveContainer, multitasking | LiveContainer riceve direttamente il file |
+| in LiveContainer, a schermo intero | copia l'indirizzo e torna a LiveContainer: tocca **+**, installazione da URL, incolla |
+
+### Cosa si può compilare
+
+Progetti `.xcodeproj` e XcodeGen, app di Swift Playgrounds e cartelle con un file `@main`, con framework
+interni e pacchetti Swift (locali o su GitHub, con versioni pubblicate).
+
+| Elemento | Sul dispositivo |
+| --- | --- |
+| Swift, SwiftUI, UIKit, macro di Apple | sì |
+| Immagini (PNG, JPEG, PDF, SVG), colori, icona, testi `.xcstrings` | sì, senza varianti scure delle immagini |
+| C, C++, Objective-C, storyboard principali | no, la compilazione si ferma e lo spiega |
+| Estensioni e widget, script di build, framework binari, Core Data, Metal | ignorati, con un avviso |
+| Versione minima di iOS | 17.0 o successiva |
+
+Per tutto il resto c'è il motore GitHub.
+
 ## Interfaccia
 
 - Tre schede: **Progetti**, **Esecuzioni**, **Impostazioni**.
@@ -170,21 +225,23 @@ ritentato. Solo un `404` che dura più di 10 minuti è considerato definitivo.
   di log e artifact) l'intestazione `Authorization` viene rimossa.
 - Anche i secrets configurati nell'app stanno nel Portachiavi e vengono cifrati sul dispositivo prima
   dell'invio. Le variabili sono copiate in chiaro, come su GitHub.
-- App Transport Security attivo: nessuna connessione non cifrata.
-- Nessuna analisi, telemetria o servizio esterno oltre a GitHub.
+- App Transport Security attivo: nessuna connessione non cifrata verso internet. L'IPA per LiveContainer è
+  servito solo su `127.0.0.1`, per pochi minuti.
+- Nessuna analisi, telemetria o servizio esterno oltre a GitHub e, solo per scaricare l'SDK, Apple.
 
 ## Build con GitHub Actions
 
-Il workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) gira su **`macos-26`** e parte con:
+Il workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) gira su **`xcode-27`** e parte con:
 
 | Evento | Effetto |
 | --- | --- |
-| `push` su `main` / `master` | build e IPA non firmato |
+| `push` su `main` / `master` / `wright` | build, test e IPA non firmato |
 | `pull_request` | build di verifica |
 | tag `v*` | build e **Release** di GitHub con gli IPA |
 | `workflow_dispatch` | build manuale, configurazione **Release** o **Debug** |
 
-Passaggi: `xcodebuild -version` → `brew install xcodegen` → `xcodegen generate` → `xcodebuild archive`
+Passaggi: `xcodebuild -version` → `OnDevice/prepare.sh` (scarica e verifica il compilatore)
+→ `brew install xcodegen` → `xcodegen generate` → `xcodebuild archive`
 senza firma → `Payload/` → **`ActionsRunner-unsigned.ipa`** caricato come artifact. Una nuova build sullo
 stesso ref annulla quella in corso.
 
@@ -214,7 +271,8 @@ git push origin v1.0.0
 
 ```bash
 brew install xcodegen
-xcodegen generate          # crea ActionsRunner.xcodeproj da project.yml
+OnDevice/prepare.sh ios iossim     # facoltativo: il compilatore per il motore sul dispositivo
+ONDEVICE=YES xcodegen generate     # senza ONDEVICE=YES resta il solo motore GitHub
 open ActionsRunner.xcodeproj
 ```
 
@@ -239,19 +297,22 @@ xcodebuild test -project ActionsRunner.xcodeproj -scheme ActionsRunner \
 | `MatrixTests` | esempio `include` della documentazione, `exclude`, ordine delle combinazioni |
 | `WorkflowParsingTests` | `on` come chiave, cicli tra job, filtri di branch e tag |
 | `YAMLParserTests` | strutture block e flow, scalari tra virgolette, chomping, sequenze annidate |
+| `OnDeviceToolchainTests`, `OnDeviceBuildTests` | compilatore vero nel processo, app completa per simulatore e dispositivo, importazione dell'SDK, consegna dell'IPA (servono le variabili impostate in CI) |
 | `ZipTests` | andata e ritorno ZIP, CRC-32 |
 
-> [!NOTE]
-> I test non fanno parte della CI, che produce solo l'IPA.
+Il motore ha i suoi test: `swift test --package-path Packages/OnDeviceKit`. La CI esegue tutto, poi installa e
+avvia nel simulatore l'app compilata dal motore.
 
 ## Architettura
 
 ```text
 .
-├── project.yml                     XcodeGen: target app e test, nessun pacchetto esterno
+├── project.yml                     XcodeGen: target app e test
 ├── .github/
 │   ├── workflows/build.yml         CI: IPA non firmato, firmato e release opzionali
 │   └── assets/                     icone di questo README
+├── OnDevice/                       script e versioni di compilatore, plugin delle macro e SDK
+├── Packages/OnDeviceKit/           motore sul dispositivo: progetti, pacchetti, risorse, build, IPA
 ├── Sources/ActionsRunner/
 │   ├── App/                        avvio, schede, RunCenter (run attive e ripristino)
 │   ├── GitHub/
@@ -260,6 +321,7 @@ xcodebuild test -project ActionsRunner.xcodeproj -scheme ActionsRunner \
 │   │   ├── RepoUploader.swift      caricamento tramite la Git Data API
 │   │   ├── CloudRun.swift          avvio e monitoraggio di una run, notifiche
 │   │   └── SealedBox.swift         crypto_box_seal: X25519, XSalsa20-Poly1305, BLAKE2b
+│   ├── OnDevice/                   collegamento al compilatore, SDK, consegna a LiveContainer
 │   ├── Core/                       JSON ordinato, parser YAML, modelli di stato
 │   ├── Workflow/                   modello e validazione dei workflow, matrix, filtri dei branch
 │   ├── Expressions/                parser e valutatore delle espressioni ${{ }}
@@ -271,13 +333,20 @@ xcodebuild test -project ActionsRunner.xcodeproj -scheme ActionsRunner \
 
 ## Limiti noti
 
-- I workflow non girano sul dispositivo: servono un account GitHub e i minuti di Actions del repository. I
+- I workflow non girano sul dispositivo, nemmeno con il motore locale, che compila l'app e basta: servono un account GitHub e i minuti di Actions del repository. I
   runner standard sono gratuiti per i repository pubblici; per quelli privati i job macOS consumano più minuti.
 - Gli ZIP devono usare la compressione *store* o *deflate*, cioè quella di ogni archiviatore comune.
 - Se GitHub tronca l'elenco dell'albero remoto (repository molto grandi), il branch viene ricostruito per
   intero invece che in modo incrementale.
 - Il log di uno step in corso compare quando GitHub lo rende disponibile, quindi a blocchi e non riga per riga.
 
+## Licenza
+
+[AGPL-3.0](LICENSE). Il motore sul dispositivo deriva in parte da
+[Appwright](https://github.com/blackpaw-studio/appwright) (AGPL-3.0) e
+[AgentKit](https://github.com/blackpaw-studio/agentkit-swift) (Apache-2.0) di Blackpaw Studio. L'elenco completo è in
+[NOTICE](NOTICE) e nell'app, in **Impostazioni → Licenze**.
+
 <div align="center">
-<sub>SwiftUI per iPhone e iPad · nessuna dipendenza esterna</sub>
+<sub>SwiftUI per iPhone e iPad</sub>
 </div>
