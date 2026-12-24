@@ -17,6 +17,30 @@ public struct AppProject: Sendable {
 
     public var apps: [ProjectTarget] { targets.filter { $0.kind == .app } }
 
+    /// I framework binari che `target` usa e che non sono né nel progetto né in `store`.
+    public func missingBinaries(for target: String, store: BinaryStore?) -> [MissingBinary] {
+        var pending = [target], seen = Set<String>(), used: [ProjectTarget] = []
+        while let name = pending.popLast() {
+            guard seen.insert(name).inserted, let found = targets.first(where: { $0.name == name }), found.name == target || found.kind == .library else { continue }
+            used.append(found)
+            pending += found.dependencies
+        }
+        return missingBinaries(in: used, store: store)
+    }
+
+    func missingBinaries(in used: [ProjectTarget], store: BinaryStore?) -> [MissingBinary] {
+        let names = used.flatMap(\.binaries).filter { locate($0, store: store) == nil }.map(\.name)
+        return names.reduce(into: []) { list, name in
+            if !list.contains(where: { $0.name == name }) { list.append(MissingBinary(name: name, recipe: BinaryRecipe.find(for: name, in: root))) }
+        }
+    }
+
+    /// Prima il file del progetto, poi quello creato o importato dall'app.
+    func locate(_ binary: BinaryReference, store: BinaryStore?) -> URL? {
+        if FileManager.default.fileExists(atPath: binary.url.path), ProjectPaths.isInside(binary.url, root: root) { return binary.url }
+        return AssetName.isPlainName(binary.name) ? store?.url(binary.name) : nil
+    }
+
     /// Come mostrarlo nell'interfaccia.
     public var sourceDescription: String {
         switch source {
@@ -46,8 +70,10 @@ public struct ProjectTarget: Sendable, Identifiable {
     var weakFrameworks: [String] = []
     /// Fasi di build che eseguono script: sul dispositivo non si possono eseguire.
     var scripts: [String] = []
-    /// Framework e librerie binarie incluse nel progetto, non utilizzabili.
-    var binaries: [String] = []
+    /// Framework e librerie già compilate che il progetto collega.
+    var binaries: [BinaryReference] = []
+    /// Librerie di sistema aggiunte alla fase di collegamento, come `c++` o `z`.
+    var systemLibraries: [String] = []
 
     public var id: String { name }
     public var bundleIdentifier: String? { settings["PRODUCT_BUNDLE_IDENTIFIER"].flatMap { $0.isEmpty ? nil : $0 } }

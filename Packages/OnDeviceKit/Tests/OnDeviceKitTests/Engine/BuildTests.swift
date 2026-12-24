@@ -41,7 +41,7 @@ import FoundationNetworking
         ].merging(extra) { _, new in new })
     }
 
-    private struct Setup {
+    struct Setup {
         let temp: TempProject, engine: TempProject, fake = FakeToolchain(), events = EventLog()
 
         init(_ temp: TempProject) throws {
@@ -54,7 +54,7 @@ import FoundationNetworking
             ])
         }
 
-        func build(target: String = "App", configuration: String = "Debug") async throws -> BuildOutput {
+        func build(target: String = "App", configuration: String = "Debug", binaries: BinaryStore? = nil) async throws -> BuildOutput {
             let app = engine.root.appendingPathComponent("app")
             let layout = ToolchainLayout(resources: app, frameworks: app.appendingPathComponent("Frameworks"),
                                          sdks: SDKLocator(sdkRoot: engine.root.appendingPathComponent("nessuno"), bundleResources: app),
@@ -62,7 +62,7 @@ import FoundationNetworking
             let builder = ProjectBuilder(toolchain: fake.toolchain, layout: layout, folders: BuildFolders(root: engine.root.appendingPathComponent("cache")),
                                          source: NoPackages(), compilerID: "prova", report: { [events] in events.add($0) })
             return try await builder.build(BuildRequest(project: try temp.load(configuration), target: target, configuration: configuration, workID: "w",
-                                                        output: engine.root.appendingPathComponent("out")))
+                                                        output: engine.root.appendingPathComponent("out"), binaries: binaries))
         }
     }
 

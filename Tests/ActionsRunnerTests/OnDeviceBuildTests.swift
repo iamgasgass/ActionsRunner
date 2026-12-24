@@ -144,10 +144,10 @@ final class OnDeviceBuildTests: XCTestCase {
         """#)
     }
 
-    private func build(_ platform: BuildPlatform, _ configuration: String) async throws -> BuildOutput {
+    private func build(_ platform: BuildPlatform, _ configuration: String, project: URL? = nil, target: String = "Demo") async throws -> BuildOutput {
         let toolchain = try XCTUnwrap(ToolchainBridge.toolchain)
         let layout = try OnDeviceTestSupport.layout()
-        let loader = ProjectLoader(root: work.appendingPathComponent("repo")) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
+        let loader = ProjectLoader(root: project ?? work.appendingPathComponent("repo")) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
         let started = Date()
         let builder = ProjectBuilder(toolchain: toolchain, layout: layout, folders: BuildFolders(root: work.appendingPathComponent("cache")),
                                      source: GitHubPackageSource(token: nil), compilerID: "test") { event in
@@ -158,10 +158,10 @@ final class OnDeviceBuildTests: XCTestCase {
             case .diagnostics(let list): list.forEach { print("ONDEVICE   \($0.severity) \($0.file ?? "?"):\($0.line) \($0.message)") }
             }
         }
-        let output = try await builder.build(BuildRequest(project: try loader.load(configuration: configuration), target: "Demo", configuration: configuration,
+        let output = try await builder.build(BuildRequest(project: try loader.load(configuration: configuration), target: target, configuration: configuration,
                                                           platform: platform, workID: "\(platform)", output: work.appendingPathComponent("out-\(platform)")))
         print("ONDEVICE \(platform) finito in \(Date().timeIntervalSince(started))s")
-        if output.bundleIdentifier == "it.prova.demo", let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
+        if project != nil || output.bundleIdentifier == "it.prova.demo", let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
             let target = URL(fileURLWithPath: folder).appendingPathComponent("\(platform).ipa")
             try? FileManager.default.removeItem(at: target)
             try FileManager.default.copyItem(at: output.ipa, to: target)
@@ -183,6 +183,18 @@ final class OnDeviceBuildTests: XCTestCase {
         _ = try OnDeviceTestSupport.layout()
         try writeDemo()
         _ = try await build(.device, "Release")
+    }
+
+    /// Un progetto vero, indicato dall'esterno.
+    func testBuildsAnExternalProject() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let path = environment["ONDEVICE_PROJECT"], let target = environment["ONDEVICE_PROJECT_TARGET"] else { throw XCTSkip("ONDEVICE_PROJECT non impostata") }
+        for platform in [BuildPlatform.simulator, .device] {
+            _ = try await build(platform, "Release", project: URL(fileURLWithPath: path), target: target)
+            var usage = rusage()
+            getrusage(RUSAGE_SELF, &usage)
+            print("ONDEVICE memoria massima: \(usage.ru_maxrss >> 20) MB")
+        }
     }
 
     func testReportsErrorsFromTheRealCompiler() async throws {

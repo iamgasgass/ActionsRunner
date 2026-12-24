@@ -8,6 +8,8 @@ struct BuildJob {
         let options: SwiftModuleOptions
         var catalogs: [AssetCatalog] = []
         var generated: [URL] = []
+        var binaries: [ResolvedBinary] = []
+        var linker = LinkerOptions()
     }
 
     private let request: BuildRequest
@@ -41,12 +43,19 @@ struct BuildJob {
     mutating func prepare(_ layout: ToolchainLayout) throws {
         for warning in request.project.warnings { warn(warning) }
         let targets = try orderedLibraries() + [app]
+        // Prima di tutto: senza un framework la compilazione fallirebbe comunque, ma dopo minuti e con un errore oscuro.
+        let missing = request.project.missingBinaries(in: targets, store: request.binaries)
+        guard missing.isEmpty else { throw BuildFailure.missingBinaries(missing) }
         for target in targets {
             try checkSupported(target)
             let sourceRoot = target.settings["SRCROOT"].map { URL(fileURLWithPath: $0) } ?? request.project.root
             let options = SwiftModuleOptions(settings: target.settings, configuration: request.configuration, sourceRoot: sourceRoot,
                                              root: request.project.root, warn: { warn("\(target.name): \($0)") })
-            modules.append(Module(target: target, sourceRoot: sourceRoot, options: options))
+            var module = Module(target: target, sourceRoot: sourceRoot, options: options)
+            module.binaries = try target.binaries.compactMap { request.project.locate($0, store: request.binaries) }.map { try ResolvedBinary($0, platform: request.platform) }
+            module.linker = LinkerOptions(target.settings.words("OTHER_LDFLAGS"))
+            if !module.linker.ignored.isEmpty { warn("\(target.name): opzioni del linker ignorate: \(module.linker.ignored.joined(separator: " ")).") }
+            modules.append(module)
         }
         let wanted = app.settings["IPHONEOS_DEPLOYMENT_TARGET"] ?? DeploymentTarget.minimum
         env = try layout.environment(platform: request.platform, sdkVersion: request.sdkVersion, minOS: wanted, moduleCaches: folders.moduleCaches, compilerID: compilerID)
@@ -68,7 +77,7 @@ struct BuildJob {
             path.append(target.name)
             defer { path.removeLast() }
             var needed = target.dependencies.compactMap { byName[$0] }
-            for skipped in needed where skipped.kind == .appExtension { warn("L'estensione \(skipped.name) non viene inclusa: sul dispositivo si compila solo l'app.") }
+            for skipped in needed where skipped.kind == .appExtension { warn("L'estensione \(skipped.name) non viene inclusa: sul dispositivo si compila solo l'app (LiveContainer non esegue comunque le estensioni).") }
             needed = needed.filter { $0.kind == .library }
             needed += Self.imports(of: target).sorted().compactMap { byModule[$0] }.filter { library in library.name != target.name && !needed.contains { $0.name == library.name } }
             for library in needed { try visit(library) }
@@ -96,7 +105,9 @@ struct BuildJob {
         let interfaces = files.interfaces.filter { !$0.lastPathComponent.lowercased().contains("launch") }
         if !interfaces.isEmpty { warn("\(target.name): storyboard e xib non si possono compilare sul dispositivo, ignorati: \(names(interfaces)).") }
         if !target.scripts.isEmpty { warn("\(target.name): script di build non eseguiti: \(target.scripts.joined(separator: ", ")).") }
-        if !target.binaries.isEmpty { warn("\(target.name): framework binari non inclusi: \(target.binaries.joined(separator: ", ")).") }
+        if Self.imports(of: target).contains("AppIntents") {
+            warn("\(target.name): le azioni per Comandi Rapidi e Siri funzionano dentro l'app ma non compaiono nel sistema, perché i loro metadati si creano solo con Xcode.")
+        }
     }
 
     // MARK: Pacchetti
@@ -166,7 +177,9 @@ struct BuildJob {
 
     mutating func compile() throws {
         report(.stage(.compile))
-        var importPaths = packages.appImportPaths, salts = packages.digestSalt
+        var importPaths = packages.appImportPaths, salts = packages.digestSalt + modules.flatMap(\.binaries).map(\.stamp)
+        // Un modulo interno può esporre i tipi di un framework binario: serve anche a chi lo importa.
+        var binaryFlags: [String] = []
         for (index, module) in modules.enumerated() {
             try Task.checkCancellation()
             let name = module.target.moduleName, isLibrary = index < modules.count - 1
@@ -174,8 +187,9 @@ struct BuildJob {
             let folder = work.appendingPathComponent("modules/\(name)", isDirectory: true)
             let object = folder.appendingPathComponent("\(name).o"), swiftmodule = folder.appendingPathComponent("\(name).swiftmodule"), note = folder.appendingPathComponent("key")
             let sources = module.target.files.swift + module.generated
+            binaryFlags += module.binaries.flatMap(\.importFlags)
             let arguments = try BuildArgs.project(sources: sources, moduleName: name, options: module.options, isLibrary: isLibrary, env: env, importPaths: importPaths,
-                                                  clangFlags: packages.appClangFlags, objectOut: object.path, moduleOut: isLibrary ? swiftmodule.path : nil)
+                                                  clangFlags: binaryFlags + packages.appClangFlags, objectOut: object.path, moduleOut: isLibrary ? swiftmodule.path : nil)
             let headers = try bridgingHeaders(module)
             let key = SourceDigest.compute(files: try (sources + headers).map { ($0.path, try Data(contentsOf: $0)) }, salt: arguments + salts + [env.compilerID])
             salts.append(key)
@@ -207,7 +221,8 @@ struct BuildJob {
     }
 
     private func failure(module: String, code: Int32, log: String, root: URL) -> BuildFailure {
-        report(.log(log))
+        // Percorsi brevi: quello del contenitore, soprattutto in LiveContainer, occupa mezzo schermo.
+        report(.log(log.replacingOccurrences(of: root.path + "/", with: "").replacingOccurrences(of: root.resolvingSymlinksInPath().path + "/", with: "")))
         guard code != ToolRunner.setupError else { return .toolCrashed(module: module, code: code) }
         let diagnostics = DiagnosticsParser.parse(log: log, snapshotDir: root.path)
         report(.diagnostics(diagnostics))
@@ -223,9 +238,14 @@ struct BuildJob {
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         let targets = modules.map(\.target)
         func unique(_ names: [String]) -> [String] { names.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
-        let weak = unique(targets.flatMap(\.weakFrameworks))
-        let arguments = BuildArgs.link(objects: objects + packages.objectPaths, output: executable.path,
-                                       frameworks: unique(targets.flatMap(\.frameworks)).filter { !weak.contains($0) && Self.isPlain($0) },
+        let options = modules.map(\.linker), binaries = modules.flatMap(\.binaries)
+        let weak = unique(targets.flatMap(\.weakFrameworks) + options.flatMap(\.weakFrameworks))
+        let system = try SystemLibraries(sdk: URL(fileURLWithPath: env.sdk), platform: request.platform).arguments(
+            for: targets.flatMap(\.systemLibraries) + options.flatMap(\.libraries), symbols: undefinedSymbols(binaries),
+            folder: work.appendingPathComponent("system-libraries", isDirectory: true), warn: warn)
+        let extra = unique(options.flatMap(\.flags)) + binaries.reduce(into: [[String]]()) { if !$0.contains($1.linkArguments) { $0.append($1.linkArguments) } }.flatMap { $0 } + system
+        let arguments = BuildArgs.link(objects: objects + packages.objectPaths, output: executable.path, extra: extra,
+                                       frameworks: unique(targets.flatMap(\.frameworks) + options.flatMap(\.frameworks)).filter { !weak.contains($0) && Self.isPlain($0) },
                                        weakFrameworks: weak.filter(Self.isPlain), env: env)
         let result = tools.link(arguments, label: "link")
         guard result.succeeded, FileManager.default.fileExists(atPath: executable.path) else {
@@ -233,6 +253,17 @@ struct BuildJob {
             let line = result.log.split(whereSeparator: \.isNewline).first { $0.contains("error:") } ?? "vedi il log."
             throw BuildFailure.linker(line.replacingOccurrences(of: "ld64.lld: error: ", with: "").replacingOccurrences(of: "error: ", with: ""))
         }
+    }
+
+    /// Ciò che il progetto e i suoi framework si aspettano di trovare nelle librerie di sistema.
+    private func undefinedSymbols(_ binaries: [ResolvedBinary]) -> Set<String> {
+        var all = MachOFile.Symbols()
+        for url in (objects + packages.objectPaths).map({ URL(fileURLWithPath: $0) }) + binaries.map(\.binary) {
+            guard let symbols = try? MachOFile(url).symbols() else { continue }
+            all.undefined.formUnion(symbols.undefined)
+            all.defined.formUnion(symbols.defined)
+        }
+        return all.undefined.subtracting(all.defined)
     }
 
     private static func isPlain(_ name: String) -> Bool { !name.isEmpty && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") } }
@@ -250,6 +281,7 @@ struct BuildJob {
         // Un catalogo di testi che non si riesce a compilare va segnalato, non ignorato: `assemble` lancia un errore.
         try GuestBundleAssembler.assemble(executable: executable, executableName: executableName, infoPlist: info, assets: files,
                                           resourceBundles: packages.resourceBundles, into: bundle)
+        for library in modules.flatMap(\.binaries).compactMap(\.embed) { try BinaryEmbedder.embed(library, into: bundle) }
         try Data("APPL????".utf8).write(to: bundle.appendingPathComponent("PkgInfo"))
 
         let name = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? app.name
@@ -288,10 +320,10 @@ struct BuildJob {
         var entries: [ZipWriter.Entry] = [.directory("Payload"), .directory(prefix)]
         var folders = Set<String>()
         for (relative, url) in FileTree.allFiles(in: bundle) {
-            var parent = (relative as NSString).deletingLastPathComponent, missing: [String] = []
-            while !parent.isEmpty, folders.insert(parent).inserted { missing.append(parent); parent = (parent as NSString).deletingLastPathComponent }
+            var parts = relative.split(separator: "/").dropLast(), missing: [String] = []
+            while !parts.isEmpty, folders.insert(parts.joined(separator: "/")).inserted { missing.append(parts.joined(separator: "/")); parts.removeLast() }
             entries += missing.reversed().map { .directory(prefix + $0) }
-            entries.append(.file(prefix + relative, url: url, executable: relative == executable))
+            entries.append(.file(prefix + relative, url: url, executable: relative == executable || (relative.hasPrefix("Frameworks/") && FileManager.default.isExecutableFile(atPath: url.path))))
         }
         do { try ZipWriter.write(entries, to: ipa) } catch ZipWriter.ZipError.tooLarge { throw OnDeviceError("L'app è troppo grande per creare l'IPA sul dispositivo.") }
     }

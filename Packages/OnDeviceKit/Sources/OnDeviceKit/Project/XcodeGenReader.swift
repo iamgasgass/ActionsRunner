@@ -173,11 +173,15 @@ struct XcodeGenReader {
             let products = dependency["products"]?.strings ?? [dependency["product"]?.string ?? package]
             target.products += products.map { .init(name: $0, package: package) }
         } else if let sdk = dependency["sdk"]?.string {
+            if let library = XcodeProjectReader.systemLibrary(sdk) { target.systemLibraries.append(library); return }
             guard sdk.hasSuffix(".framework") else { return }
             let name = ((sdk as NSString).lastPathComponent as NSString).deletingPathExtension
             if dependency["weak"]?.bool ?? false { target.weakFrameworks.append(name) } else { target.frameworks.append(name) }
-        } else if let binary = (dependency["framework"] ?? dependency["carthage"])?.string {
-            target.binaries.append((binary as NSString).lastPathComponent)
+        } else if let binary = dependency["framework"]?.string {
+            target.binaries.append(BinaryReference(url: base.appendingPathComponent(binary).standardizedFileURL))
+        } else if let name = dependency["carthage"]?.string {
+            let file = (name as NSString).pathExtension.isEmpty ? name + ".xcframework" : name
+            target.binaries.append(BinaryReference(url: base.appendingPathComponent("Carthage/Build/\(file)").standardizedFileURL))
         }
     }
 

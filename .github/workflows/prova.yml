@@ -1,0 +1,97 @@
+# Temporaneo: prova il motore sul dispositivo con un'app vera.
+name: Prova
+on:
+  push:
+    branches: [wright]
+permissions:
+  contents: read
+concurrency:
+  group: prova-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  ONDEVICE: "YES"
+  ONDEVICE_CACHE: ${{ github.workspace }}/.ondevice-cache
+jobs:
+  meccanismi:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          app="$RUNNER_TEMP/P.app"; mkdir "$app"
+          xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library -target arm64-apple-ios17.0-simulator OnDevice/prova/probe.swift -o "$app/P"
+          plutil -create xml1 "$app/Info.plist"
+          for kv in CFBundleIdentifier=it.prova.p CFBundleExecutable=P CFBundlePackageType=APPL CFBundleName=P CFBundleVersion=1 MinimumOSVersion=17.0; do plutil -insert "${kv%%=*}" -string "${kv#*=}" "$app/Info.plist"; done
+          plutil -insert UILaunchScreen -dictionary "$app/Info.plist"
+          device=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
+          print(max((r, d["udid"]) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone"))[1])')
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$app"; xcrun simctl launch "$device" it.prova.p
+          f="$(xcrun simctl get_app_container "$device" it.prova.p data)/Documents/esito.txt"
+          for _ in $(seq 60); do [ -s "$f" ] && break; sleep 1; done
+          sed 's/^/ESITO /' "$f"
+  iloaderx:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - run: git clone -q --depth 1 https://github.com/iamgasgass/iLoaderX "$RUNNER_TEMP/app"
+      - id: chiave
+        run: echo "k=$(git -C "$RUNNER_TEMP/app" rev-parse HEAD:rust-core)" >> "$GITHUB_OUTPUT"
+      - id: ffi
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/app/SideInstallerFFI.xcframework
+          key: prova-ffi-${{ steps.chiave.outputs.k }}
+      - if: steps.ffi.outputs.cache-hit != 'true'
+        run: |
+          command -v rustup > /dev/null || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; }
+          rustup show active-toolchain > /dev/null 2>&1 || rustup default stable
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          cd "$RUNNER_TEMP/app" && bash ./build-rust.sh
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.ONDEVICE_CACHE }}
+          key: toolchainkit-iossim-${{ hashFiles('OnDevice/deps.json') }}
+      - run: |
+          for t in zstd xcodegen; do command -v $t > /dev/null || brew install $t; done
+          OnDevice/prepare.sh ios iossim
+          xcodegen generate --spec project.yml
+          mkdir -p "$RUNNER_TEMP/sdks/SDK/iphoneos"
+          ln -s "$(xcrun --sdk iphonesimulator --show-sdk-path)" "$RUNNER_TEMP/sdks/SDK/iphonesimulator"
+          python3 -I OnDevice/make-sdk-zip.py "$(xcrun --sdk iphoneos --show-sdk-version)" "$RUNNER_TEMP/sdk.zip"
+          unzip -q "$RUNNER_TEMP/sdk.zip" -d "$RUNNER_TEMP/sdks/SDK/iphoneos"
+      - name: Compila con il motore sul dispositivo
+        env:
+          TEST_RUNNER_ONDEVICE_SDKS: ${{ runner.temp }}/sdks
+          TEST_RUNNER_ONDEVICE_OUTPUT: ${{ runner.temp }}/out
+          TEST_RUNNER_ONDEVICE_PROJECT: ${{ runner.temp }}/app
+          TEST_RUNNER_ONDEVICE_PROJECT_TARGET: iLoaderX
+        run: |
+          set -o pipefail
+          mkdir -p "$TEST_RUNNER_ONDEVICE_OUTPUT"
+          device=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
+          print(max((r, d["udid"]) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone"))[1])')
+          xcrun simctl boot "$device" || true
+          xcodebuild test -project ActionsRunner.xcodeproj -scheme ActionsRunner -destination "id=$device" CODE_SIGN_IDENTITY=- \
+            -only-testing:ActionsRunnerTests/OnDeviceBuildTests/testBuildsAnExternalProject | grep -E "error:|ONDEVICE|Test Case|Executed|\*\*"
+      - run: python3 -I OnDevice/check-ipa.py "$RUNNER_TEMP/out/device.ipa"
+      - name: Avvia
+        run: |
+          device=$(xcrun simctl list devices booted -j | python3 -I -c 'import json,sys; print([d["udid"] for ds in json.load(sys.stdin)["devices"].values() for d in ds][0])')
+          mkdir "$RUNNER_TEMP/x"; unzip -q "$RUNNER_TEMP/out/simulator.ipa" -d "$RUNNER_TEMP/x"
+          app=$(echo "$RUNNER_TEMP"/x/Payload/*.app); ls "$app"; id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+          xcrun simctl install "$device" "$app"
+          for style in light dark; do
+            xcrun simctl ui "$device" appearance $style
+            xcrun simctl launch --terminate-running-process "$device" "$id"; sleep 12
+            xcrun simctl io "$device" screenshot "$RUNNER_TEMP/$style.png"
+          done
+          xcrun simctl spawn "$device" launchctl list | grep "$id"
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: prova-schermate
+          path: ${{ runner.temp }}/*.png
+          retention-days: 1

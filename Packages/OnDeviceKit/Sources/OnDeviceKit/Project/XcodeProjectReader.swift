@@ -112,9 +112,19 @@ struct XcodeProjectReader {
         case "BUILT_PRODUCTS_DIR": break  // un altro target del progetto: arriva dalle dipendenze
         case "SDKROOT", "DEVELOPER_DIR":
             if path.hasSuffix(".framework") { if isWeak { target.weakFrameworks.append(name) } else { target.frameworks.append(name) } }
+            else if let library = Self.systemLibrary(path) { target.systemLibraries.append(library) }
         default:
-            if path.hasPrefix("System/Library/Frameworks/") { target.frameworks.append(name) } else if !path.isEmpty { target.binaries.append((path as NSString).lastPathComponent) }
+            if path.hasPrefix("System/Library/Frameworks/") { target.frameworks.append(name) }
+            else if path.hasPrefix("usr/lib/"), let library = Self.systemLibrary(path) { target.systemLibraries.append(library) }
+            else if !path.isEmpty, let url = url(of: id) { target.binaries.append(BinaryReference(url: url)) }
         }
+    }
+
+    /// `usr/lib/libc++.tbd` → `c++`.
+    static func systemLibrary(_ path: String) -> String? {
+        let file = (path as NSString).lastPathComponent as NSString
+        guard ["tbd", "dylib"].contains(file.pathExtension), file.hasPrefix("lib") else { return nil }
+        return String(file.deletingPathExtension.dropFirst(3))
     }
 
     private func addProduct(_ id: String, to target: inout ProjectTarget) {

@@ -75,10 +75,13 @@ public struct BuildRequest: Sendable {
     /// Identifica la cartella di lavoro, riusata tra una compilazione e l'altra.
     public var workID: String
     public var output: URL
+    /// Framework binari creati o importati per questo progetto.
+    public var binaries: BinaryStore?
 
-    public init(project: AppProject, target: String, configuration: String, platform: BuildPlatform = .device, sdkVersion: String? = nil, workID: String, output: URL) {
+    public init(project: AppProject, target: String, configuration: String, platform: BuildPlatform = .device, sdkVersion: String? = nil, workID: String, output: URL,
+                binaries: BinaryStore? = nil) {
         self.project = project; self.target = target; self.configuration = configuration; self.platform = platform
-        self.sdkVersion = sdkVersion; self.workID = workID; self.output = output
+        self.sdkVersion = sdkVersion; self.workID = workID; self.output = output; self.binaries = binaries
     }
 }
 
@@ -95,6 +98,8 @@ public enum BuildFailure: MessageDescribing, Equatable {
     case compiler(module: String, errors: Int)
     case toolCrashed(module: String, code: Int32)
     case linker(String)
+    /// Framework binari usati dal progetto che non ci sono.
+    case missingBinaries([MissingBinary])
 
     public func messageText() -> String {
         switch self {
@@ -102,6 +107,10 @@ public enum BuildFailure: MessageDescribing, Equatable {
             errors == 1 ? "\(module): 1 errore di compilazione." : errors > 1 ? "\(module): \(errors) errori di compilazione." : "\(module): il compilatore ha segnalato un errore, vedi il log."
         case .toolCrashed(let module, let code): "\(module): il compilatore non è partito (codice \(code))."
         case .linker(let detail): "Collegamento non riuscito: \(detail)"
+        case .missingBinaries(let missing):
+            "\(missing.count == 1 ? "Manca" : "Mancano") \(missing.map(\.name).joined(separator: ", ")): \(missing.count == 1 ? "non è" : "non sono") nel progetto. "
+                + (missing.allSatisfy { $0.recipe != nil } ? "Si \(missing.count == 1 ? "crea" : "creano") una volta sola su GitHub, oppure si \(missing.count == 1 ? "importa" : "importano") da uno zip."
+                   : "\(missing.count == 1 ? "Importalo" : "Importali") da uno zip.")
         }
     }
 }
