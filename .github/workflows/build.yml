@@ -217,12 +217,14 @@ jobs:
           python3 -I OnDevice/make-sdk-zip.py "$version" "$RUNNER_TEMP/sdk.zip"
           mkdir "$RUNNER_TEMP/sdks/SDK/iphoneos"
           unzip -q "$RUNNER_TEMP/sdk.zip" -d "$RUNNER_TEMP/sdks/SDK/iphoneos"
+          OnDevice/make-test-framework.sh "$RUNNER_TEMP"
 
       - name: Test dell'app nel simulatore, con il compilatore vero
         env:
           TEST_RUNNER_ONDEVICE_SDKS: ${{ runner.temp }}/sdks
           TEST_RUNNER_ONDEVICE_SDK_ZIP: ${{ runner.temp }}/sdk.zip
           TEST_RUNNER_ONDEVICE_OUTPUT: ${{ runner.temp }}/ondevice-output
+          TEST_RUNNER_ONDEVICE_FRAMEWORK: ${{ runner.temp }}/Motore.xcframework
         run: |
           set -o pipefail
           mkdir -p "$TEST_RUNNER_ONDEVICE_OUTPUT" build

@@ -11,11 +11,12 @@ struct AssetCatalog: Sendable {
             /// `universal`, `iphone` o `ipad`.
             let idiom: String
             let scale: Int?
+            let isDark: Bool
         }
         let name: String
         var variants: [Variant]
         let isTemplate: Bool
-        let hasDarkVariant: Bool
+        var hasDarkVariant: Bool { variants.contains(where: \.isDark) }
     }
 
     struct Color: Equatable, Sendable {
@@ -31,15 +32,13 @@ struct AssetCatalog: Sendable {
 
     private(set) var images: [Image] = []
     private(set) var colors: [Color] = []
-    /// L'immagine più grande dell'icona scelta.
-    private(set) var icon: URL?
+    /// L'immagine più grande di ogni icona dell'app.
+    private(set) var icons: [String: URL] = [:]
     private(set) var warnings: [String] = []
 
-    private let iconName: String?
     private let root: URL
 
-    init(_ catalog: URL, root: URL, iconName: String?) {
-        self.iconName = iconName
+    init(_ catalog: URL, root: URL) {
         self.root = root
         if catalog.pathExtension == "icon" {
             warnings.append("\(catalog.lastPathComponent): le icone di Icon Composer non si possono convertire sul dispositivo.")
@@ -57,7 +56,7 @@ struct AssetCatalog: Sendable {
             switch url.pathExtension {
             case "imageset": addImage(asset, url)
             case "colorset": addColor(asset, url)
-            case "appiconset": if (name as NSString).deletingPathExtension == iconName { addIcon(url) }
+            case "appiconset": addIcon((name as NSString).deletingPathExtension, url)
             case "":
                 let provides = contents(url)["properties"]?["provides-namespace"]?.bool ?? false
                 visit(url, namespace: provides ? "\(namespace)\(name)/" : namespace, depth: depth + 1)
@@ -90,22 +89,20 @@ struct AssetCatalog: Sendable {
     private mutating func addImage(_ name: String, _ folder: URL) {
         let contents = contents(folder)
         var variants: [Image.Variant] = []
-        var hasDark = false
         for item in contents["images"]?.array ?? [] {
             guard let file = file(item, in: folder) else { continue }
             let idiom = item["idiom"]?.string ?? "universal"
             guard ["universal", "iphone", "ipad"].contains(idiom), let dark = Self.isDark(item) else { continue }
             // Le varianti per classi di dimensioni o tipi di schermo non hanno un equivalente tra i file sciolti.
             guard item["width-class"] == nil, item["height-class"] == nil, item["subtype"] == nil, item["display-gamut"]?.string != "display-P3" else { continue }
-            if dark { hasDark = true; continue }
             let scale = item["scale"]?.string.flatMap { Int($0.dropLast()) }
-            let variant = Image.Variant(file: file, idiom: idiom, scale: scale)
-            if !variants.contains(where: { $0.idiom == idiom && $0.scale == scale }) { variants.append(variant) }
+            let variant = Image.Variant(file: file, idiom: idiom, scale: scale, isDark: dark)
+            if !variants.contains(where: { $0.idiom == idiom && $0.scale == scale && $0.isDark == dark }) { variants.append(variant) }
         }
         guard !variants.isEmpty else { return }
-        if hasDark { warnings.append("Immagine \(name): la variante per l'aspetto scuro non viene usata.") }
-        images.append(Image(name: name, variants: variants, isTemplate: contents["properties"]?["template-rendering-intent"]?.string == "template",
-                            hasDarkVariant: hasDark))
+        // Senza una variante normale quella scura vale sempre.
+        if variants.allSatisfy(\.isDark) { variants = variants.map { .init(file: $0.file, idiom: $0.idiom, scale: $0.scale, isDark: false) } }
+        images.append(Image(name: name, variants: variants, isTemplate: contents["properties"]?["template-rendering-intent"]?.string == "template"))
     }
 
     private mutating func addColor(_ name: String, _ folder: URL) {
@@ -137,7 +134,7 @@ struct AssetCatalog: Sendable {
         return .rgb(red: red, green: green, blue: blue, alpha: alpha, displayP3: node["color-space"]?.string == "display-p3")
     }
 
-    private mutating func addIcon(_ folder: URL) {
+    private mutating func addIcon(_ name: String, _ folder: URL) {
         var best: (points: Double, url: URL)?
         for item in contents(folder)["images"]?.array ?? [] {
             guard let file = file(item, in: folder), Self.isDark(item) == false,
@@ -146,7 +143,7 @@ struct AssetCatalog: Sendable {
             let scale = item["scale"]?.string.flatMap { Double($0.dropLast()) } ?? 1
             if best == nil || side * scale > best!.points { best = (side * scale, file) }
         }
-        icon = best?.url
+        icons[name] = best?.url
     }
 }
 

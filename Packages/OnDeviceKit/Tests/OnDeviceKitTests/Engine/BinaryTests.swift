@@ -119,7 +119,7 @@ private enum Tool {
         // Un framework dinamico finisce nell'app senza header.
         try temp.write("Ads.xcframework/Info.plist", try Self.info([("ios-arm64", "Ads.framework", nil, nil), ("ios-arm64-simulator", "Ads.framework", nil, "simulator")]))
         for slice in ["ios-arm64", "ios-arm64-simulator"] {
-            try temp.write("Ads.xcframework/\(slice)/Ads.framework/Ads", dynamic)
+            try temp.write("Ads.xcframework/\(slice)/Ads.framework/Ads", Data(contentsOf: temp.root.appendingPathComponent("u")))
             try temp.write("Ads.xcframework/\(slice)/Ads.framework/Info.plist", slice)
             try temp.write("Ads.xcframework/\(slice)/Ads.framework/Headers/Ads.h", "")
         }
@@ -127,6 +127,7 @@ private enum Tool {
         let app = temp.root.appendingPathComponent("X.app")
         try BinaryEmbedder.embed(try #require(binary.embed), into: app)
         #expect(FileTree.allFiles(in: app).map(\.0) == ["Frameworks/Ads.framework/Ads", "Frameworks/Ads.framework/Info.plist"])
+        #expect(try Data(contentsOf: app.appendingPathComponent("Frameworks/Ads.framework/Ads")) == dynamic)
         #expect(try String(contentsOf: app.appendingPathComponent("Frameworks/Ads.framework/Info.plist"), encoding: .utf8) == "ios-arm64-simulator")
     }
 

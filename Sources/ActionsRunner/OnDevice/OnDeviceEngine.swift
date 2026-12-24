@@ -65,7 +65,7 @@ final class OnDeviceEngine {
         let stamps = ToolchainInfo.stamps(info: Bundle.main.infoDictionary ?? [:], executable: Bundle.main.executableURL, resources: Bundle.main.resourceURL,
                                           frameworks: Bundle.main.privateFrameworksURL)
         let packages = GitHubPackageSource(token: Keychain.get(GitHubAPI.tokenAccount))
-        let projectID = project.id.uuidString
+        let projectID = project.id.uuidString, binaries = project.binaries
         let previousIdle = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         let background = BackgroundTime(name: "Compilazione")
@@ -79,7 +79,7 @@ final class OnDeviceEngine {
             do {
                 let loaded = try OnDeviceEngine.loader(for: project).load(source, configuration: configuration)
                 result = .success(try await builder.build(BuildRequest(project: loaded, target: target, configuration: configuration, workID: projectID,
-                                                                       output: OnDeviceEngine.output)))
+                                                                       output: OnDeviceEngine.output, binaries: binaries)))
             } catch { result = .failure(error) }
             OnDeviceEngine.lock.release()
             // Passa dalla stessa coda degli eventi, così l'esito arriva dopo l'ultima riga di log.

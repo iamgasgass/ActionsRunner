@@ -163,9 +163,9 @@ import FoundationNetworking
             "A.xcassets/AppIcon.appiconset/i.png": "png",
             "A.xcassets/dati.dataset/Contents.json": "{}",
         ])
-        let catalog = AssetCatalog(temp.root.appendingPathComponent("A.xcassets"), root: temp.root, iconName: "AppIcon")
+        let catalog = AssetCatalog(temp.root.appendingPathComponent("A.xcassets"), root: temp.root)
         #expect(catalog.images.map(\.name) == ["Icone/cuore-pieno"])
-        #expect(catalog.icon?.lastPathComponent == "i.png")
+        #expect(catalog.icons["AppIcon"]?.lastPathComponent == "i.png")
         #expect(catalog.warnings.count == 1)
         #expect(catalog.colors == [.init(name: "Sfondo", light: .rgb(red: 1, green: 0.5, blue: 0.2, alpha: 1, displayP3: false), dark: .system("systemBlueColor"))])
         let source = try #require(AssetSymbols.source(own: [catalog], all: [catalog], symbolExtensions: true))
@@ -174,6 +174,34 @@ import FoundationNetworking
         #expect(source.contains("static var sfondo: SwiftUI.Color { SwiftUI.Color(.sfondo) }"))
         let output = try AssetRenderer(directory: temp.root.appendingPathComponent("out")).render([catalog])
         #expect(output.files.first?.path == "Icone/cuore-pieno@2x.png")
+    }
+
+    @Test func usesDarkVariantsAccentAndAlternateIcons() async throws {
+        let icon = #"{"images": [{"idiom": "universal", "size": "1024x1024", "filename": "i.png"}]}"#
+        let temp = try TempProject([
+            "A.xcassets/logo.imageset/Contents.json": #"""
+            {"images": [{"idiom": "universal", "filename": "l.png"}, {"idiom": "universal", "appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "d.png"}]}
+            """#,
+            "A.xcassets/logo.imageset/l.png": "chiara", "A.xcassets/logo.imageset/d.png": "scura",
+            "A.xcassets/notte.imageset/Contents.json": #"{"images": [{"idiom": "universal", "appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "n.png"}]}"#,
+            "A.xcassets/notte.imageset/n.png": "png",
+            "A.xcassets/Tinta.colorset/Contents.json": #"{"colors": [{"idiom": "universal", "color": {"components": {"red": "1", "green": "0", "blue": "0"}}}]}"#,
+            "A.xcassets/AppIcon.appiconset/Contents.json": icon, "A.xcassets/AppIcon.appiconset/i.png": "png",
+            "A.xcassets/Retro.appiconset/Contents.json": icon, "A.xcassets/Retro.appiconset/i.png": "png",
+        ])
+        let catalog = AssetCatalog(temp.root.appendingPathComponent("A.xcassets"), root: temp.root)
+        #expect(catalog.warnings.isEmpty && Set(catalog.icons.keys) == ["AppIcon", "Retro"])
+        #expect(catalog.images.map(\.hasDarkVariant) == [true, false])
+        let output = try AssetRenderer(directory: temp.root.appendingPathComponent("out")).render([catalog])
+        #expect(output.files.map(\.path) == ["logo.png", "logo-ARDark.png", "notte.png"])
+        #expect(try String(contentsOf: output.files[1].url, encoding: .utf8) == "scura")
+
+        let app = try #require(AssetSymbols.source(own: [catalog], all: [catalog], symbolExtensions: true, accent: "Tinta", isApp: true))
+        #expect(app.contains(#"static let dark: Set<String> = ["logo"]"#) && app.contains(#"{ GeneratedAssetImages.adaptive("logo") ?? UIImage(resource: .logo) }"#))
+        #expect(app.contains(#"static var accentColor: SwiftUI.Color { SwiftUI.Color("Tinta") }"#) && app.contains("Self.SwiftUI::main()"))
+        let library = try #require(AssetSymbols.source(own: [], all: [catalog], symbolExtensions: false, accent: "Tinta"))
+        #expect(library.contains("static var accentColor") && !library.contains("GeneratedAccent"))
+        #expect(AssetSymbols.source(own: [catalog], all: [catalog], symbolExtensions: false, accent: "Niente")?.contains("accentColor") == false)
     }
 
     @Test(arguments: [("URLIcon", "urlIcon"), ("AccentColor", "accent"), ("my-image 2", "myImage2"), ("2x", "_2x"), ("Color", "color"), ("ABC", "abc"), ("già", "già")])

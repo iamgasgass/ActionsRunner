@@ -23,6 +23,11 @@ struct MachOFile {
     var hasArm64: Bool { slice != nil }
     var isDynamic: Bool { slice.map { u32($0.lowerBound) == Self.machO && u32($0.lowerBound + 12) == Self.dynamicLibrary } ?? false }
 
+    func arm64Data() throws -> Data {
+        guard let slice else { throw OnDeviceError("codice arm64 assente.") }
+        return data.subdata(in: slice)
+    }
+
     /// I simboli esterni richiesti e definiti da tutto il contenuto.
     func symbols() -> Symbols {
         var result = Symbols()

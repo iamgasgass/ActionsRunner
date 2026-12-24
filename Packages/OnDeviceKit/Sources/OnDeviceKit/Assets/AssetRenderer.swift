@@ -17,7 +17,11 @@ struct AssetRenderer {
     private static let vectorScales = [2, 3]
     private static let maxPixels = 8192
 
-    func render(_ catalogs: [AssetCatalog]) throws -> Output {
+    /// Il suffisso dei file con la variante per l'aspetto scuro.
+    static let darkSuffix = "-ARDark"
+
+    /// - icon: l'icona principale. - alternates: quelle che l'app può scegliere mentre è in uso.
+    func render(_ catalogs: [AssetCatalog], icon: URL? = nil, alternates: [String: URL] = [:]) throws -> Output {
         try? FileManager.default.removeItem(at: directory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var output = Output()
@@ -25,9 +29,21 @@ struct AssetRenderer {
         for image in catalogs.flatMap(\.images) where seen.insert(image.name).inserted {
             do { output.files += try render(image) } catch { output.warnings.append("Immagine \(image.name): \(OnDeviceError.describe(error))") }
         }
-        if let icon = catalogs.lazy.compactMap(\.icon).first {
-            do { try renderIcon(icon, into: &output) } catch { output.warnings.append("Icona dell'app: \(OnDeviceError.describe(error))") }
+        var phone: [String: Any] = [:], pad: [String: Any] = [:]
+        if let icon {
+            do {
+                (phone["CFBundlePrimaryIcon"], pad["CFBundlePrimaryIcon"]) = try renderIcon(icon, name: "AppIcon", into: &output)
+            } catch { output.warnings.append("Icona dell'app: \(OnDeviceError.describe(error))") }
         }
+        var others: (phone: [String: Any], pad: [String: Any]) = ([:], [:])
+        for (name, url) in alternates.sorted(by: { $0.key < $1.key }) {
+            do {
+                guard AssetName.isPlainName(name) else { throw OnDeviceError("nome non valido.") }
+                (others.phone[name], others.pad[name]) = try renderIcon(url, name: "Alternate-\(name)", into: &output)
+            } catch { output.warnings.append("Icona \(name): \(OnDeviceError.describe(error))") }
+        }
+        if !others.phone.isEmpty { phone["CFBundleAlternateIcons"] = others.phone; pad["CFBundleAlternateIcons"] = others.pad }
+        if !phone.isEmpty { output.iconInfo = ["CFBundleIcons": phone, "CFBundleIcons~ipad": pad] }
         return output
     }
 
@@ -38,7 +54,7 @@ struct AssetRenderer {
         for variant in image.variants {
             let device = variant.idiom == "universal" ? "" : "~\(variant.idiom)"
             func destination(_ scale: Int) throws -> (path: String, url: URL) {
-                let path = image.name + (scale > 1 ? "@\(scale)x" : "") + device + ".png"
+                let path = image.name + (variant.isDark ? Self.darkSuffix : "") + (scale > 1 ? "@\(scale)x" : "") + device + ".png"
                 let url = directory.appendingPathComponent(path)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 return (path, url)
@@ -64,14 +80,15 @@ struct AssetRenderer {
         return files
     }
 
-    private func renderIcon(_ source: URL, into output: inout Output) throws {
-        for (name, side) in [("AppIcon60x60@2x.png", 120), ("AppIcon60x60@3x.png", 180), ("AppIcon76x76@2x~ipad.png", 152), ("AppIcon83.5x83.5@2x~ipad.png", 167)] {
-            let url = directory.appendingPathComponent(name)
+    /// I file di un'icona e le voci di `Info.plist` per iPhone e iPad.
+    private func renderIcon(_ source: URL, name: String, into output: inout Output) throws -> (phone: Any, pad: Any) {
+        for (suffix, side) in [("60x60@2x", 120), ("60x60@3x", 180), ("76x76@2x~ipad", 152), ("83.5x83.5@2x~ipad", 167)] {
+            let file = "\(name)\(suffix).png", url = directory.appendingPathComponent(file)
             try resize(source, side: side, to: url)
-            output.files.append((name, url))
+            output.files.append((file, url))
         }
-        output.iconInfo = ["CFBundleIcons": ["CFBundlePrimaryIcon": ["CFBundleIconFiles": ["AppIcon60x60"]]],
-                           "CFBundleIcons~ipad": ["CFBundlePrimaryIcon": ["CFBundleIconFiles": ["AppIcon60x60", "AppIcon76x76", "AppIcon83.5x83.5"]]]]
+        func entry(_ sizes: [String]) -> [String: Any] { ["CFBundleIconFiles": sizes.map { name + $0 }, "UIPrerenderedIcon": false] }
+        return (entry(["60x60"]), entry(["60x60", "76x76", "83.5x83.5"]))
     }
 
     #if canImport(ImageIO)

@@ -54,9 +54,15 @@ final class OnDeviceBuildTests: XCTestCase {
             settings:
               PRODUCT_BUNDLE_IDENTIFIER: it.prova.demo
               SWIFT_VERSION: 6.0
+              SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+              OTHER_LDFLAGS: -lc++
+              ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: Tinta
+              ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Retro
               ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
             dependencies:
               - target: Nucleo
+              - framework: Motore.xcframework
+                embed: false
               - package: Locale
               - package: Algorithms
           Nucleo:
@@ -68,6 +74,7 @@ final class OnDeviceBuildTests: XCTestCase {
         try write("App/App.swift", """
         import Algorithms
         import Locale
+        import Motore
         import Nucleo
         import SwiftUI
 
@@ -81,6 +88,9 @@ final class OnDeviceBuildTests: XCTestCase {
                     VStack {
                         Image(.cuore)
                         Image("stella")
+                        Image("tema")
+                        Image(.tema)
+                        Color.accentColor
                         Image(.Gruppo.quadro)
                         Text("saluto").foregroundStyle(Color("Sfondo"))
                         Text(saluto(nome: "x")).foregroundStyle(Color(.sfondo)).background(.sfondo)
@@ -94,6 +104,10 @@ final class OnDeviceBuildTests: XCTestCase {
             static func esegui() {
                 var errori: [String] = []
                 func verifica(_ ok: Bool, _ nome: String) { if !ok { errori.append(nome) } }
+                verifica(motore_somma(20, 22) == 42, "framework binario")
+                verifica(GeneratedAssetImages.adaptive("tema") != nil, "variante scura")
+                verifica(Color.accentColor == sfondo("Tinta"), "accento")
+                verifica(Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons").map { "\\($0)" }?.contains("Retro") == true, "icona alternativa")
                 verifica(UIImage(named: "stella")?.size.width == 20, "stella")
                 verifica(UIImage(resource: .cuore).size.width == 10, "cuore")
                 verifica(UIImage(named: "Gruppo/quadro") != nil, "quadro")
@@ -107,6 +121,9 @@ final class OnDeviceBuildTests: XCTestCase {
                 try? esito.write(to: URL.documentsDirectory.appending(path: "esito.txt"), atomically: true, encoding: .utf8)
             }
         }
+
+        // I sostituti generati si usano anche fuori dal MainActor.
+        nonisolated func sfondo(_ nome: String) -> Color { Color(nome) }
 
         #Preview { Text("ciao") }
         """)
@@ -128,7 +145,20 @@ final class OnDeviceBuildTests: XCTestCase {
         """)
         try write("Pacchetti/Locale/Sources/Locale/testo.txt", "dentro il pacchetto")
 
+        // Preparato dalla CI: un framework statico in C++, come quelli prodotti da Rust.
+        let framework = try XCTUnwrap(ProcessInfo.processInfo.environment["ONDEVICE_FRAMEWORK"])
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: framework), to: work.appendingPathComponent("repo/Motore.xcframework"))
+
         let catalog = "App/Assets.xcassets"
+        try write("\(catalog)/Retro.appiconset/Contents.json", #"{"images": [{"idiom": "universal", "platform": "ios", "size": "1024x1024", "filename": "icona.png"}]}"#)
+        try write("\(catalog)/Retro.appiconset/icona.png", png(1024, .systemGreen))
+        try write("\(catalog)/Tinta.colorset/Contents.json", #"{"colors": [{"idiom": "universal", "color": {"components": {"red": "1", "green": "0", "blue": "1", "alpha": "1"}}}]}"#)
+        try write("\(catalog)/tema.imageset/Contents.json", #"""
+        {"images": [{"idiom": "universal", "scale": "2x", "filename": "l.png"},
+         {"idiom": "universal", "scale": "2x", "appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "d.png"}]}
+        """#)
+        try write("\(catalog)/tema.imageset/l.png", png(20, .red))
+        try write("\(catalog)/tema.imageset/d.png", png(20, .blue))
         try write("\(catalog)/AppIcon.appiconset/Contents.json", #"{"images": [{"idiom": "universal", "platform": "ios", "size": "1024x1024", "filename": "icona.png"}]}"#)
         try write("\(catalog)/AppIcon.appiconset/icona.png", png(1024, .systemRed))
         try write("\(catalog)/cuore.imageset/Contents.json", #"{"images": [{"idiom": "universal", "scale": "2x", "filename": "c.png"}], "properties": {"template-rendering-intent": "template"}}"#)

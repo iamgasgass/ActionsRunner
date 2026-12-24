@@ -95,6 +95,21 @@ public struct BinaryStore: Sendable {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    public var installed: [(name: String, date: Date)] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted().map { name in
+            let attributes = try? FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent(name).path)
+            return (name, attributes?[.modificationDate] as? Date ?? .distantPast)
+        }
+    }
+
+    public func remove(_ name: String) throws { try FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+
+    /// L'esecuzione su GitHub da cui è arrivata l'ultima importazione, per non ripeterla.
+    public var importedRun: Int? {
+        get { (try? String(contentsOf: folder.appendingPathComponent(".run"), encoding: .utf8)).flatMap { Int($0) } }
+        nonmutating set { try? newValue.map(String.init)?.write(to: folder.appendingPathComponent(".run"), atomically: true, encoding: .utf8) }
+    }
+
     /// Prende da `directory` i framework in `names`, a qualunque profondità, dopo averli controllati.
     public func install(_ names: [String], from directory: URL) throws {
         let fm = FileManager.default
@@ -108,6 +123,8 @@ public struct BinaryStore: Sendable {
             try fm.copyItem(at: source, to: staged)
             try? fm.removeItem(at: target)
             try fm.moveItem(at: staged, to: target)
+            // La copia conserva la data originale: qui interessa quando è stato importato.
+            try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
         }
     }
 

@@ -19,21 +19,24 @@ enum AssetSymbols {
 
     /// - own: cataloghi del modulo, per i simboli generati.
     /// - all: cataloghi di tutta l'app, per la ricerca per nome: nell'app finale il bundle è uno solo.
-    static func source(own: [AssetCatalog], all: [AssetCatalog], symbolExtensions: Bool) -> String? {
+    /// - accent: il colore d'accento globale. - isApp: il modulo contiene il punto di avvio dell'app.
+    static func source(own: [AssetCatalog], all: [AssetCatalog], symbolExtensions: Bool, accent: String? = nil, isApp: Bool = false) -> String? {
         let images = own.flatMap(\.images).map(\.name), colors = own.flatMap(\.colors).map(\.name)
-        let table = all.flatMap(\.colors), templates = all.flatMap(\.images).filter(\.isTemplate).map(\.name)
-        guard !(images.isEmpty && colors.isEmpty && table.isEmpty && templates.isEmpty) else { return nil }
+        let table = all.flatMap(\.colors), everyImage = all.flatMap(\.images)
+        let templates = everyImage.filter(\.isTemplate).map(\.name), dark = everyImage.filter(\.hasDarkVariant).map(\.name)
+        guard !(images.isEmpty && colors.isEmpty && table.isEmpty && templates.isEmpty && dark.isEmpty) else { return nil }
         var out = "import Foundation\nimport SwiftUI\nimport UIKit\nimport DeveloperToolsSupport\n\n"
         if !images.isEmpty {
-            out += "extension DeveloperToolsSupport.ImageResource {\n" + members(images, suffix: "Image", type: "DeveloperToolsSupport.ImageResource") + "}\n\n"
-            if symbolExtensions { out += extensions(images, suffix: "Image", swiftUI: nil, uiKit: "UIImage") }
+            out += "nonisolated extension DeveloperToolsSupport.ImageResource {\n" + members(images, suffix: "Image", type: "DeveloperToolsSupport.ImageResource") + "}\n\n"
+            if symbolExtensions { out += extensions(images, suffix: "Image", swiftUI: nil, uiKit: "UIImage", dark: Set(dark)) }
         }
         if !table.isEmpty { out += colorSupport(table) }
         if !colors.isEmpty {
-            out += "extension ColorResource {\n" + members(colors, suffix: "Color", type: "ColorResource") + "}\n\n"
+            out += "nonisolated extension ColorResource {\n" + members(colors, suffix: "Color", type: "ColorResource") + "}\n\n"
             if symbolExtensions { out += extensions(colors, suffix: "Color", swiftUI: "SwiftUI.Color", uiKit: "UIColor") }
         }
-        if !templates.isEmpty { out += templateSupport(templates) }
+        if !templates.isEmpty || !dark.isEmpty { out += imageSupport(templates: templates, dark: dark) }
+        if let accent, table.contains(where: { $0.name == accent }) { out += accentSupport(accent, isApp: isApp) }
         return out
     }
 
@@ -72,14 +75,19 @@ enum AssetSymbols {
         }.joined()
     }
 
-    private static func extensions(_ names: [String], suffix: String, swiftUI: String?, uiKit: String) -> String {
-        let symbols = Set(names.filter { !$0.contains("/") }.map { identifier($0, dropping: suffix) }).subtracting(reserved).sorted()
+    private static func extensions(_ names: [String], suffix: String, swiftUI: String?, uiKit: String, dark: Set<String> = []) -> String {
+        let plain = names.filter { !$0.contains("/") }
+        let symbols = Set(plain.map { identifier($0, dropping: suffix) }).subtracting(reserved).sorted()
+        let darkSymbols = Dictionary(plain.filter(dark.contains).map { (escaped(identifier($0, dropping: suffix)), $0) }) { first, _ in first }
         guard !symbols.isEmpty else { return "" }
         func block(_ header: String, _ line: (String) -> String) -> String { "\(header) {\n" + symbols.map { "    " + line(escaped($0)) + "\n" }.joined() + "}\n\n" }
-        var out = block("extension \(uiKit)") { "static var \($0): \(uiKit) { \(uiKit)(resource: .\($0)) }" }
+        var out = block("nonisolated extension \(uiKit)") { symbol in
+            let fixed = "\(uiKit)(resource: .\(symbol))"
+            return "static var \(symbol): \(uiKit) { \(darkSymbols[symbol].map { "GeneratedAssetImages.adaptive(\(literal($0))) ?? " } ?? "")\(fixed) }"
+        }
         if let swiftUI {
-            out += block("extension \(swiftUI)") { "static var \($0): \(swiftUI) { \(swiftUI)(.\($0)) }" }
-            out += block("extension SwiftUI.ShapeStyle where Self == \(swiftUI)") { "static var \($0): \(swiftUI) { \(swiftUI)(.\($0)) }" }
+            out += block("nonisolated extension \(swiftUI)") { "static var \($0): \(swiftUI) { \(swiftUI)(.\($0)) }" }
+            out += block("nonisolated extension SwiftUI.ShapeStyle where Self == \(swiftUI)") { "static var \($0): \(swiftUI) { \(swiftUI)(.\($0)) }" }
         }
         return out
     }
@@ -121,7 +129,7 @@ enum AssetSymbols {
         }.joined()
         // `ColorResource` copre quello di sistema solo in questo modulo; gli init locali prevalgono su quelli importati.
         return """
-        enum GeneratedAssetColors {
+        nonisolated enum GeneratedAssetColors {
             static func color(named name: String) -> UIColor? {
                 switch name {
         \(cases)        default: nil
@@ -140,13 +148,13 @@ enum AssetSymbols {
             }
         }
 
-        struct ColorResource: Hashable, @unchecked Sendable {
+        nonisolated struct ColorResource: Hashable, @unchecked Sendable {
             let name: String
             let bundle: Bundle
             init(name: String, bundle: Bundle) { self.name = name; self.bundle = bundle }
         }
 
-        extension SwiftUI.Color {
+        nonisolated extension SwiftUI.Color {
             init(_ name: String, bundle: Bundle? = nil) {
                 if let color = GeneratedAssetColors.color(named: name) { self.init(uiColor: color) } else {
                     self.init(DeveloperToolsSupport.ColorResource(name: name, bundle: bundle ?? .main))
@@ -155,7 +163,7 @@ enum AssetSymbols {
             init(_ resource: ColorResource) { self.init(resource.name, bundle: resource.bundle) }
         }
 
-        extension UIColor {
+        nonisolated extension UIColor {
             @nonobjc convenience init?(named name: String) { self.init(named: name, in: nil, compatibleWith: nil) }
             @nonobjc convenience init?(named name: String, in bundle: Bundle?, compatibleWith traits: UITraitCollection?) {
                 guard let color = GeneratedAssetColors.color(named: name) else { return nil }
@@ -180,17 +188,82 @@ enum AssetSymbols {
         }
     }
 
-    private static func templateSupport(_ names: [String]) -> String {
-        """
-        extension SwiftUI.Image {
-            private static let generatedTemplates: Set<String> = [\(Set(names).sorted().map(literal).joined(separator: ", "))]
+    /// Le immagini "template" e quelle con una variante per l'aspetto scuro, che `actool` registrerebbe nel catalogo.
+    private static func imageSupport(templates: [String], dark: [String]) -> String {
+        func set(_ names: [String]) -> String { "[" + Set(names).sorted().map(literal).joined(separator: ", ") + "]" }
+        return """
+        nonisolated enum GeneratedAssetImages {
+            static let templates: Set<String> = \(set(templates))
+            static let dark: Set<String> = \(set(dark))
+            /// `ImageResource` non espone il nome.
+            static let names: [DeveloperToolsSupport.ImageResource: String] = Dictionary(
+                templates.union(dark).map { (DeveloperToolsSupport.ImageResource(name: $0, bundle: Bundle.main), $0) }, uniquingKeysWith: { first, _ in first })
 
-            init(_ name: String, bundle: Bundle? = nil) {
-                self.init(name, bundle: bundle, label: Text(name))
-                if Self.generatedTemplates.contains(name) { self = self.renderingMode(.template) }
+            static func adaptive(_ name: String) -> UIImage? {
+                guard dark.contains(name), let light = UIImage(named: name), let night = UIImage(named: name + "\(AssetRenderer.darkSuffix)") else { return nil }
+                let asset = UIImageAsset()
+                asset.register(light, with: UITraitCollection(userInterfaceStyle: .light))
+                asset.register(night, with: UITraitCollection(userInterfaceStyle: .dark))
+                return asset.image(with: UITraitCollection(userInterfaceStyle: .light))
             }
         }
 
+        nonisolated extension SwiftUI.Image {
+            init(_ name: String, bundle: Bundle? = nil) {
+                if let image = GeneratedAssetImages.adaptive(name) { self.init(uiImage: image) } else { self.init(name, bundle: bundle, label: Text(name)) }
+                if GeneratedAssetImages.templates.contains(name) { self = self.renderingMode(.template) }
+            }
+            init(decorative name: String, bundle: Bundle? = nil) {
+                if let image = GeneratedAssetImages.adaptive(name) { self.init(uiImage: image) } else { self.init(name, bundle: bundle, label: Text(verbatim: "")) }
+                if GeneratedAssetImages.templates.contains(name) { self = self.renderingMode(.template) }
+            }
+            init(_ resource: DeveloperToolsSupport.ImageResource) {
+                if let name = GeneratedAssetImages.names[resource] { self.init(name) } else { self.init(uiImage: UIImage(resource: resource)) }
+            }
+        }
+
+
         """
+    }
+
+    /// `Color.accentColor` e, nel modulo dell'app, la tinta delle finestre, che iOS leggerebbe da `Assets.car`.
+    private static func accentSupport(_ name: String, isApp: Bool) -> String {
+        let color = """
+        nonisolated extension SwiftUI.Color {
+            static var accentColor: SwiftUI.Color { SwiftUI.Color(\(literal(name))) }
+        }
+
+
+        """
+        guard isApp else { return color }
+        // Il `main` di questo modulo prevale su quello importato, che resta raggiungibile indicando il modulo.
+        func start(_ type: String, _ module: String) -> String {
+            """
+            extension \(module).\(type) {
+                @MainActor static func main() {
+                    GeneratedAccent.install()
+                    Self.\(module)::main()
+                }
+            }
+
+
+            """
+        }
+        return color + """
+        @MainActor enum GeneratedAccent {
+            static func install() {
+                _ = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: nil) { note in
+                    let window = note.object as? UIWindow
+                    MainActor.assumeIsolated {
+                        // Una tinta scelta dall'app ha la precedenza.
+                        guard let window, window.tintColor == UIColor.tintColor || window.tintColor == UIColor.systemBlue else { return }
+                        window.tintColor = UIColor(named: \(literal(name)))
+                    }
+                }
+            }
+        }
+
+
+        """ + start("App", "SwiftUI") + start("UIApplicationDelegate", "UIKit")
     }
 }

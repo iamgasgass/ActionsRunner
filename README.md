@@ -203,10 +203,20 @@ interni e pacchetti Swift (locali o su GitHub, con versioni pubblicate).
 | Elemento | Sul dispositivo |
 | --- | --- |
 | Swift, SwiftUI, UIKit, macro di Apple | sì |
-| Immagini (PNG, JPEG, PDF, SVG), colori, icona, testi `.xcstrings` | sì, senza varianti scure delle immagini |
+| Immagini (PNG, JPEG, PDF, SVG), colori, icone, colore d'accento, testi `.xcstrings` | sì |
+| Framework già compilati (`.xcframework`, `.framework`, `.a`), `OTHER_LDFLAGS` | sì, statici e dinamici |
 | C, C++, Objective-C, storyboard principali | no, la compilazione si ferma e lo spiega |
-| Estensioni e widget, script di build, framework binari, Core Data, Metal | ignorati, con un avviso |
+| Estensioni e widget, script di build, Core Data, Metal | ignorati, con un avviso |
 | Versione minima di iOS | 17.0 o successiva |
+
+Di `UIImage(named:)` vale sempre la variante chiara; `Image("nome")` e `UIImage.nome` seguono l'aspetto.
+
+Se il progetto usa un framework che non contiene, perché lo crea uno script (per esempio da codice Rust, che su
+iPhone non si può compilare), la compilazione non parte e l'app propone due strade:
+
+- **Crea con GitHub**: carica una copia nel branch `actionsrunner-frameworks`, esegue lo script su un Mac e importa
+  il risultato. Si fa una volta: da lì in poi l'app si compila tutta sul dispositivo;
+- **Importa da uno zip** che contiene il framework.
 
 Per tutto il resto c'è il motore GitHub.
 

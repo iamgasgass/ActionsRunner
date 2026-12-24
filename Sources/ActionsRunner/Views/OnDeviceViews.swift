@@ -16,6 +16,7 @@ struct LocalBuildView: View {
     @State private var loadError: String?
     @State private var isLoading = true
     @State private var showLog = false
+    @State private var needsFrameworks = false
     @AppStorage("ondevice.configuration") private var configuration = "Debug"
 
     var body: some View {
@@ -34,6 +35,7 @@ struct LocalBuildView: View {
                     .glassSection()
                 }
                 options(model)
+                if let loaded, !target.isEmpty { FrameworksCard(project: project, loaded: loaded, target: target, isMissing: $needsFrameworks) }
                 if model.state != .idle { progress(model) }
                 if case .succeeded(let output) = model.state { result(output) }
                 if !model.diagnostics.isEmpty { problems(model.diagnostics) }
@@ -93,7 +95,7 @@ struct LocalBuildView: View {
                     Label("Compila", systemImage: "hammer.fill")
                 }
                 .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                .disabled(target.isEmpty || isLoading || !engine.sdk.isInstalled || engine.isBuilding)
+                .disabled(target.isEmpty || isLoading || needsFrameworks || !engine.sdk.isInstalled || engine.isBuilding)
             }
         }
         .glassSection()

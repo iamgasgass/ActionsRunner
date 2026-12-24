@@ -109,7 +109,8 @@ enum BinaryEmbedder {
     }
 
     private static func copyExecutable(_ source: URL, to target: URL) throws {
-        try FileManager.default.copyItem(at: source, to: target)
+        // Solo la parte arm64: chi firma l'app si blocca sui file universali.
+        try MachOFile(source).arm64Data().write(to: target)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target.path)
     }
 }

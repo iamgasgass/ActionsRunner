@@ -151,20 +151,29 @@ struct BuildJob {
         report(.stage(.resources))
         let iconName = app.settings["ASSETCATALOG_COMPILER_APPICON_NAME"] ?? "AppIcon"
         for index in modules.indices {
-            let isApp = modules[index].target.name == app.name
-            modules[index].catalogs = modules[index].target.files.assetCatalogs.map { AssetCatalog($0, root: request.project.root, iconName: isApp ? iconName : nil) }
+            modules[index].catalogs = modules[index].target.files.assetCatalogs.map { AssetCatalog($0, root: request.project.root) }
         }
         let all = modules.reversed().flatMap(\.catalogs)
         if all.isEmpty { return }
-        assets = try AssetRenderer(directory: work.appendingPathComponent("assets", isDirectory: true)).render(all)
+        var icons = modules.last?.catalogs.map(\.icons).reduce(into: [:]) { $0.merge($1) { first, _ in first } } ?? [:]
+        let icon = icons.removeValue(forKey: iconName)
+        if !app.settings.isTrue("ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS") {
+            let wanted = Set(app.settings.words("ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES"))
+            icons = icons.filter { wanted.contains($0.key) }
+        }
+        assets = try AssetRenderer(directory: work.appendingPathComponent("assets", isDirectory: true)).render(all, icon: icon, alternates: icons)
         for warning in all.flatMap(\.warnings) + assets.warnings { warn(warning) }
-        if let accent = app.settings["ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME"], all.contains(where: { $0.colors.contains { $0.name == accent } }) {
-            warn("Il colore d'accento globale (\(accent)) non viene applicato da solo: usa .tint(Color(\"\(accent)\")).")
+        let accent = app.settings["ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME"]
+        if all.contains(where: { $0.images.contains(where: \.hasDarkVariant) }), modules.contains(where: { Self.sources(of: $0.target, contain: #"UIImage\(named:"#) }) {
+            warn("UIImage(named:) mostra sempre la variante chiara delle immagini: per l'aspetto scuro usa Image(\"nome\") o UIImage.nome.")
         }
         for index in modules.indices {
             let settings = modules[index].target.settings
+            // Un `accentColor` definito dal progetto ha la precedenza.
+            let ownAccent = Self.sources(of: modules[index].target, contain: #"(var|let)\s+accentColor\b"#)
             guard let source = AssetSymbols.source(own: modules[index].catalogs, all: all,
-                                                   symbolExtensions: settings.isTrue("ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS")) else { continue }
+                                                   symbolExtensions: settings.isTrue("ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS"),
+                                                   accent: ownAccent ? nil : accent, isApp: index == modules.count - 1) else { continue }
             let folder = work.appendingPathComponent("generated/\(modules[index].target.moduleName)", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let file = folder.appendingPathComponent(AssetSymbols.fileName)
@@ -253,6 +262,10 @@ struct BuildJob {
             let line = result.log.split(whereSeparator: \.isNewline).first { $0.contains("error:") } ?? "vedi il log."
             throw BuildFailure.linker(line.replacingOccurrences(of: "ld64.lld: error: ", with: "").replacingOccurrences(of: "error: ", with: ""))
         }
+    }
+
+    private static func sources(of target: ProjectTarget, contain pattern: String) -> Bool {
+        target.files.swift.contains { (try? String(contentsOf: $0, encoding: .utf8))?.range(of: pattern, options: .regularExpression) != nil }
     }
 
     /// Ciò che il progetto e i suoi framework si aspettano di trovare nelle librerie di sistema.
