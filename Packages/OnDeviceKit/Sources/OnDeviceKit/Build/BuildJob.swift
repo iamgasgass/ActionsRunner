@@ -231,7 +231,8 @@ struct BuildJob {
 
     private func failure(module: String, code: Int32, log: String, root: URL) -> BuildFailure {
         // Percorsi brevi: quello del contenitore, soprattutto in LiveContainer, occupa mezzo schermo.
-        report(.log(log.replacingOccurrences(of: root.path + "/", with: "").replacingOccurrences(of: root.resolvingSymlinksInPath().path + "/", with: "")))
+        let prefixes = [root.path, root.resolvingSymlinksInPath().path].flatMap { ["/private\($0)/", "\($0)/"] }
+        report(.log(prefixes.reduce(log) { $0.replacingOccurrences(of: $1, with: "") }))
         guard code != ToolRunner.setupError else { return .toolCrashed(module: module, code: code) }
         let diagnostics = DiagnosticsParser.parse(log: log, snapshotDir: root.path)
         report(.diagnostics(diagnostics))

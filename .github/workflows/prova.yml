@@ -31,6 +31,12 @@ jobs:
           f="$(xcrun simctl get_app_container "$device" it.prova.p data)/Documents/esito.txt"
           for _ in $(seq 60); do [ -s "$f" ] && break; sleep 1; done
           sed 's/^/ESITO /' "$f"
+          for s in light dark; do xcrun simctl ui "$device" appearance $s; sleep 3; xcrun simctl io "$device" screenshot "$RUNNER_TEMP/m-$s.png"; done
+      - uses: actions/upload-artifact@v6
+        with:
+          name: prova-meccanismi
+          path: ${{ runner.temp }}/m-*.png
+          retention-days: 1
   iloaderx:
     runs-on: xcode-27
     timeout-minutes: 90

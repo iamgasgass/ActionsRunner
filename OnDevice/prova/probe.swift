@@ -80,16 +80,6 @@ extension SwiftUI.App {
                     let d = ImageRenderer(content: Image(uiImage: Esito.dinamica()).environment(\.colorScheme, stile))
                     Esito.righe.append("ImageRenderer \(stile) dinamica \(Esito.colore(d.uiImage))")
                 }
-                try? await Task.sleep(for: .seconds(1))
-                let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first!
-                for stile in [UIUserInterfaceStyle.light, .dark, .light] {
-                    window.overrideUserInterfaceStyle = stile
-                    try? await Task.sleep(for: .seconds(1))
-                    let foto = Esito.istantanea(window), y0 = (window.bounds.height - 440) / 2
-                    for (i, nome) in Tavola.nomi.enumerated() {
-                        Esito.righe.append("finestra \(stile == .dark ? "scura" : "chiara") \(nome): \(Esito.pixel(foto, window.bounds.midX, y0 + CGFloat(i) * 40 + 20))")
-                    }
-                }
                 try? Esito.righe.joined(separator: "\n").write(to: URL.documentsDirectory.appending(path: "esito.txt"), atomically: true, encoding: .utf8)
             }
         }
