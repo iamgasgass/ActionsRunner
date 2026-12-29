@@ -63,12 +63,16 @@ import Testing
         #expect(workflow.variables == ["MOTORE": "YES", "ATTIVA": "true", "SCHEMA": "App", "CONF": "Release"])
         // La variabile attiva l'include: ora il progetto è lo stesso di GitHub.
         let app = try #require(project.apps.first)
-        #expect(app.binaries.map(\.name) == ["Motore.framework"] && app.scripts == ["Copia"])
+        #expect(app.binaries.map(\.name) == ["Motore.framework"] && app.scripts.map(\.name) == ["Copia"])
         #expect(app.missing.map(\.lastPathComponent) == ["Creati.swift"])
 
         let gaps = project.gaps(for: "App", binaries: nil, prepared: nil)
-        #expect(gaps.map(\.kind) == [.files, .scripts, .resources, .companions])
-        #expect(gaps[0].names == ["Motore.framework", "Creati.swift"] && gaps[0].isBlocking && !gaps[1].isBlocking && gaps[3].names == ["Orologio"])
+        try #require(gaps.map(\.kind) == [.files, .resources, .companions])
+        #expect(gaps[0].names == ["Motore.framework", "Creati.swift"] && gaps[0].isBlocking && !gaps[1].isBlocking && gaps[2].names == ["Orologio"])
+        // Di uno script si sa che non si può eseguire solo dopo averci provato.
+        let store = PreparedStore(folder: temp.root.appendingPathComponent("preparati"))
+        store.markScripts(Set(app.scripts.map(\.id)))
+        #expect(project.gaps(for: "App", binaries: nil, prepared: store).first { $0.kind == .scripts }?.names == ["Copia"])
     }
 
     @Test(arguments: [("xcodebuild -version", nil), ("command -v xcodebuild", nil), ("xcodebuild test -scheme A", nil), ("echo ok", nil), ("xcodebuild -exportArchive -archivePath x", nil),

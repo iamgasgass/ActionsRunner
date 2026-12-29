@@ -53,15 +53,19 @@ struct XcodeProjectReader {
         for file in [project, target].compactMap({ chosenConfiguration(of: $0)?["baseConfigurationReference"]?.string.flatMap { url(of: $0) } }) {
             if !FileManager.default.fileExists(atPath: file.path), ProjectPaths.isInside(file, root: root) { result.missingConfigurations.append(file) }
         }
+        var isCompiled = false
         for phaseID in target["buildPhases"]?.strings ?? [] {
             guard let phase = objects[phaseID] else { continue }
             let refs = (phase["files"]?.strings ?? []).compactMap { objects[$0] }
             switch phase["isa"]?.string {
-            case "PBXSourcesBuildPhase": refs.forEach { add($0, to: &result, asResource: false) }
+            case "PBXSourcesBuildPhase": isCompiled = true; refs.forEach { add($0, to: &result, asResource: false) }
             case "PBXResourcesBuildPhase": refs.forEach { add($0, to: &result, asResource: true) }
             case "PBXHeadersBuildPhase": refs.forEach { addHeader($0, to: &result) }
             case "PBXFrameworksBuildPhase": refs.forEach { link($0, to: &result) }
-            case "PBXShellScriptBuildPhase": result.scripts.append(phase["name"]?.string ?? "Run Script")
+            case "PBXShellScriptBuildPhase":
+                result.scripts.append(BuildScript(name: phase["name"]?.string ?? "Run Script", shell: phase["shellPath"]?.string ?? "/bin/sh", text: phase["shellScript"]?.string ?? "", inputs: phase["inputPaths"]?.strings ?? [],
+                                                  outputs: phase["outputPaths"]?.strings ?? [], inputLists: phase["inputFileListPaths"]?.strings ?? [], outputLists: phase["outputFileListPaths"]?.strings ?? [],
+                                                  isAfterCompile: isCompiled, onlyInstalling: phase["runOnlyForDeploymentPostprocessing"]?.bool ?? false))
             default: break
             }
         }
@@ -152,7 +156,7 @@ struct XcodeProjectReader {
     private func addProduct(_ id: String, to target: inout ProjectTarget) {
         guard let product = objects[id], let raw = product["productName"]?.string else { return }
         // I plugin di build compaiono come "plugin:Nome".
-        guard !raw.hasPrefix("plugin:") else { target.scripts.append(raw); return }
+        guard !raw.hasPrefix("plugin:") else { target.plugins.append(raw); return }
         let package = product["package"]?.string.flatMap { objects[$0] }.flatMap(Self.packageName)
         let entry = ProjectTarget.Product(name: raw, package: package)
         if !target.products.contains(entry) { target.products.append(entry) }

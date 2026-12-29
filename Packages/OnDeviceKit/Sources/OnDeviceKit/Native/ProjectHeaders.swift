@@ -19,7 +19,7 @@ struct ProjectHeaders {
             let headers = target.files.publicHeaders.isEmpty ? target.files.headers : target.files.publicHeaders
             return headers.isEmpty && target.files.native.isEmpty ? nil : Library(target: target, headers: headers)
         }
-        all = [project.root, project.overlay].compactMap { $0 }.flatMap { root in FileTree.items(in: root, root: root) { !ProjectLoader.isSkipped($0) }.map(\.1) }
+        all = [project.scripted, project.root, project.overlay].compactMap { $0 }.flatMap { root in FileTree.items(in: root, root: root) { !ProjectLoader.isSkipped($0) }.map(\.1) }
             .filter(NativeLanguage.isHeader)
         isEmpty = all.isEmpty && !targets.contains { !$0.files.native.isEmpty }
     }

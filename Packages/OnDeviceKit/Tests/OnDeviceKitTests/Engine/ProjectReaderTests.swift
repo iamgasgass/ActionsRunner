@@ -80,7 +80,7 @@ import Testing
         #expect(app.dependencies == ["Widget", "Core"])
         #expect(app.weakFrameworks == ["MapKit"])
         #expect(app.binaries.map(\.name) == ["Ads.xcframework"])
-        #expect(app.scripts == ["SwiftLint"])
+        #expect(app.scripts.map(\.name) == ["SwiftLint"])
         #expect(app.products == [.init(name: "Alamofire", package: "Alamofire"), .init(name: "Locale", package: nil)])
         #expect(result.targets.first { $0.name == "Widget" }?.files.swift.map(\.lastPathComponent) == ["Escluso.swift"])
         #expect(result.packages.first { $0.name == "Alamofire" }?.location

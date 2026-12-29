@@ -79,6 +79,8 @@ public struct BuildWorkflow: Equatable, Sendable {
     // MARK: Contenuto
 
     private var steps: [Node] { job["steps"]?.array ?? [] }
+    /// Crea un archivio, e non soltanto l'app.
+    var isArchiving: Bool { steps[buildStep]["run"]?.string?.range(of: #"\barchive\b"#, options: .regularExpression) != nil }
 
     /// Le variabili d'ambiente con un valore scritto nel workflow. Quelle calcolate da GitHub qui non si possono conoscere.
     var variables: [String: String] {

@@ -19,6 +19,7 @@ struct BuildJob {
     private let tools: ToolRunner
     private let folders: BuildFolders
     private let products: ModuleFolders
+    private let scripts: ScriptRunner
     private let compilerID: String
     private let report: ProjectBuilder.Report
 
@@ -40,9 +41,9 @@ struct BuildJob {
     private var isExtension: Bool { app.kind == .appExtension }
     private var executable: URL { work.appendingPathComponent("link/app") }
 
-    init(request: BuildRequest, target: ProjectTarget, work: URL, tools: ToolRunner, folders: BuildFolders, products: ModuleFolders, compilerID: String, report: @escaping ProjectBuilder.Report) {
+    init(request: BuildRequest, target: ProjectTarget, work: URL, tools: ToolRunner, folders: BuildFolders, products: ModuleFolders, scripts: ScriptRunner, compilerID: String, report: @escaping ProjectBuilder.Report) {
         self.request = request; app = target; self.work = work; self.tools = tools; self.folders = folders; self.products = products
-        self.compilerID = compilerID; self.report = report
+        self.scripts = scripts; self.compilerID = compilerID; self.report = report
     }
 
     private func warn(_ text: String) { report(.warning(text)) }
@@ -63,11 +64,12 @@ struct BuildJob {
             guard missing.isEmpty else { throw BuildFailure.missingBinaries(missing) }
             let files = used.flatMap(\.missing).map { ProjectPaths.relative($0, to: project.root) }
             guard files.isEmpty else { throw BuildFailure.missingFiles(files.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }) }
-            for gap in project.gaps(for: app.name, binaries: request.binaries, prepared: request.prepared) {
+            // Degli script si è già detto, uno per uno.
+            for gap in (request.original ?? project).gaps(for: app.name, binaries: request.binaries, prepared: request.prepared) where gap.kind != .scripts || !targets.allSatisfy(\.plugins.isEmpty) {
                 warn(gap.isOutdated ? "Cambiato dopo la preparazione su GitHub: \(gap.message)." : "Non incluso nell'app: \(gap.message). Preparalo su GitHub per averlo.")
             }
         }
-        current = project.fingerprint(app, targets)
+        current = try fingerprint(app)
         for target in targets {
             try checkSupported(target)
             let sourceRoot = target.settings["SRCROOT"].map { URL(fileURLWithPath: $0) } ?? request.project.root
@@ -96,6 +98,12 @@ struct BuildJob {
             modules[index].clang.perFile = module.target.files.flags
         }
         report(.log("\(ToolchainInfo.displayVersion) · SDK iOS \(env.sdkVersion) · \(env.triple) · \(request.configuration)"))
+    }
+
+    /// Conta il progetto com'era prima degli script, lo stesso su cui si basa la preparazione.
+    private func fingerprint(_ target: ProjectTarget) throws -> PreparationRequest.Part {
+        let project = request.original ?? request.project, target = project.targets.first { $0.name == target.name } ?? target
+        return project.fingerprint(target, try project.libraries(for: target) + [target])
     }
 
     private func checkSupported(_ target: ProjectTarget) throws {
@@ -453,7 +461,7 @@ struct BuildJob {
             guard let root = reference?.root else { return false }
             return FileTree.allFiles(in: root).contains { path, _ in path.split(separator: "/").contains { $0 == "\(name).storyboardc" || $0 == "\(name).nib" } }
         }
-        var info = try InfoPlistBuilder(target: app, sourceRoot: modules.last!.sourceRoot, root: request.project.root, overlay: request.project.overlay, executableName: executableName,
+        var info = try InfoPlistBuilder(target: app, sourceRoot: modules.last!.sourceRoot, root: request.project.root, overlay: request.project.overlay, scripted: request.project.scripted, executableName: executableName,
                                         minOS: env.minOS, sdkVersion: env.sdkVersion, platform: request.platform, hasStoryboard: hasStoryboard).build(icon: assets.iconInfo, warn: warn)
         if let reference { info = reference.complete(info) }
         let bundle = work.appendingPathComponent("app/\(app.wrapperName)", isDirectory: true)
@@ -462,14 +470,23 @@ struct BuildJob {
         // Un catalogo di testi che non si riesce a compilare va segnalato, non ignorato: `assemble` lancia un errore.
         try GuestBundleAssembler.assemble(executable: executable, executableName: executableName, infoPlist: info, assets: resources(executableName: executableName),
                                           resourceBundles: packages.resourceBundles, into: bundle)
+        if isExtension { info = try finish(bundle, info) }
         return Bundle(target: app, url: bundle, info: info, libraries: (modules.flatMap(\.binaries) + packages.binaries).compactMap(\.embed))
+    }
+
+    /// Gli ultimi script possono cambiare qualunque file, anche `Info.plist`.
+    private func finish(_ bundle: URL, _ info: [String: Any]) throws -> [String: Any] {
+        guard try scripts.afterCompile(app, bundle: bundle) else { return info }
+        guard let data = try? Data(contentsOf: bundle.appendingPathComponent("Info.plist")), let new = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              FileManager.default.fileExists(atPath: bundle.appendingPathComponent(app.productName).path) else { throw OnDeviceError("Uno script di build ha lasciato \(app.name) senza eseguibile o con un Info.plist non valido.") }
+        return new
     }
 
     func package(_ extensions: [Bundle]) throws -> BuildOutput {
         report(.stage(.package))
-        let own = try bundle(), bundle = own.url, info = own.info, fm = FileManager.default
+        let own = try bundle(), bundle = own.url, fm = FileManager.default
         for library in own.libraries + extensions.flatMap(\.libraries) { try BinaryEmbedder.embed(library, into: bundle) }
-        let identifier = info["CFBundleIdentifier"] as? String ?? ""
+        let identifier = own.info["CFBundleIdentifier"] as? String ?? ""
         for item in extensions {
             if let inner = item.info["CFBundleIdentifier"] as? String, !inner.hasPrefix(identifier + ".") {
                 warn("L'identificativo dell'estensione \(item.target.name) (\(inner)) deve iniziare con \(identifier): iOS rifiuterebbe l'app.")
@@ -478,6 +495,7 @@ struct BuildJob {
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.moveItem(at: item.url, to: target)
         }
+        let info = try finish(bundle, own.info)
         if let store = request.prepared, let manifest = store.manifest, var reference {
             reference.modules = Set(manifest.modules)
             reference.ownExtensions = Set(extensions.map(\.target.wrapperName))
@@ -485,8 +503,8 @@ struct BuildJob {
             var added = try reference.complete(bundle, executable: app.productName, warn: warn)
             for item in extensions {
                 guard let part = manifest.part(item.target) else { continue }
-                let modules = try request.project.libraries(for: item.target) + [item.target], path = folder(for: item.target)
-                added += try ReferenceApp(root: store.app.appendingPathComponent(path), part: part, current: request.project.fingerprint(item.target, modules))
+                let path = folder(for: item.target)
+                added += try ReferenceApp(root: store.app.appendingPathComponent(path), part: part, current: fingerprint(item.target))
                     .complete(bundle.appendingPathComponent(path), executable: item.target.productName, warn: warn).map { "\(path)/\($0)" }
             }
             if !added.isEmpty {

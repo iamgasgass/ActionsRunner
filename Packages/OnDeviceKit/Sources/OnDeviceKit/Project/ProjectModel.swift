@@ -21,9 +21,11 @@ public struct AppProject: Sendable {
     var name: String?
     /// File preparati su GitHub, da aggiungere a quelli di `root` con gli stessi percorsi.
     var overlay: URL?
+    /// File creati o cambiati dagli script di questa compilazione, con gli stessi percorsi.
+    var scripted: URL?
 
-    /// La cartella a cui appartiene un file: il progetto o i file preparati.
-    func owner(of url: URL) -> URL { overlay.flatMap { ProjectPaths.isInside(url, root: $0) ? $0 : nil } ?? root }
+    /// La cartella a cui appartiene un file: il progetto, i file preparati o quelli degli script.
+    func owner(of url: URL) -> URL { [scripted, overlay].compactMap { $0 }.first { ProjectPaths.isInside(url, root: $0) } ?? root }
 
     public var apps: [ProjectTarget] { targets.filter { $0.kind == .app } }
 
@@ -47,6 +49,7 @@ public struct AppProject: Sendable {
 
     /// Prima il file del progetto, poi quello creato o importato dall'app.
     func locate(_ binary: BinaryReference, store: BinaryStore?) -> URL? {
+        if let created = ProjectPaths.prepared(binary.url, root: root, overlay: scripted) { return created }
         if FileManager.default.fileExists(atPath: binary.url.path), ProjectPaths.isInside(binary.url, root: root) { return binary.url }
         if let prepared = ProjectPaths.prepared(binary.url, root: root, overlay: overlay) { return prepared }
         return AssetName.isPlainName(binary.name) ? store?.url(binary.name) : nil
@@ -79,10 +82,14 @@ public struct ProjectTarget: Sendable, Identifiable {
     /// Framework di sistema richiesti esplicitamente (nome senza estensione) e quelli collegati come opzionali.
     var frameworks: [String] = []
     var weakFrameworks: [String] = []
-    /// Fasi di build che eseguono script: sul dispositivo non si possono eseguire.
-    var scripts: [String] = []
+    /// Fasi di build che eseguono script.
+    var scripts: [BuildScript] = []
+    /// Plugin di Xcode, che sul dispositivo non si possono eseguire.
+    var plugins: [String] = []
     /// File che il progetto elenca ma che non ci sono: di solito li crea uno script.
     var missing: [URL] = []
+    /// File facoltativi che non ci sono: entrano nell'app se uno script li crea.
+    var awaited: [URL] = []
     /// File di configurazione assenti: spesso contengono dati privati e il progetto si compila anche senza.
     var missingConfigurations: [URL] = []
     /// Cartelle di sorgenti: ciò che uno script vi aggiunge fa parte del target.

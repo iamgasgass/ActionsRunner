@@ -69,7 +69,7 @@ struct PreparationCard: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 14) {
             GlassSectionHeading(title: gaps.isEmpty ? "App completa" : "App incompleta",
-                                subtitle: gaps.isEmpty ? "Le parti che l'iPhone non può creare sono pronte." : "Queste parti si creano solo su un Mac.",
+                                subtitle: gaps.isEmpty ? "Le parti che l'iPhone non può creare sono pronte." : "Queste parti qui non si possono creare: serve un Mac.",
                                 symbol: gaps.isEmpty ? "checkmark.seal" : "shippingbox")
             ForEach(gaps) { gap in
                 GlassDetailRow(title: gap.title, value: (gap.isOutdated ? "Cambiato dopo la preparazione: " : "") + gap.names.prefix(3).joined(separator: ", ") + (gap.names.count > 3 ? "…" : ""),

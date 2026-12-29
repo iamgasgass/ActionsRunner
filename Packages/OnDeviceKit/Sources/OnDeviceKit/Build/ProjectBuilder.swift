@@ -100,6 +100,8 @@ public struct BuildRequest: Sendable {
     public var binaries: BinaryStore?
     /// Ciò che è stato preparato su GitHub per questo progetto.
     public var prepared: PreparedStore?
+    /// Il progetto prima che gli script ne cambiassero i file.
+    var original: AppProject?
 
     public init(project: AppProject, target: String, configuration: String, platform: BuildPlatform = .device, sdkVersion: String? = nil, workID: String, output: URL,
                 binaries: BinaryStore? = nil, prepared: PreparedStore? = nil) {
@@ -166,19 +168,31 @@ public struct ProjectBuilder: Sendable {
         try folders.resetIfMoved()
         try checkSpace()
         let work = folders.work(request.workID)
-        guard let app = request.project.targets.first(where: { $0.name == request.target }) else { throw OnDeviceError("Il target \(request.target) non esiste.") }
+        guard var app = request.project.targets.first(where: { $0.name == request.target }) else { throw OnDeviceError("Il target \(request.target) non esiste.") }
         guard app.kind == .app else { throw OnDeviceError("\(app.name) non è un'app.") }
         let logs = work.appendingPathComponent("logs", isDirectory: true)
         try? FileManager.default.removeItem(at: logs)
+        // Gli script vengono per primi: possono creare i sorgenti.
+        var request = request
+        let scripts = try ScriptRunner(request: request, work: work, report: report)
+        let used = try ([app] + request.project.extensions(of: app).filter(\.canBeCompiledHere)).flatMap { try request.project.libraries(for: $0) + [$0] }.reduce(into: [ProjectTarget]()) { list, next in if !list.contains(where: { $0.name == next.name }) { list.append(next) } }
+        scripts.skipFinalScripts(of: used.filter { $0.kind == .library })
+        request.original = request.project
+        request.project = try scripts.beforeCompile(used)
+        app = request.project.targets.first { $0.name == app.name } ?? app
+        defer { scripts.remember() }
         let tools = try ToolRunner(toolchain: toolchain, logs: logs)
         let products = ModuleFolders(root: work.appendingPathComponent("modules", isDirectory: true))
-        var job = BuildJob(request: request, target: app, work: work, tools: tools, folders: folders, products: products, compilerID: compilerID, report: report)
-        try job.prepare(layout)
+        var job = BuildJob(request: request, target: app, work: work, tools: tools, folders: folders, products: products, scripts: scripts, compilerID: compilerID, report: report)
+        do { try job.prepare(layout) } catch let error as BuildFailure {
+            if case .missingFiles(let files) = error { scripts.missing = files } else if case .missingBinaries(let items) = error { scripts.missing = items.flatMap { item in used.flatMap(\.binaries).filter { $0.name == item.name }.map { ProjectPaths.relative($0.url, to: request.project.root) } } }
+            throw error
+        }
         // Prima le estensioni: sono piccole, e un errore si scopre senza aspettare tutta l'app.
         var extensions: [BuildJob.Bundle] = []
         for target in job.extensions {
             report(.log("Estensione \(target.name)"))
-            var part = BuildJob(request: request, target: target, work: work.appendingPathComponent("extensions/\(target.name)", isDirectory: true), tools: tools, folders: folders, products: products,
+            var part = BuildJob(request: request, target: target, work: work.appendingPathComponent("extensions/\(target.name)", isDirectory: true), tools: tools, folders: folders, products: products, scripts: scripts,
                                 compilerID: compilerID) { event in if case .stage = event {} else { report(event) } }
             try part.prepare(layout)
             try await run(&part)

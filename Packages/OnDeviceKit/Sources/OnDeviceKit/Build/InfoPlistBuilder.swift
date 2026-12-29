@@ -6,6 +6,8 @@ struct InfoPlistBuilder {
     let sourceRoot: URL
     let root: URL
     var overlay: URL?
+    /// La versione cambiata dagli script vale più di quella del progetto.
+    var scripted: URL?
     let executableName: String
     let minOS: String
     let sdkVersion: String
@@ -64,7 +66,7 @@ struct InfoPlistBuilder {
     private func file(_ path: String, _ settings: BuildSettings, _ warn: (String) -> Void) throws -> [String: Any] {
         let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : sourceRoot.appendingPathComponent(path)
         guard ProjectPaths.isInside(url, root: root) else { throw OnDeviceError("L'Info.plist indicato è fuori dal progetto.") }
-        guard let data = try? Data(contentsOf: ProjectPaths.prepared(url, root: root, overlay: overlay).flatMap { FileManager.default.fileExists(atPath: url.path) ? nil : $0 } ?? url) else {
+        guard let data = try? Data(contentsOf: ProjectPaths.prepared(url, root: root, overlay: scripted) ?? ProjectPaths.prepared(url, root: root, overlay: overlay).flatMap { FileManager.default.fileExists(atPath: url.path) ? nil : $0 } ?? url) else {
             // Con XcodeGen il file spesso non è nel repository perché viene generato.
             if target.infoProperties.isEmpty { warn("\(path) non esiste: uso i valori predefiniti.") }
             return [:]

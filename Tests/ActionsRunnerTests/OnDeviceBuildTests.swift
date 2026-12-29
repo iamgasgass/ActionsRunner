@@ -58,7 +58,20 @@ final class OnDeviceBuildTests: XCTestCase {
           Demo:
             type: application
             platform: iOS
-            sources: [App]
+            sources:
+              - App
+              - path: Generati/Versione.swift
+                optional: true
+            preBuildScripts:
+              - name: Versione
+                script: |
+                  set -e
+                  mkdir -p Generati
+                  echo "enum Versione { nonisolated static let testo = \\"$CONFIGURATION\\" }" > Generati/Versione.swift
+            postBuildScripts:
+              - name: Numero
+                script: |
+                  /usr/libexec/PlistBuddy -c "Add :DaScript string $PRODUCT_NAME" "$TARGET_BUILD_DIR/$INFOPLIST_PATH"
             info:
               path: App/Info.plist
               properties:
@@ -199,6 +212,8 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(immagineDelPacchetto() == 15 && coloreDelPacchetto(), "catalogo del pacchetto")
                 let previsione = try? Somma(configuration: MLModelConfiguration()).prediction(x: MLMultiArray([1, 1])).y
                 verifica(previsione == 6, "Core ML: \\(previsione ?? -1)")
+                verifica(Versione.testo == "Debug" || Versione.testo == "Release", "sorgente creato da uno script")
+                verifica(Bundle.main.object(forInfoDictionaryKey: "DaScript") as? String == "Demo", "Info.plist cambiato da uno script")
                 verifica(Bundle.main.url(forResource: "extract", withExtension: "actionsdata", subdirectory: "Metadata.appintents") != nil, "azioni per Comandi Rapidi")
                 verifica(dati() == "Uno di Anonimo", "Core Data: \\(dati())")
                 if Bundle.main.url(forResource: "default", withExtension: "metallib") != nil {
@@ -466,6 +481,7 @@ final class OnDeviceBuildTests: XCTestCase {
         for name in ["AppIcon60x60@2x.png", "cuore@2x.png", "stella@3x.png", "Gruppo/quadro@2x.png", "it.lproj/Localizable.strings", "Locale_Locale.bundle/testo.txt", "Locale_Locale.bundle/bollo@2x.png", "Archivio.momd/VersionInfo.plist", "Metadata.appintents/extract.actionsdata"] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: output.app.appendingPathComponent(name).path), "manca \(name)")
         }
+        XCTAssertEqual(NSDictionary(contentsOf: output.app.appendingPathComponent("Info.plist"))?["DaScript"] as? String, "Demo")
         print("ONDEVICE shader inclusi: \(FileManager.default.fileExists(atPath: output.app.appendingPathComponent("default.metallib").path))")
         // Una seconda build con un solo file C cambiato non deve ritradurre nient'altro.
         try write("App/Nativo/somma.c", "#include \"somma.h\"\nint somma_c(int a, int b) { return a + b; }\n")

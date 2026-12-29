@@ -6,7 +6,7 @@ public struct ProjectGap: Equatable, Sendable, Identifiable {
     public enum Kind: String, Sendable {
         /// File usati dal progetto e creati dai suoi script: senza, non si compila.
         case files
-        /// Fasi di build che eseguono script o plugin.
+        /// Script che qui non si riesce a eseguire, e plugin.
         case scripts
         /// Storyboard, modelli Core ML e simili.
         case resources
@@ -129,10 +129,13 @@ extension AppProject {
             }
             if !covered { gaps.append(.init(kind: kind, names: names.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }, isOutdated: hasApp)) }
         }
-        let files = missingFiles(parts, binaries: binaries)
+        let modules = parts.flatMap(\.modules), failed = prepared?.failedScripts ?? []
+        func isRunnable(_ script: BuildScript) -> Bool { !failed.contains(script.id) && (try? script.parse()) != nil }
+        // Un file che manca può crearlo uno script: si sa solo dopo averci provato.
+        let mayBeCreated = modules.contains { $0.scripts.contains { !$0.isAfterCompile && isRunnable($0) } }
+        let files = missingFiles(parts, binaries: binaries).filter { !mayBeCreated || failed.contains(ScriptRunner.key(missing: $0)) }
         if !files.isEmpty { gaps.append(.init(kind: .files, names: files.map { ($0 as NSString).lastPathComponent }, isOutdated: false)) }
-        let modules = parts.flatMap(\.modules)
-        add(.scripts, modules.flatMap(\.scripts)) { $0.scripts == $1.scripts }
+        add(.scripts, modules.flatMap { module in module.scripts.filter { !isRunnable($0) }.map(\.name) + module.plugins }) { $0.scripts == $1.scripts }
         add(.resources, modules.flatMap(\.files.compiledByXcode).map(\.lastPathComponent)) { $0.resources == $1.resources }
         // Di solito le azioni si descrivono qui: si sa che manca qualcosa solo dopo averci provato.
         if let prepared, parts.contains(where: { prepared.needsIntents(fingerprint($0.target, $0.modules).intents) }) { add(.intents, ["AppIntents"]) { $0.intents == $1.intents } }
@@ -146,7 +149,7 @@ extension AppProject {
     /// Solo le parti che servono al confronto.
     func fingerprint(_ target: ProjectTarget, _ modules: [ProjectTarget]) -> PreparationRequest.Part {
         var part = PreparationRequest.Part()
-        part.scripts = modules.flatMap(\.scripts)
+        part.scripts = modules.flatMap { $0.scripts.map(\.name) + $0.plugins }
         part.assets = digest(modules.flatMap(\.files.assetCatalogs))
         part.resources = digest(modules.flatMap(\.files.compiledByXcode))
         part.intents = digest(modules.flatMap(\.files.swift).filter { (try? String(contentsOf: $0, encoding: .utf8)).map { ImportScanner.modules(in: [$0]).contains("AppIntents") } ?? false })

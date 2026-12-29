@@ -147,9 +147,15 @@ struct XcodeGenReader {
         for source in sources { addSource(source, to: &result, infoPlist: result.settings["INFOPLIST_FILE"]) }
         for dependency in target["dependencies"]?.array ?? [] { add(dependency, to: &result) }
         for key in ["preBuildScripts", "prebuildScripts", "postCompileScripts", "postBuildScripts", "postbuildScripts"] {
-            for script in target[key]?.array ?? [] { result.scripts.append(script["name"]?.string ?? "Run Script") }
+            for script in target[key]?.array ?? [] {
+                // Con `path` lo script sta in un file, che XcodeGen copia nel progetto.
+                let file = script["path"]?.string.map { base.appendingPathComponent($0) }.flatMap { ProjectPaths.isInside($0, root: root) ? try? String(contentsOf: $0, encoding: .utf8) : nil }
+                result.scripts.append(BuildScript(name: script["name"]?.string ?? "Run Script", shell: script["shell"]?.string ?? "/bin/sh", text: script["script"]?.string ?? file, inputs: script["inputFiles"]?.strings ?? [],
+                                                  outputs: script["outputFiles"]?.strings ?? [], inputLists: script["inputFileLists"]?.strings ?? [], outputLists: script["outputFileLists"]?.strings ?? [],
+                                                  isAfterCompile: key.hasPrefix("post"), onlyInstalling: script["runOnlyWhenInstalling"]?.bool ?? false))
+            }
         }
-        for plugin in target["buildToolPlugins"]?.array ?? [] { result.scripts.append(plugin["plugin"]?.string ?? "plugin") }
+        for plugin in target["buildToolPlugins"]?.array ?? [] { result.plugins.append(plugin["plugin"]?.string ?? "plugin") }
         return result
     }
 
@@ -161,7 +167,7 @@ struct XcodeGenReader {
         let exists = FileManager.default.fileExists(atPath: url.path), prepared = ProjectPaths.prepared(url, root: root, overlay: overlay)
         if exists { addSource(source, at: url, root: root, to: &target, infoPlist: infoPlist) }
         if let prepared, let overlay, !exists || ProjectPaths.isDirectory(url) { addSource(source, at: prepared, root: overlay, to: &target, infoPlist: infoPlist) }
-        if !exists, prepared == nil, !(source["optional"]?.bool ?? false) { target.missing.append(url) }
+        if !exists, prepared == nil { if source["optional"]?.bool ?? false { target.awaited.append(url) } else { target.missing.append(url) } }
         if exists, ProjectPaths.isDirectory(url) { target.folders.append(url) }
     }
 

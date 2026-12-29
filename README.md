@@ -215,18 +215,24 @@ interni e pacchetti Swift, locali o su GitHub (versione, branch o commit complet
 | Cataloghi, modelli Core Data e shader nei pacchetti Swift | sì |
 | Modelli Core ML (`.mlmodel`, `.mlpackage`), con la classe generata | sì |
 | Azioni di Comandi Rapidi e App Shortcuts | sì; se una usa qualcosa che il motore non sa descrivere, l'app lo dice e propone GitHub |
-| Script di build, storyboard, app per Apple Watch | sì, dopo la preparazione su GitHub |
+| Script di build (sh e bash) | sì, con i comandi più usati (`cp`, `sed`, `grep`, `find`, `PlistBuddy`, `plutil`, …); se uno usa altro (`git`, `python3`, …), l'app lo dice e propone GitHub |
+| Storyboard, app per Apple Watch | sì, dopo la preparazione su GitHub |
 | C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |
 | Pacchetti con framework già compilati (`binaryTarget`) | sì, scaricati e verificati con l'impronta di `Package.swift` |
 | Pacchetti con macro o plugin propri | no, la compilazione si ferma e lo spiega |
 | Versione minima di iOS | 17.0 o successiva |
 
+iOS non permette di avviare programmi: gli script li esegue un interprete dentro all'app. Ciò che scrivono nel
+progetto resta in una copia, quindi i sorgenti non cambiano; se uno script non può arrivare in fondo, le sue
+modifiche si annullano. SwiftLint, SwiftFormat e l'invio dei simboli a Crashlytics o Sentry si saltano, perché
+l'app è la stessa anche senza.
+
 Di `UIImage(named:)` vale sempre la variante chiara; `Image("nome")` e `UIImage.nome` seguono l'aspetto.
 
 ### App complete: la preparazione su GitHub
 
-Alcune parti si creano solo su un Mac: ciò che producono gli script del progetto, le librerie in Rust, gli
-storyboard. Se al progetto ne servono, l'app le elenca e propone:
+Alcune parti si creano solo su un Mac: le librerie in Rust, gli storyboard, ciò che producono gli script che
+usano programmi non disponibili sull'iPhone. Se al progetto ne servono, l'app le elenca e propone:
 
 - **Prepara con GitHub**: carica una copia nel branch `actionsrunner-frameworks`. Un Mac esegue i passaggi del
   workflow del progetto fino alla compilazione, saltando quelli che pubblicano, e al termine l'app importa il

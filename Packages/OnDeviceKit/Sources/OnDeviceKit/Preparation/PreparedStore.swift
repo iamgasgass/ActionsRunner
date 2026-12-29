@@ -56,6 +56,20 @@ public struct PreparedStore: Sendable {
     /// Una versione nuova dell'app potrebbe saperne descrivere di più.
     private static func note(_ digest: String) -> String { "\(AppIntentsMetadata.version) \(digest)" }
 
+    private var scriptsNote: URL { folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + "-scripts") }
+
+    /// Ricorda che cosa gli script non hanno potuto fare nell'ultima compilazione sul dispositivo.
+    func markScripts(_ failed: Set<String>) {
+        guard !failed.isEmpty else { try? FileManager.default.removeItem(at: scriptsNote); return }
+        try? FileManager.default.createDirectory(at: scriptsNote.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? (["\(ScriptRunner.version)"] + failed.sorted()).joined(separator: "\n").write(to: scriptsNote, atomically: true, encoding: .utf8)
+    }
+
+    var failedScripts: Set<String> {
+        let lines = (try? String(contentsOf: scriptsNote, encoding: .utf8))?.components(separatedBy: "\n") ?? []
+        return lines.first == "\(ScriptRunner.version)" ? Set(lines.dropFirst()) : []
+    }
+
     /// I sorgenti che Xcode ha generato dai modelli Core Data di un target.
     func derivedSources(for target: ProjectTarget) -> [URL] {
         let root = folder.appendingPathComponent("derived/\(target.name)", isDirectory: true)

@@ -50,6 +50,8 @@ struct LocalBuildView: View {
         .navigationTitle("Compila sul dispositivo")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: configuration) { await load() }
+        // Solo provando si scopre che uno script o un'azione qui non si possono creare.
+        .onChange(of: model.isRunning) { _, isRunning in if !isRunning { revision += 1 } }
         .onAppear { engine.sdk.refresh() }
         .alert("Installa in LiveContainer", isPresented: Binding(get: { installer.paste != nil }, set: { if !$0 { installer.paste = nil } })) {
             Button("Copia e torna a LiveContainer") { installer.copyAndReturn() }
