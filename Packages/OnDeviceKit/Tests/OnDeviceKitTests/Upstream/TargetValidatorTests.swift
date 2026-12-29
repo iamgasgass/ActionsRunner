@@ -104,15 +104,14 @@ private let swiftFile = "public let x = 1\n"
                          files: ["Sources/K/k.swift": swiftFile, "Sources/K/Preview.xcassets/Contents.json": "{}"], products: ["K"])
     }
 
-    @Test func rejectsRealCAndObjectiveCAndCxx() {
-        for file in ["x.c", "x.m", "x.mm", "x.cpp", "x.cc", "x.h"] {
-            let r = rejection(#"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K")])"#,
-                              files: ["Sources/K/k.swift": swiftFile, "Sources/K/\(file)": "int f(void) { return 1; }"], products: ["K"])
+    @Test func rejectsSwiftAndNativeCodeInOneTarget() throws {
+        let text = #"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K")])"#
+        for file in ["x.c", "x.m", "x.mm", "x.cpp", "x.cc"] {
+            let r = rejection(text, files: ["Sources/K/k.swift": swiftFile, "Sources/K/\(file)": "int f(void) { return 1; }"], products: ["K"])
             #expect(r?.reason.contains("C, C++ o Objective-C") == true, "\(file)")
         }
-        let include = rejection(#"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K")])"#,
-                                files: ["Sources/K/k.swift": swiftFile, "Sources/K/include/k.h": "x"], products: ["K"])
-        #expect(include?.reason.contains("C, C++ o Objective-C") == true)
+        // Gli header senza sorgenti non cambiano nulla.
+        #expect(try validate(text, files: ["Sources/K/k.swift": swiftFile, "Sources/K/include/k.h": "x"], products: ["K"]).targets.map(\.kind) == [.swift])
     }
 
     @Test func aHeaderOnlyCShimIsAccepted() throws {
@@ -159,7 +158,7 @@ private let swiftFile = "public let x = 1\n"
         "include/a b.h",
         "include/umbrella.h\" umbrella \"/etc",
     ])
-    func aShimWithAHeaderNameThatCouldInjectIntoTheModuleMapIsRejected(header: String) throws {
+    func aHeaderNameNeverReachesTheModuleMapUnchecked(header: String) throws {
         let tree = try makePackageTree(["Sources/S/s.c": "#include \"s.h\"\n"])
         let directory = tree.appendingPathComponent("Sources/S")
         let url = directory.appendingPathComponent(header)
@@ -167,8 +166,9 @@ private let swiftFile = "public let x = 1\n"
         try "x".write(to: url, atomically: true, encoding: .utf8)
         let m = try manifest(#"let package = Package(name: "N", products: [.library(name: "S", targets: ["S"])], targets: [.target(name: "S")])"#)
         do {
-            _ = try TargetValidator.validate(manifest: m, root: tree, products: ["S"])
-            Issue.record("accepted \(header.debugDescription)")
+            let target = try #require(try TargetValidator.validate(manifest: m, root: tree, products: ["S"]).targets.first)
+            // Un nome che non finisce in `.h` non è un header: il target si compila, e la mappa non lo cita.
+            #expect(target.kind == .clang && target.moduleMap?.contains("/etc") == false)
         } catch is TargetRejection {}
     }
 
@@ -184,17 +184,21 @@ private let swiftFile = "public let x = 1\n"
         #expect(closure.targets[0].headers == ["s.h", "sub/a-b_c+d.v2.h"])
     }
 
-    @Test func aCShimWithRealCodeOrSettingsOrSwiftIsRejected() {
+    @Test func realCIsCompiled() throws {
         let manifest = #"let package = Package(name: "N", products: [.library(name: "S", targets: ["S"])], targets: [.target(name: "S")])"#
-        let withCode = rejection(manifest, files: ["Sources/S/s.c": "#include \"s.h\"\nint g(void) { return 2; }", "Sources/S/include/s.h": "int g(void);"], products: ["S"])
-        #expect(withCode?.reason.contains("C, C++ o Objective-C") == true)
-        let withSettings = rejection(#"let package = Package(name: "N", products: [.library(name: "S", targets: ["S"])], targets: [.target(name: "S", cSettings: [.define("X")])])"#,
-                                     files: ["Sources/S/s.c": "#include \"s.h\"", "Sources/S/include/s.h": "x"], products: ["S"])
-        #expect(withSettings?.reason.contains("C, C++ o Objective-C") == true)
+        let withCode = try validate(manifest, files: ["Sources/S/s.c": "#include \"s.h\"\nint g(void) { return 2; }", "Sources/S/include/s.h": "int g(void);"], products: ["S"]).targets[0]
+        #expect(withCode.kind == .clang && withCode.sourceFiles.map(\.lastPathComponent) == ["s.c"] && withCode.moduleMap?.contains("umbrella \"") == true)
+        #expect(withCode.inputs.map(\.lastPathComponent) == ["s.h", "s.c"])
+        let withSettings = try validate(#"let package = Package(name: "N", products: [.library(name: "S", targets: ["S"])], targets: [.target(name: "S", cSettings: [.define("X")])])"#,
+                                        files: ["Sources/S/s.c": "#include \"s.h\"", "Sources/S/include/S.h": "x"], products: ["S"]).targets[0]
+        #expect(withSettings.clang.c == ["-DX=1"] && withSettings.moduleMap?.contains("umbrella header") == true)
+        let own = try validate(manifest, files: ["Sources/S/s.m": "x", "Sources/S/include/s.h": "x", "Sources/S/include/module.modulemap": "module S {}"], products: ["S"]).targets[0]
+        #expect(own.moduleMap == nil && own.kind == .clang)
         let mixed = rejection(manifest, files: ["Sources/S/s.c": "#include \"s.h\"", "Sources/S/include/s.h": "x", "Sources/S/s.swift": swiftFile], products: ["S"])
         #expect(mixed?.reason.contains("C, C++ o Objective-C") == true)
-        let extraHeader = rejection(manifest, files: ["Sources/S/s.c": "#include \"s.h\"", "Sources/S/include/s.h": "x", "Sources/S/other.h": "y"], products: ["S"])
-        #expect(extraHeader?.reason.contains("C, C++ o Objective-C") == true)
+        let system = try validate(#"let package = Package(name: "N", products: [.library(name: "S", targets: ["S"])], targets: [.systemLibrary(name: "S")])"#,
+                                  files: ["Sources/S/module.modulemap": "module S [system] { header \"s.h\" link \"z\" }", "Sources/S/s.h": "x"], products: ["S"]).targets[0]
+        #expect(system.kind == .clang && system.sourceFiles.isEmpty && system.moduleMap == nil)
     }
 
     @Test func rejectsUnsafeFlagsAndInteropAndBuildToolPlugins() {
@@ -209,7 +213,7 @@ private let swiftFile = "public let x = 1\n"
     @Test func aTargetWithNoSwiftFilesIsRejected() {
         let r = rejection(#"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K")])"#,
                           files: ["Sources/K/README.md": "x"], products: ["K"])
-        #expect(r?.reason.contains("non contiene file Swift") == true)
+        #expect(r?.reason.contains("non contiene codice da compilare") == true)
     }
 
     @Test func customPathSourcesAndExcludeAreHonoured() throws {

@@ -59,6 +59,7 @@ struct XcodeProjectReader {
             switch phase["isa"]?.string {
             case "PBXSourcesBuildPhase": refs.forEach { add($0, to: &result, asResource: false) }
             case "PBXResourcesBuildPhase": refs.forEach { add($0, to: &result, asResource: true) }
+            case "PBXHeadersBuildPhase": refs.forEach { addHeader($0, to: &result) }
             case "PBXFrameworksBuildPhase": refs.forEach { link($0, to: &result) }
             case "PBXShellScriptBuildPhase": result.scripts.append(phase["name"]?.string ?? "Run Script")
             default: break
@@ -99,8 +100,16 @@ struct XcodeProjectReader {
                 target.files.addFolder(url, as: url.lastPathComponent, root: root)
             } else {
                 add(url, to: &target, asResource: asResource)
+                if !asResource, let flags = buildFile["settings"]?["COMPILER_FLAGS"]?.string { target.files.flags[url.standardizedFileURL] = BuildSettings.split(flags) }
             }
         }
+    }
+
+    private func addHeader(_ buildFile: Node, to target: inout ProjectTarget) {
+        guard appliesToIOS(buildFile), let url = buildFile["fileRef"]?.string.flatMap({ url(of: $0) }), FileManager.default.fileExists(atPath: url.path) else { return }
+        target.files.add(url, root: root)
+        // Anche quelli privati si possono includere, scrivendone il nome.
+        if !Set(buildFile["settings"]?["ATTRIBUTES"]?.strings ?? []).isDisjoint(with: ["Public", "Private"]) { target.files.addPublicHeader(url) }
     }
 
     private func add(_ url: URL, to target: inout ProjectTarget, asResource: Bool) {
@@ -152,10 +161,12 @@ struct XcodeProjectReader {
     /// Cartelle sincronizzate di Xcode 16: ogni file che contengono appartiene al target, salvo le eccezioni.
     private func addSynchronizedFolders(targetID: String, owned: [String], to target: inout ProjectTarget) {
         for (id, group) in objects.sorted(by: { $0.key < $1.key }) where group["isa"]?.string == "PBXFileSystemSynchronizedRootGroup" {
-            var listed: Set<String> = []
+            var listed: Set<String> = [], visible: Set<String> = [], flags: [String: String] = [:]
             for exceptionID in group["exceptions"]?.strings ?? [] {
                 guard let set = objects[exceptionID], set["target"]?.string == targetID else { continue }
                 listed.formUnion(set["membershipExceptions"]?.strings ?? [])
+                visible.formUnion((set["publicHeaders"]?.strings ?? []) + (set["privateHeaders"]?.strings ?? []))
+                flags.merge((set["additionalCompilerFlagsByRelativePath"]?.dictionary ?? [:]).compactMapValues(\.string)) { $1 }
             }
             // Per chi possiede la cartella le eccezioni sono file esclusi, per gli altri target sono i file inclusi.
             let isOwner = owned.contains(id)
@@ -164,7 +175,10 @@ struct XcodeProjectReader {
             func isListed(_ path: String) -> Bool { listed.contains(path) || listed.contains { path.hasPrefix($0 + "/") } }
             for (relative, url) in FileTree.items(in: folder, root: root) {
                 if explicit.contains(where: { relative.hasPrefix($0 + "/") }) { continue }
-                if isListed(relative) != isOwner { target.files.add(url, root: root) }
+                guard isListed(relative) != isOwner else { continue }
+                target.files.add(url, root: root)
+                if visible.contains(relative) { target.files.addPublicHeader(url) }
+                if let words = flags[relative] { target.files.flags[url.standardizedFileURL] = BuildSettings.split(words) }
             }
             if let overlay, let prepared = ProjectPaths.prepared(folder, root: root, overlay: overlay) {
                 for (relative, url) in FileTree.items(in: prepared, root: overlay) where isListed(relative) != isOwner {

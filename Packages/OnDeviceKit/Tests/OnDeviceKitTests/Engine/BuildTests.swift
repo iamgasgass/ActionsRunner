@@ -128,9 +128,9 @@ import FoundationNetworking
     }
 
     @Test func refusesWhatCannotBeCompiledHere() async throws {
-        let native = try Setup(try project(["App/Vecchio.m": ""]))
-        await #expect(throws: OnDeviceError.self) { try await native.build() }
-        #expect(native.fake.calls.isEmpty)
+        let empty = try Setup(try TempProject(["project.yml": #"{"targets": {"App": {"type": "application", "platform": "iOS", "sources": ["App"]}}}"#, "App/a.txt": ""]))
+        await #expect(throws: OnDeviceError.self) { try await empty.build() }
+        #expect(empty.fake.calls.isEmpty)
         let storyboard = try Setup(try project(["project.yml": Self.spec.replacingOccurrences(of: "\"LCBundleIdentifier\": \"no\"", with: "\"UIMainStoryboardFile\": \"Main\"")]))
         await #expect(throws: OnDeviceError.self) { try await storyboard.build() }
         let missing = try Setup(try project(["project.yml": Self.spec.replacingOccurrences(of: "\"product\": \"Loc\"", with: "\"product\": \"Niente\"")

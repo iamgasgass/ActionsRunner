@@ -208,6 +208,7 @@ extension PreparationRequest {
 }
 
 extension ProjectTarget {
+    /// I moduli importati dal codice Swift. Chi scrive in Objective-C li importa in modi che dipendono dagli header.
     var imports: Set<String> { ImportScanner.modules(in: files.swift.compactMap { try? String(contentsOf: $0, encoding: .utf8) }) }
 
     /// Il nome dell'eseguibile, con soli caratteri ammessi in un nome di file.
@@ -218,16 +219,13 @@ extension ProjectTarget {
     }
     var wrapperName: String { "\(productName).\(kind == .appExtension ? "appex" : "app")" }
 
-    /// Falso per le estensioni senza Swift (adesivi) o con codice che qui non si può tradurre.
-    var canBeCompiledHere: Bool { !files.swift.isEmpty && files.native.isEmpty }
+    /// Falso per le estensioni senza codice (adesivi).
+    var canBeCompiledHere: Bool { !files.swift.isEmpty || !files.native.isEmpty }
 }
 
 extension TargetFiles {
-    private static let nativeKinds: Set<String> = ["c", "m", "mm", "cpp", "cc", "cxx", "s"]
-    /// Codice C, Objective-C e simili.
-    var native: [URL] { uncompilable.filter { Self.nativeKinds.contains($0.pathExtension.lowercased()) } }
     /// File che Xcode trasforma in risorse dell'app con strumenti che su iPhone non esistono. La schermata di avvio si sostituisce da sé.
     var compiledByXcode: [URL] {
-        uncompilable.filter { !Self.nativeKinds.contains($0.pathExtension.lowercased()) } + dataModels + interfaces.filter { !$0.lastPathComponent.lowercased().contains("launch") }
+        uncompilable + dataModels + interfaces.filter { !$0.lastPathComponent.lowercased().contains("launch") }
     }
 }

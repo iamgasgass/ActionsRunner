@@ -33,19 +33,23 @@ public struct PackageBuildRunner: Sendable {
 
     private let moduleArguments: PackageModuleArguments
     private let compile: Compile
+    /// Traduce i sorgenti di un target C, C++ o Objective-C.
+    public typealias CompileNative = @Sendable (_ step: PackageBuildStep) throws -> PackageCompileOutput
+    private let compileNative: CompileNative
 
     /// `moduleArguments` builds each Swift step's argv (the host's compiler flags); `compile` runs it.
-    public init(moduleArguments: @escaping PackageModuleArguments, compile: @escaping Compile) {
-        self.moduleArguments = moduleArguments; self.compile = compile
+    public init(moduleArguments: @escaping PackageModuleArguments, compile: @escaping Compile,
+                compileNative: @escaping CompileNative = { PackageCompileOutput(exitCode: 1, log: "\($0.module): error: compilatore C non disponibile") }) {
+        self.moduleArguments = moduleArguments; self.compile = compile; self.compileNative = compileNative
     }
 
     public func run(_ plan: PackageBuildPlan, progress: (PackageBuildProgress) -> Void) -> PackageBuildResult {
         let fm = FileManager.default
         let pending = plan.steps.filter { !fm.fileExists(atPath: $0.marker.path) }
-        let compiling = pending.filter { $0.kind == .swift }
+        let compiling = pending.filter { $0.kind != .headerOnlyC }
         var compiled: [String] = []
         for step in pending {
-            if step.kind == .swift, let at = compiling.firstIndex(of: step) {
+            if let at = compiling.firstIndex(of: step) {
                 progress(PackageBuildProgress(package: step.package, module: step.module, index: at + 1, total: compiling.count))
             }
             do {
@@ -53,6 +57,10 @@ public struct PackageBuildRunner: Sendable {
                 try fm.createDirectory(at: step.directory, withIntermediateDirectories: true)
                 switch step.kind {
                 case .headerOnlyC: try writeShim(step)
+                case .clang:
+                    if let map = step.generatedModuleMap { try map.write(to: step.moduleMap, atomically: true, encoding: .utf8) }
+                    let output = try compileNative(step)
+                    guard output.exitCode == 0 else { return failed(step, output) }
                 case .swift:
                     if let bundle = step.resourceBundle {
                         try bundle.accessorSource.write(to: step.directory.appendingPathComponent(ResourceAccessor.fileName), atomically: true, encoding: .utf8)

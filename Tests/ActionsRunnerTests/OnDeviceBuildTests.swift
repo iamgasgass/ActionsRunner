@@ -39,6 +39,8 @@ final class OnDeviceBuildTests: XCTestCase {
         packages:
           Locale:
             path: Pacchetti/Locale
+          Veloce:
+            path: Pacchetti/Veloce
           Algorithms:
             url: https://github.com/apple/swift-algorithms
             from: 1.2.0
@@ -56,6 +58,9 @@ final class OnDeviceBuildTests: XCTestCase {
               SWIFT_VERSION: 6.0
               SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
               OTHER_LDFLAGS: -lc++
+              SWIFT_OBJC_BRIDGING_HEADER: App/Nativo/Ponte.h
+              CLANG_CXX_LANGUAGE_STANDARD: gnu++20
+              GCC_PREPROCESSOR_DEFINITIONS: [$(inherited), 'NOME=@"due parole"']
               DEAD_CODE_STRIPPING: YES
               ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: Tinta
               ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Retro
@@ -66,6 +71,7 @@ final class OnDeviceBuildTests: XCTestCase {
               - framework: Motore.xcframework
                 embed: false
               - package: Locale
+              - package: Veloce
               - package: Algorithms
           Nucleo:
             type: framework
@@ -110,6 +116,9 @@ final class OnDeviceBuildTests: XCTestCase {
         import Motore
         import Nucleo
         import SwiftUI
+        import Veloce
+
+        final class DaSwift: NSObject { @objc nonisolated static func nome() -> String { "Swift" } }
 
         @Observable @MainActor final class Modello { var tocchi = 0 }
 
@@ -138,6 +147,14 @@ final class OnDeviceBuildTests: XCTestCase {
                 var errori: [String] = []
                 func verifica(_ ok: Bool, _ nome: String) { if !ok { errori.append(nome) } }
                 verifica(motore_somma(20, 22) == 42, "framework binario")
+                let registro = Registro()
+                registro.aggiungi("beta")
+                registro.aggiungi("alfa")
+                verifica(registro.riepilogo() == "alfa,beta due parole Swift", "Objective-C++: \\(registro.riepilogo())")
+                verifica(registro.eccezione() == "presa", "eccezioni di C++")
+                verifica(somma_c(1, 2) == 3 && somma_asm(20, 22) == 42, "C e assembly")
+                verifica(raddoppia("ab") == "abab" && Pezzo().saluto() == "Ciao Objective-C", "framework misto")
+                verifica(controllo("123456789") == 0xCBF4_3926 && lunghezza("ciao") == 4, "pacchetto in C e C++")
                 verifica(GeneratedAssetImages.adaptive("tema") != nil, "variante scura")
                 verifica(Color.accentColor == sfondo("Tinta"), "accento")
                 verifica(Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons").map { "\\($0)" }?.contains("Retro") == true, "icona alternativa")
@@ -167,7 +184,133 @@ final class OnDeviceBuildTests: XCTestCase {
         {"sourceLanguage": "it", "version": "1.0", "strings": {"saluto": {"localizations": {
           "it": {"stringUnit": {"state": "translated", "value": "Ciao"}}, "en": {"stringUnit": {"state": "translated", "value": "Hello"}}}}}}
         """)
-        try write("Nucleo/Nucleo.swift", "public func saluto(nome: String) -> String { \"Ciao \\(nome)\" }")
+        try write("Nucleo/Nucleo.swift", """
+        import Foundation
+        public func saluto(nome: String) -> String { "Ciao \\(nome)" }
+        public func raddoppia(_ testo: String) -> String { Pezzo().doppio(testo) }
+        @objc public final class Voce: NSObject { @objc public static func saluta(_ nome: String) -> String { saluto(nome: nome) } }
+        """)
+        try write("Nucleo/Nucleo.h", "#import <Foundation/Foundation.h>\n#import <Nucleo/Pezzo.h>\n")
+        try write("Nucleo/Pezzo.h", """
+        #import <Foundation/Foundation.h>
+        NS_ASSUME_NONNULL_BEGIN
+        @interface Pezzo : NSObject
+        - (NSString *)doppio:(NSString *)testo;
+        - (NSString *)saluto;
+        @end
+        NS_ASSUME_NONNULL_END
+        """)
+        try write("Nucleo/Pezzo.m", """
+        #import "Pezzo.h"
+        #import <Nucleo/Nucleo-Swift.h>
+        @implementation Pezzo
+        - (NSString *)doppio:(NSString *)testo { return [testo stringByAppendingString:testo]; }
+        - (NSString *)saluto { return [Voce saluta:@"Objective-C"]; }
+        @end
+        """)
+
+        // Codice nativo dentro all'app: C, Objective-C++ che usa Swift, assembly con il preprocessore.
+        try write("App/Nativo/Ponte.h", "#import \"Registro.h\"\n#include \"somma.h\"\n")
+        try write("App/Nativo/somma.h", """
+        #pragma once
+        #ifdef __cplusplus
+        extern "C" {
+        #endif
+        int somma_c(int a, int b);
+        int somma_asm(int a, int b);
+        #ifdef __cplusplus
+        }
+        #endif
+        """)
+        try write("App/Nativo/somma.c", "#include \"somma.h\"\n#include <stdint.h>\nint somma_c(int a, int b) { return (int)((int64_t)a + b); }\n")
+        try write("App/Nativo/somma.S", """
+        #include <TargetConditionals.h>
+        #define SIMBOLO(x) _##x
+        #if TARGET_OS_IPHONE
+            .text
+            .globl SIMBOLO(somma_asm)
+            .p2align 2
+        SIMBOLO(somma_asm): // commento con "virgolette"
+            add w0, w0, w1
+            ret
+        #endif
+        """)
+        try write("App/Nativo/Registro.h", """
+        #import <Foundation/Foundation.h>
+        NS_ASSUME_NONNULL_BEGIN
+        @interface Registro : NSObject
+        - (void)aggiungi:(NSString *)voce;
+        - (NSString *)riepilogo;
+        - (NSString *)eccezione;
+        @end
+        NS_ASSUME_NONNULL_END
+        """)
+        try write("App/Nativo/Registro.mm", """
+        #import "Registro.h"
+        #import "Demo-Swift.h"
+        #import <UIKit/UIKit.h>
+        #include <algorithm>
+        #include <map>
+        #include <span>
+        #include <sstream>
+        #include <stdexcept>
+        #include <string>
+        #include <vector>
+        #include "somma.h"
+
+        @implementation Registro { std::vector<std::string> _voci; }
+        - (void)aggiungi:(NSString *)voce { _voci.emplace_back(voce.UTF8String); }
+        - (NSString *)riepilogo {
+            std::sort(_voci.begin(), _voci.end());
+            std::ostringstream testo;
+            for (size_t i = 0; auto &voce : std::span(_voci)) testo << (i++ ? "," : "") << voce;
+            return [NSString stringWithFormat:@"%s %@ %@", testo.str().c_str(), NOME, [DaSwift nome]];
+        }
+        - (NSString *)eccezione {
+            if (@available(iOS 18.0, *)) { (void)UIColor.redColor; }
+            try { throw std::runtime_error("presa"); } catch (const std::exception &errore) { return @(errore.what()); }
+        }
+        @end
+        """)
+        try write("Pacchetti/Veloce/Package.swift", """
+        // swift-tools-version: 5.9
+        import PackageDescription
+        let package = Package(name: "Veloce", platforms: [.iOS(.v17)], products: [.library(name: "Veloce", targets: ["Veloce"])], targets: [
+            .target(name: "Veloce", dependencies: ["CVeloce"]),
+            .target(name: "CVeloce", cSettings: [.define("BASE", to: "0"), .headerSearchPath("interno")], linkerSettings: [.linkedLibrary("z")]),
+        ], cLanguageStandard: .gnu11, cxxLanguageStandard: .cxx17)
+        """)
+        try write("Pacchetti/Veloce/Sources/Veloce/V.swift", """
+        import CVeloce
+        public func controllo(_ testo: String) -> UInt32 { veloce_crc(testo, UInt32(testo.utf8.count)) }
+        public func lunghezza(_ testo: String) -> Int { Int(veloce_lunghezza(testo)) }
+        """)
+        try write("Pacchetti/Veloce/Sources/CVeloce/include/CVeloce.h", """
+        #ifndef CVELOCE_H
+        #define CVELOCE_H
+        #include <stdint.h>
+        #ifdef __cplusplus
+        extern "C" {
+        #endif
+        uint32_t veloce_crc(const char *testo, uint32_t quanti);
+        uint32_t veloce_lunghezza(const char *testo);
+        #ifdef __cplusplus
+        }
+        #endif
+        #endif
+        """)
+        try write("Pacchetti/Veloce/Sources/CVeloce/interno/tipi.h", "typedef unsigned int conto;\n")
+        try write("Pacchetti/Veloce/Sources/CVeloce/crc.c", """
+        #include "CVeloce.h"
+        #include "tipi.h"
+        #include <zlib.h>
+        uint32_t veloce_crc(const char *testo, uint32_t quanti) { conto n = quanti; return (uint32_t)crc32(BASE, (const Bytef *)testo, n); }
+        """)
+        try write("Pacchetti/Veloce/Sources/CVeloce/lunghezza.cpp", """
+        #include "CVeloce.h"
+        #include <string_view>
+        uint32_t veloce_lunghezza(const char *testo) { return static_cast<uint32_t>(std::string_view(testo).size()); }
+        """)
         try write("Pacchetti/Locale/Package.swift", """
         // swift-tools-version: 5.9
         import PackageDescription
@@ -242,6 +385,11 @@ final class OnDeviceBuildTests: XCTestCase {
         for name in ["AppIcon60x60@2x.png", "cuore@2x.png", "stella@3x.png", "Gruppo/quadro@2x.png", "it.lproj/Localizable.strings", "Locale_Locale.bundle/testo.txt"] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: output.app.appendingPathComponent(name).path), "manca \(name)")
         }
+        // Una seconda build con un solo file C cambiato non deve ritradurre nient'altro.
+        try write("App/Nativo/somma.c", "#include \"somma.h\"\nint somma_c(int a, int b) { return a + b; }\n")
+        let started = Date()
+        _ = try await build(.simulator, "Debug")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 60)
     }
 
     func testBuildsAnIPAForTheDevice() async throws {

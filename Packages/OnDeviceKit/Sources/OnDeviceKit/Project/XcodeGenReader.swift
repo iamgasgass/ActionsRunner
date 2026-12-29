@@ -157,7 +157,7 @@ struct XcodeGenReader {
         guard let path = source.string ?? source["path"]?.string else { return }
         let url = base.appendingPathComponent(path).standardizedFileURL
         let phase = source["buildPhase"]?.string
-        guard phase != "none", phase != "headers", source["buildPhase"]?.dictionary == nil, ProjectPaths.isInside(url, root: root) else { return }
+        guard phase != "none", source["buildPhase"]?.dictionary == nil, ProjectPaths.isInside(url, root: root) else { return }
         let exists = FileManager.default.fileExists(atPath: url.path), prepared = ProjectPaths.prepared(url, root: root, overlay: overlay)
         if exists { addSource(source, at: url, root: root, to: &target, infoPlist: infoPlist) }
         if let prepared, let overlay, !exists || ProjectPaths.isDirectory(url) { addSource(source, at: prepared, root: overlay, to: &target, infoPlist: infoPlist) }
@@ -169,7 +169,15 @@ struct XcodeGenReader {
     private func addSource(_ source: Node, at url: URL, root: URL, to target: inout ProjectTarget, infoPlist: String?) {
         let phase = source["buildPhase"]?.string
         let isResource = phase == "resources"
-        guard ProjectPaths.isDirectory(url) else { target.files.add(url, root: root, forceResource: isResource); return }
+        let flags = source["compilerFlags"].map { $0.array != nil ? $0.strings : BuildSettings.split($0.string ?? "") } ?? []
+        let visibility = source["headerVisibility"]?.string
+        func add(_ item: URL) {
+            guard phase != "headers" || TargetFiles.role(of: item) == .header else { return }
+            target.files.add(item, root: root, forceResource: isResource)
+            if !flags.isEmpty, TargetFiles.role(of: item) == .native { target.files.flags[item.standardizedFileURL] = flags }
+            if ["public", "private"].contains(visibility), TargetFiles.role(of: item) == .header { target.files.addPublicHeader(item) }
+        }
+        guard ProjectPaths.isDirectory(url) else { add(url); return }
         if source["type"]?.string == "folder" { target.files.addFolder(url, as: source["name"]?.string ?? url.lastPathComponent, root: root); return }
         if FileTree.packages.contains(url.pathExtension.lowercased()) { target.files.add(url, root: root, forceResource: isResource); return }
 
@@ -179,7 +187,7 @@ struct XcodeGenReader {
         for (relative, item) in items where includes.isEmpty || includes.contains(where: { $0.matches(relative) }) {
             // Un file che il progetto contiene ha la precedenza su quello preparato.
             if root != self.root, FileManager.default.fileExists(atPath: self.root.appendingPathComponent(ProjectPaths.relative(item, to: root)).path) { continue }
-            if item.standardizedFileURL.path != plist { target.files.add(item, root: root, forceResource: isResource) }
+            if item.standardizedFileURL.path != plist { add(item) }
         }
     }
 
@@ -214,7 +222,11 @@ struct XcodeGenReader {
         // Valori che XcodeGen aggiunge da sé.
         defaults["TARGETED_DEVICE_FAMILY"] = "1,2"
         defaults["ASSETCATALOG_COMPILER_APPICON_NAME"] = "AppIcon"
-        if configuration.lowercased().contains("debug") { defaults["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "DEBUG" }
+        defaults.merge(["CLANG_ENABLE_MODULES": "YES", "CLANG_ENABLE_OBJC_ARC": "YES", "CLANG_ENABLE_OBJC_WEAK": "YES", "CLANG_CXX_LANGUAGE_STANDARD": "gnu++14",
+                        "GCC_C_LANGUAGE_STANDARD": "gnu11"]) { $1 }
+        if configuration.lowercased().contains("debug") {
+            defaults.merge(["SWIFT_ACTIVE_COMPILATION_CONDITIONS": "DEBUG", "GCC_OPTIMIZATION_LEVEL": "0", "GCC_PREPROCESSOR_DEFINITIONS": "DEBUG=1"]) { $1 }
+        }
         if let prefix = spec["options"]?["bundleIdPrefix"]?.string {
             defaults["PRODUCT_BUNDLE_IDENTIFIER"] = prefix + "." + name.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") ? String($0) : "-" }.joined()
         }

@@ -30,15 +30,13 @@ struct LocalPackages: Sendable {
             do { original = try PackageSourceStore(root: root).manifest(in: directory) } catch {
                 throw OnDeviceError("Pacchetto locale \(name): \(OnDeviceError.describe(error))")
             }
-            let dependencies = original.dependencies.map { dependency -> PackageManifest.Dependency in
+            var manifest = original
+            manifest.dependencies = original.dependencies.map { dependency -> PackageManifest.Dependency in
                 guard dependency.url.hasPrefix(Self.pathPrefix) else { return dependency }
                 let target = directory.appendingPathComponent(String(dependency.url.dropFirst(Self.pathPrefix.count))).standardizedFileURL
                 queue.append(target)
                 return .init(url: Self.identity(of: target, root: root).canonicalURL, requirement: .versions(.exact(Self.version)))
             }
-            let manifest = PackageManifest(name: original.name, toolsVersion: original.toolsVersion, defaultLocalization: original.defaultLocalization,
-                                           products: original.products, dependencies: dependencies, targets: original.targets,
-                                           languageMode: original.languageMode)
             packages[identity] = Package(identity: identity, directory: directory, manifest: manifest)
         }
     }

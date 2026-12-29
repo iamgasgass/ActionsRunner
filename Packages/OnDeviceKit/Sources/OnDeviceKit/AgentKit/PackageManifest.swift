@@ -61,6 +61,19 @@ public struct PackageManifest: Equatable, Sendable {
         public init() {}
     }
 
+    /// `cSettings` and `cxxSettings`, as clang flags.
+    struct ClangSettings: Equatable, Sendable {
+        var c: [String] = []
+        var cxx: [String] = []
+        /// Relative to the target's folder.
+        var headerSearchPaths: [String] = []
+    }
+
+    struct LinkerSettings: Equatable, Sendable {
+        var libraries: [String] = []
+        var frameworks: [String] = []
+    }
+
     /// A `resources:` rule of a target. SwiftPM's other rules (`.embedInCode`, a localized `.process`) are recorded as
     /// unsupported on the target's settings instead.
     public enum ResourceRule: Equatable, Sendable {
@@ -86,6 +99,8 @@ public struct PackageManifest: Equatable, Sendable {
         public var hasResources: Bool { !resources.isEmpty }
         public let publicHeadersPath: String?
         public let hasCSettings: Bool
+        var clang = ClangSettings()
+        var linker = LinkerSettings()
         public let usesPlugins: Bool
         public var settings: Settings
 
@@ -97,10 +112,13 @@ public struct PackageManifest: Equatable, Sendable {
     /// The package's `defaultLocalization` (`"en"` or `.init("en")`), when it sets one.
     public let defaultLocalization: String?
     public let products: [Product]
-    public let dependencies: [Dependency]
+    public internal(set) var dependencies: [Dependency]
     public let targets: [Target]
     /// The highest of the package's `swiftLanguageModes` (or `swiftLanguageVersions`), when it lists any.
     public let languageMode: Int?
+    /// `-std=` values for the package's C and C++ targets.
+    var cStandard: String?
+    var cxxStandard: String?
 
     public func target(named name: String) -> Target? { targets.first { $0.name == name } }
 

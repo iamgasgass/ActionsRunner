@@ -74,7 +74,7 @@ public enum BuildArgs {
     /// Un modulo del progetto (app o framework interno), compilato per intero in una sola chiamata.
     /// Con `moduleOut` si emette anche il `.swiftmodule`, per i moduli che altri importano.
     public static func project(sources: [URL], moduleName: String, options: SwiftModuleOptions, isLibrary: Bool, env: BuildEnvironment,
-                               importPaths: [String], clangFlags: [String], objectOut: String, moduleOut: String? = nil) throws -> [String] {
+                               importPaths: [String], clangFlags: [String], objectOut: String, moduleOut: String? = nil, headerOut: String? = nil) throws -> [String] {
         var args = try common(sources, moduleName: moduleName, env: env)
         args += [options.optimize ? "-O" : "-Onone", "-swift-version", String(options.languageMode)]
         if let level = options.strictConcurrency { args.append("-strict-concurrency=\(level)") }
@@ -85,6 +85,8 @@ public enum BuildArgs {
         args += options.flags + clangFlags
         args += plugins(env)
         if let moduleOut { args += ["-emit-module-path", moduleOut] }
+        // L'interfaccia con cui il codice Objective-C del progetto usa quello Swift.
+        if let headerOut { args += ["-emit-objc-header-path", headerOut] }
         return args + ["-o", objectOut]
     }
 
@@ -96,6 +98,26 @@ public enum BuildArgs {
         // I pacchetti possono usare le macro di Apple (@Observable, #Preview): servono gli stessi plugin dell'app.
         args += compile.settings + plugins(env)
         return args + ["-emit-module-path", compile.moduleOut, "-o", compile.objectOut]
+    }
+
+    // MARK: C, C++, Objective-C
+
+    /// La cartella degli header della libreria standard di C++, inclusa nell'app perché l'SDK scaricato non la contiene.
+    static func cxxHeaders(_ env: BuildEnvironment) -> String { env.resourceDir + "/c++/v1" }
+
+    /// Il comando `clang` (senza il primo argomento) che traduce un file.
+    static func clang(source: URL, language: NativeLanguage, options: ClangOptions, env: BuildEnvironment, object: String, dependencies: String) -> [String] {
+        base(env) + options.arguments(for: source, language: language)
+            + (language.isCxx ? ["-stdlib++-isystem", cxxHeaders(env)] : [])
+            + (options.modules && language.allowsModules ? ["-fmodules-cache-path=\(env.moduleCachePath)"] : [])
+            + (language == .assembly ? ["-x", "assembler-with-cpp"] : [])
+            + ["-MMD", "-MF", dependencies, "-c", source.path, "-o", object]
+    }
+
+    static func assembled(_ source: String, env: BuildEnvironment, object: String) -> [String] { base(env) + ["-c", source, "-o", object] }
+
+    private static func base(_ env: BuildEnvironment) -> [String] {
+        ["-target", env.triple, "-isysroot", env.sdk, "-resource-dir", env.resourceDir + "/clang", "-fno-color-diagnostics", "-fpascal-strings"]
     }
 
     private static func plugins(_ env: BuildEnvironment) -> [String] {

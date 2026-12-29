@@ -97,6 +97,8 @@ public struct ProjectTarget: Sendable, Identifiable {
     public var id: String { name }
     public var bundleIdentifier: String? { settings["PRODUCT_BUNDLE_IDENTIFIER"].flatMap { $0.isEmpty ? nil : $0 } }
     public var swiftFileCount: Int { files.swift.count }
+    /// File in C, C++ e Objective-C.
+    public var nativeFileCount: Int { files.native.count }
     /// Memoria che serve al compilatore, in MB. Misurata: 3,6 MB di sorgenti SwiftUI in un modulo ne usano circa 1650 in Debug e 1950 in Release.
     public func estimatedMemory(configuration: String) -> Int {
         let bytes = files.swift.reduce(0) { $0 + (((try? FileManager.default.attributesOfItem(atPath: $1.path))?[.size] as? NSNumber)?.intValue ?? 0) }
@@ -122,16 +124,23 @@ struct TargetFiles: Sendable {
     var swift: [URL] = []
     var resources: [ProjectTarget.Resource] = []
     var assetCatalogs: [URL] = []
-    /// Sorgenti che il compilatore incluso non sa tradurre (C, Objective-C, Metal, ...).
+    /// Sorgenti in C, C++, Objective-C e assembly.
+    var native: [URL] = []
+    var headers: [URL] = []
+    /// Header che un framework mostra a chi lo usa; vuoto se il progetto non lo dice.
+    var publicHeaders: [URL] = []
+    /// Opzioni di compilazione dei singoli file.
+    var flags: [URL: [String]] = [:]
+    /// Sorgenti che solo Xcode sa tradurre (Metal, Core ML, ...).
     var uncompilable: [URL] = []
     var interfaces: [URL] = []
     var dataModels: [URL] = []
 
-    enum Role { case swift, clang, catalog, interface, dataModel, resource, folder, ignored }
+    enum Role { case swift, native, header, xcodeOnly, catalog, interface, dataModel, resource, folder, ignored }
 
-    private static let clang: Set<String> = ["c", "m", "mm", "cpp", "cc", "cxx", "s", "metal", "intentdefinition", "mlmodel", "mlpackage", "rcproject"]
-    private static let ignored: Set<String> = ["h", "hh", "hpp", "pch", "modulemap", "xcconfig", "entitlements", "xcodeproj", "xcworkspace",
-                                              "playground", "docc", "swp", "orig", "xctestplan", "apinotes", "def", "gyb", "storekit"]
+    private static let xcodeOnly: Set<String> = ["metal", "intentdefinition", "mlmodel", "mlpackage", "rcproject"]
+    private static let ignored: Set<String> = ["pch", "modulemap", "xcconfig", "entitlements", "xcodeproj", "xcworkspace",
+                                              "playground", "docc", "swp", "orig", "xctestplan", "apinotes", "gyb", "storekit"]
     /// Cartelle da copiare intere, come fa Xcode.
     static let bundles: Set<String> = ["bundle", "scnassets", "spriteatlas", "momd", "mlmodelc"]
     static let binary: Set<String> = ["framework", "xcframework", "a", "dylib", "tbd"]
@@ -143,7 +152,10 @@ struct TargetFiles: Sendable {
         case "xcassets", "icon": return .catalog
         case "storyboard", "xib": return .interface
         case "xcdatamodeld", "xcdatamodel", "xcmappingmodel": return .dataModel
-        case _ where clang.contains(ext): return .clang
+        case _ where xcodeOnly.contains(ext): return .xcodeOnly
+        case _ where NativeLanguage(url) != nil: return .native
+        case "def": return .ignored
+        case _ where NativeLanguage.isHeader(url): return .header
         case _ where ignored.contains(ext) || binary.contains(ext): return .ignored
         case _ where bundles.contains(ext): return .folder
         default: return url.lastPathComponent.hasPrefix(".") ? .ignored : .resource
@@ -155,14 +167,15 @@ struct TargetFiles: Sendable {
         guard ProjectPaths.isInside(url, root: root) else { return }
         switch Self.role(of: url) {
         case .swift where !forceResource: append(url, to: \.swift)
-        case .clang where !forceResource || ["metal", "mlmodel", "mlpackage", "intentdefinition", "rcproject"].contains(url.pathExtension.lowercased()):
-            append(url, to: \.uncompilable)
+        case .native where !forceResource: append(url, to: \.native)
+        case .header where !forceResource: append(url, to: \.headers)
+        case .xcodeOnly: append(url, to: \.uncompilable)
         case .catalog: append(url, to: \.assetCatalogs)
         case .interface: append(url, to: \.interfaces)
         case .dataModel: append(url, to: \.dataModels)
         case .folder: addFolder(url, as: url.lastPathComponent, root: root)
         case .ignored where !forceResource: return
-        case .resource, .ignored, .swift, .clang:
+        case .resource, .ignored, .swift, .native, .header:
             guard url.lastPathComponent != "Info.plist", !Self.binary.contains(url.pathExtension.lowercased()) else { return }
             // Le lingue restano nella loro cartella; tutto il resto finisce alla radice dell'app, come con Xcode.
             let parent = url.deletingLastPathComponent().lastPathComponent
@@ -179,6 +192,8 @@ struct TargetFiles: Sendable {
         guard !resources.contains(where: { $0.destination == destination && $0.url == url }) else { return }
         resources.append(.init(destination: destination, url: url))
     }
+
+    mutating func addPublicHeader(_ url: URL) { append(url, to: \.publicHeaders) }
 
     private mutating func append(_ url: URL, to list: WritableKeyPath<TargetFiles, [URL]>) {
         let url = url.standardizedFileURL

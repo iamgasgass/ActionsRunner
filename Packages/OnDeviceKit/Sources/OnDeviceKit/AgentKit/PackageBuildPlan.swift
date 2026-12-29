@@ -73,7 +73,14 @@ public struct PackageBuildStep: Equatable, Sendable {
     public let clangFlags: [String]
     /// The target's resource bundle; its accessor is the last of `sources`, written by the runner before compiling.
     public var resourceBundle: ResourceBundleSpec?
+    /// Per un target C, C++ o Objective-C.
+    var clang = ClangOptions()
+    /// Il testo della mappa da creare; nil se il pacchetto ha la sua.
+    var generatedModuleMap: String?
+    var linker = PackageManifest.LinkerSettings()
 
+    /// Gli oggetti di un target C, uno per riga: i nomi dipendono dai sorgenti.
+    var objectList: URL { directory.appendingPathComponent("objects.txt") }
     public var moduleFile: URL { directory.appendingPathComponent("\(module).swiftmodule") }
     public var objectFile: URL { directory.appendingPathComponent("\(module).o") }
     public var moduleMap: URL { directory.appendingPathComponent("module.modulemap") }
@@ -98,19 +105,36 @@ public struct PackageBuildPlan: Equatable, Sendable {
     public let steps: [PackageBuildStep]
 
     public var isEmpty: Bool { steps.isEmpty }
+    /// Argomenti di clang con cui i sorgenti C e Objective-C dell'app importano i pacchetti.
+    var clangArguments: [String] { appClangFlags.filter { $0 != "-Xcc" } }
+    var libraries: [String] { steps.flatMap(\.linker.libraries) }
+    var frameworks: [String] { steps.flatMap(\.linker.frameworks) }
+    var usesCxx: Bool { steps.contains { $0.kind == .clang && $0.sources.contains { NativeLanguage($0)?.isCxx ?? false } } }
     private var swiftSteps: [PackageBuildStep] { steps.filter { $0.kind == .swift } }
     /// `-I` directories for the app's compile.
     public var appImportPaths: [String] { swiftSteps.map(\.directory.path) }
     /// `-Xcc` flags for the app's compile: its imports' modules may expose a shim's headers.
-    public var appClangFlags: [String] { steps.filter { $0.kind == .headerOnlyC }.flatMap(Self.clangFlags(for:)) }
-    public var objectPaths: [String] { swiftSteps.map(\.objectFile.path) }
+    public var appClangFlags: [String] { steps.filter { $0.kind != .swift }.flatMap(Self.clangFlags(for:)) }
+    public var objectPaths: [String] {
+        steps.flatMap { step -> [String] in
+            switch step.kind {
+            case .swift: [step.objectFile.path]
+            case .headerOnlyC: []
+            case .clang: ((try? String(contentsOf: step.objectList, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+            }
+        }
+    }
     /// What the app's `SourceDigest` folds in so a package change invalidates the reused executable.
     public var digestSalt: [String] { steps.map(\.key) }
     /// The resource bundles to lay out in the app, in build order.
     public var resourceBundles: [ResourceBundleSpec] { steps.compactMap(\.resourceBundle) }
 
     static func clangFlags(for shim: PackageBuildStep) -> [String] {
-        ["-Xcc", "-fmodule-map-file=\(shim.moduleMap.path)", "-Xcc", "-I\(shim.directory.path)"]
+        guard shim.kind == .clang, let include = shim.includeDirectory else {
+            return ["-Xcc", "-fmodule-map-file=\(shim.moduleMap.path)", "-Xcc", "-I\(shim.directory.path)"]
+        }
+        let map = shim.generatedModuleMap == nil ? include.appendingPathComponent("module.modulemap") : shim.moduleMap
+        return ["-Xcc", "-fmodule-map-file=\(map.path)", "-Xcc", "-I\(include.path)"]
     }
 }
 
@@ -119,14 +143,15 @@ extension PackageBuildPlan {
     private struct Closure { let products: [String]; let validated: ValidatedClosure }
 
     /// Plans the modules the app's `imports` reach through the pinned `packages`. Nothing imported means no steps.
-    public static func make(imports: Set<String>, packages: [PackageBuildInput], env: PackageBuildEnvironment,
+    /// - products: prodotti da compilare anche se nessun file Swift li importa.
+    public static func make(imports: Set<String>, products: Set<String> = [], packages: [PackageBuildInput], env: PackageBuildEnvironment,
                             cacheRoot: URL, accessorSource: @escaping @Sendable (String) -> String = { ResourceAccessor.source(bundleName: $0) }) throws -> PackageBuildPlan {
         let byID = Dictionary(packages.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
         var wanted: [PackageIdentity: [String]] = [:]
         for package in packages {
             for product in package.manifest.products where product.kind == .library && package.products.contains(product.name) {
                 let modules = product.targets.compactMap { package.manifest.target(named: $0)?.moduleName }
-                if modules.contains(where: imports.contains) { wanted[package.identity, default: []].append(product.name) }
+                if products.contains(product.name) || modules.contains(where: imports.contains) { wanted[package.identity, default: []].append(product.name) }
             }
         }
         guard !wanted.isEmpty else { return PackageBuildPlan(steps: []) }
@@ -242,9 +267,12 @@ extension PackageBuildPlan {
             let settings = validated.target.settings.flags.flatMap { $0 }
             let swiftVersion = package.manifest.languageMode(for: validated.target)
             let bundle = try resourceBundle(of: validated, package: package, accessorSource: accessorSource)
-            let key = SourceDigest.compute(files: try resourceDigestFiles(validated), salt: [
+            // I sorgenti contano sempre: quelli di un pacchetto locale cambiano senza che cambi la versione.
+            let sourceFiles = try validated.inputs.map { (name: ProjectPaths.relative($0, to: package.directory), contents: try Data(contentsOf: $0)) }
+            let key = SourceDigest.compute(files: try resourceDigestFiles(validated) + sourceFiles, salt: [
                 package.identity.id, package.tag.name, package.tag.commit ?? "-", validated.target.name,
-                validated.kind == .swift ? "swift" : "shim", validated.headers.joined(separator: ","),
+                String(describing: validated.kind), validated.headers.joined(separator: ","),
+                validated.clang.allArguments.joined(separator: "\n"), validated.moduleMap ?? "-",
                 env.compilerID, env.sdkVersion, env.triple, String(swiftVersion), settings.joined(separator: "\n"),
                 bundle?.directoryName ?? "-", bundle?.accessorSource ?? "-", bundle?.defaultLocalization ?? "-",
             ] + dependencies.map(\.key))
@@ -256,8 +284,12 @@ extension PackageBuildPlan {
                 includeDirectory: validated.includeDirectory, headers: validated.headers,
                 swiftVersion: swiftVersion, settings: settings,
                 importPaths: dependencies.filter { $0.kind == .swift }.map(\.directory.path),
-                clangFlags: dependencies.filter { $0.kind == .headerOnlyC }.flatMap(PackageBuildPlan.clangFlags(for:)))
+                clangFlags: dependencies.filter { $0.kind != .swift }.flatMap(PackageBuildPlan.clangFlags(for:)))
             step.resourceBundle = bundle
+            step.linker = validated.target.linker
+            step.generatedModuleMap = validated.moduleMap
+            step.clang = validated.clang
+            if validated.kind == .clang { step.clang.search = validated.clang.search + step.clangFlags.filter { $0 != "-Xcc" } }
             built[node] = step
             steps.append(step)
         }

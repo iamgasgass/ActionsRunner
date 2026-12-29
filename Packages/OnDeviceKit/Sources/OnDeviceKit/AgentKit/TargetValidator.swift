@@ -33,6 +33,8 @@ public struct ValidatedTarget: Equatable, Sendable {
         case swift
         /// Header-only C: compiled by importing its headers through a generated module map, never by a C compiler.
         case headerOnlyC
+        /// C, C++ o Objective-C, tradotto dal clang incluso.
+        case clang
     }
     public let target: PackageManifest.Target
     public let kind: Kind
@@ -44,6 +46,11 @@ public struct ValidatedTarget: Equatable, Sendable {
     public let headers: [String]
     /// The files the target's `resources:` rules put in its resource bundle, sorted by destination.
     public var resources: [ResolvedResource] = []
+    var clang = ClangOptions()
+    /// La mappa del modulo da creare; nil se il pacchetto ha la sua o non serve.
+    var moduleMap: String?
+    /// Tutti i file da cui dipende il risultato.
+    var inputs: [URL] = []
 }
 
 /// A product of another package that the closure needs.
@@ -62,12 +69,12 @@ public struct ValidatedClosure: Equatable, Sendable {
 
 public enum TargetValidator {
     private static let sourceFolders = ["Sources", "Source", "src", "srcs"]
-    private static let nativeExtensions: Set<String> = ["c", "m", "mm", "cpp", "cc", "cxx", "c++", "h", "hpp", "hh", "s"]
+    private static func isNative(_ path: String) -> Bool {
+        let url = URL(fileURLWithPath: "/" + path)
+        return NativeLanguage(url) != nil || NativeLanguage.isHeader(url)
+    }
     private static let resourceExtensions: Set<String> = ["xib", "storyboard", "metal"]
     private static let resourceFolderSuffixes = [".xcassets", ".xcdatamodeld", ".xcdatamodel"]
-    private static var nativeReason: String {
-        "contiene codice C, C++ o Objective-C (sul dispositivo si compila solo Swift)"
-    }
 
     /// Validates the closure of targets reachable from the library `products` of `manifest`, whose sources are under `root`.
     public static func validate(manifest: PackageManifest, root: URL, products: [String],
@@ -86,7 +93,7 @@ public enum TargetValidator {
                 throw TargetRejection(target: name, localized: "non è dichiarato in Package.swift")
             }
             visiting.append(name)
-            let validated = try validate(target, root: root, limits: limits)
+            let validated = try validate(target, manifest: manifest, root: root, limits: limits)
             for dependency in target.dependencies {
                 switch dependency {
                 case .target(let local): try visit(local)
@@ -113,7 +120,7 @@ public enum TargetValidator {
 
     // MARK: One target
 
-    private static func validate(_ target: PackageManifest.Target, root: URL, limits: PackageLimits) throws -> ValidatedTarget {
+    private static func validate(_ target: PackageManifest.Target, manifest: PackageManifest, root: URL, limits: PackageLimits) throws -> ValidatedTarget {
         func reject(_ reason: String) -> TargetRejection {
             TargetRejection(target: target.name, localized: reason)
         }
@@ -124,7 +131,7 @@ public enum TargetValidator {
         case .binary: throw reject("è un framework binario precompilato")
         case .macro: throw reject("è una macro, e le macro non si possono compilare sul dispositivo")
         case .plugin: throw reject("è un plugin di build")
-        case .systemLibrary: throw reject("è una libreria di sistema")
+        case .systemLibrary: return try systemLibrary(target, directory: try sourceDirectory(of: target, root: root), reject: reject)
         }
         if let why = target.settings.unsupported.first { throw TargetRejection(target: target.name, reason: why) }
         if target.usesPlugins { throw reject("usa un plugin di build") }
@@ -137,32 +144,80 @@ public enum TargetValidator {
         let resources = try TargetResources.resolve(target: target, directory: directory, limits: limits)
 
         let swift = files.filter { ($0 as NSString).pathExtension.lowercased() == "swift" }
-        let native = files.filter { nativeExtensions.contains(($0 as NSString).pathExtension.lowercased()) }
-        let hasInclude = files.contains { $0.hasPrefix("include/") }
+        let native = files.filter(isNative)
 
-        if native.isEmpty && !hasInclude && target.publicHeadersPath == nil && !target.hasCSettings {
-            guard !swift.isEmpty else { throw reject("non contiene file Swift") }
-            return ValidatedTarget(target: target, kind: .swift, directory: directory,
-                                   sourceFiles: swift.map { directory.appendingPathComponent($0) }, includeDirectory: nil, headers: [],
-                                   resources: resources)
+        if !swift.isEmpty {
+            // Un header isolato non conta: SwiftPM lo ignora.
+            guard !native.contains(where: { NativeLanguage(URL(fileURLWithPath: "/" + $0)) != nil }) else { throw reject("mescola Swift e C, C++ o Objective-C nello stesso target") }
+            let sources = swift.map { directory.appendingPathComponent($0) }
+            return ValidatedTarget(target: target, kind: .swift, directory: directory, sourceFiles: sources, includeDirectory: nil, headers: [],
+                                   resources: resources, inputs: sources)
         }
-        var shim = try headerOnlyShim(target, directory: directory, files: files, swift: swift, native: native, reject: reject)
-        shim.resources = resources
-        return shim
+        var result = try headerOnlyShim(target, directory: directory, native: native, reject: reject)
+            ?? clang(target, manifest: manifest, directory: directory, native: native, reject: reject)
+        result.resources = resources
+        return result
     }
 
-    private static func headerOnlyShim(_ target: PackageManifest.Target, directory: URL, files: [String], swift: [String], native: [String],
-                                       reject: (String) -> TargetRejection) throws -> ValidatedTarget {
+    /// Solo una mappa del modulo su una libreria dell'SDK: non c'è niente da tradurre.
+    private static func systemLibrary(_ target: PackageManifest.Target, directory: URL, reject: (String) -> TargetRejection) throws -> ValidatedTarget {
+        let files = FileTree.files(in: directory, root: directory).map(\.1)
+        guard files.contains(where: { $0.lastPathComponent == "module.modulemap" }) else { throw reject("è una libreria di sistema senza module.modulemap") }
+        var result = ValidatedTarget(target: target, kind: .clang, directory: directory, sourceFiles: [], includeDirectory: directory, headers: [])
+        result.inputs = files
+        return result
+    }
+
+    /// Un target in C, C++ o Objective-C, con le stesse opzioni e la stessa mappa del modulo che userebbe SwiftPM.
+    private static func clang(_ target: PackageManifest.Target, manifest: PackageManifest, directory: URL, native: [String],
+                              reject: (String) -> TargetRejection) throws -> ValidatedTarget {
+        let sources = native.map { directory.appendingPathComponent($0) }.filter { NativeLanguage($0) != nil }
+        let include = directory.appendingPathComponent(target.publicHeadersPath ?? "include").standardizedFileURL
+        guard ProjectPaths.isInside(include, root: directory) else { throw reject("la cartella degli header è fuori dal target") }
+        guard !sources.isEmpty || ProjectPaths.isDirectory(include) else { throw reject("non contiene codice da compilare") }
+        guard !include.path.contains(where: { $0 == "\"" || $0 == "\\" || $0.isNewline }) else { throw reject("il percorso degli header ha caratteri non ammessi") }
+
+        let filter = ClangOptions.Filter(sourceRoot: directory, sdk: "")
+        var options = ClangOptions()
+        options.common = ["-O2", "-DSWIFT_PACKAGE=1", "-fmodule-name=\(target.moduleName)"]
+        options.objectiveC = ["-fobjc-arc"]
+        options.modules = true
+        options.c = (manifest.cStandard.map { ["-std=\($0)"] } ?? []) + filter.apply(target.clang.c) { _ in }
+        options.cxx = (manifest.cxxStandard.map { ["-std=\($0)"] } ?? []) + filter.apply(target.clang.cxx) { _ in }
+        options.search = (["."] + target.clang.headerSearchPaths).dropFirst().map { "-I\(directory.appendingPathComponent($0).standardizedFileURL.path)" }
+            + (ProjectPaths.isDirectory(include) ? ["-I\(include.path)"] : [])
+
+        var result = ValidatedTarget(target: target, kind: .clang, directory: directory, sourceFiles: sources, includeDirectory: include, headers: [])
+        result.clang = options
+        result.moduleMap = moduleMap(for: target.moduleName, include: include)
+        result.inputs = Array(Set((FileTree.files(in: directory, root: directory) + FileTree.files(in: include, root: directory)).map(\.1))
+            .filter { isNative($0.path) || $0.pathExtension == "modulemap" }).sorted { $0.path < $1.path }
+        return result
+    }
+
+    /// Le stesse regole di SwiftPM: la mappa del pacchetto, un header con il nome del modulo, oppure tutta la cartella.
+    private static func moduleMap(for module: String, include: URL) -> String? {
+        func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: include.appendingPathComponent(path).path) }
+        if exists("module.modulemap") { return nil }
+        let headers = FileTree.files(in: include, root: include).filter { NativeLanguage.isHeader($0.1) }
+        let umbrella = ["\(module).h", "\(module)/\(module).h"].first(where: exists)
+        let contents = headers.isEmpty ? "" : umbrella.map { "  umbrella header \"\(include.path)/\($0)\"\n  export *\n" } ?? "  umbrella \"\(include.path)\"\n  export *\n"
+        return "module \(module) {\n\(contents)}\n"
+    }
+
+    /// nil se il target va compilato davvero.
+    private static func headerOnlyShim(_ target: PackageManifest.Target, directory: URL, native: [String],
+                                       reject: (String) -> TargetRejection) throws -> ValidatedTarget? {
         let cFiles = native.filter { ($0 as NSString).pathExtension.lowercased() == "c" }
         let headers = native.filter { ($0 as NSString).pathExtension.lowercased() == "h" }
         let allowedPublicPath = target.publicHeadersPath == nil || target.publicHeadersPath == "include"
-        guard swift.isEmpty, !target.hasCSettings, allowedPublicPath, !cFiles.isEmpty, !headers.isEmpty,
+        guard !target.hasCSettings, allowedPublicPath, !cFiles.isEmpty, !headers.isEmpty,
               native.count == cFiles.count + headers.count, headers.allSatisfy({ $0.hasPrefix("include/") }) else {
-            throw reject(nativeReason)
+            return nil
         }
         for file in cFiles {
             guard let text = try? String(contentsOf: directory.appendingPathComponent(file), encoding: .utf8), onlyIncludes(text) else {
-                throw reject(nativeReason)
+                return nil
             }
         }
         let names = headers.map { String($0.dropFirst("include/".count)) }.sorted()
@@ -172,7 +227,8 @@ public enum TargetValidator {
             throw reject("un header ha un nome con caratteri non ammessi (solo lettere, cifre e . _ + -)")
         }
         return ValidatedTarget(target: target, kind: .headerOnlyC, directory: directory, sourceFiles: [],
-                               includeDirectory: directory.appendingPathComponent("include"), headers: names)
+                               includeDirectory: directory.appendingPathComponent("include"), headers: names,
+                               inputs: native.map { directory.appendingPathComponent($0) })
     }
 
     private static let headerNameCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+-")

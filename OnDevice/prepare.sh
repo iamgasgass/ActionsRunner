@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Prepara il motore di compilazione sul dispositivo, prima di `xcodegen generate`:
 #   1. scarica e verifica (sha256) ToolchainKit e gli header di clang elencati in deps.json;
-#   2. ricava dal TUO Xcode le parti di Apple che non si possono ridistribuire nel repository
-#      (plugin delle macro e compiler runtime).
+#   2. aggiunge a ToolchainKit l'API con cui si usa anche il suo clang (clang/ClangShim.cpp);
+#   3. ricava dal TUO Xcode le parti di Apple che non si possono ridistribuire nel repository
+#      (plugin delle macro, compiler runtime e header della libreria standard di C++).
 # Il risultato finisce in OnDevice/build/, ignorata da git.
 #
 # uso: OnDevice/prepare.sh [ios] [iossim]     (predefinito: ios)
@@ -49,7 +50,23 @@ for asset in "${SLICES[@]}" clang-headers; do
   file=$(fetch "$asset") || exit 1
   mkdir "$WORK/$asset"
   zstd -dqc "$file" | tar -xf - -C "$WORK/$asset"
-  [ "$asset" = clang-headers ] || args+=(-library "$WORK/$asset/lib/libToolchainKit.a" -headers "$WORK/$asset/headers")
+  [ "$asset" != clang-headers ] || continue
+  sdk=iphoneos target=arm64-apple-ios17.0
+  [ "$asset" = ios ] || { sdk=iphonesimulator; target+=-simulator; }
+  # Le stesse opzioni con cui è compilata LLVM: senza RTTI le classi derivate non cercano informazioni che la libreria non ha.
+  xcrun --sdk "$sdk" clang++ -target "$target" -std=c++17 -fno-rtti -fno-exceptions -fvisibility=hidden -Os -Wall -Werror \
+    -c "$HERE/clang/ClangShim.cpp" -o "$WORK/$asset/ClangShim.o"
+  xcrun ar -r "$WORK/$asset/lib/libToolchainKit.a" "$WORK/$asset/ClangShim.o"
+  xcrun ranlib -no_warning_for_no_symbols "$WORK/$asset/lib/libToolchainKit.a"
+  cp "$HERE/clang/ClangShim.h" "$WORK/$asset/headers/"
+  cat > "$WORK/$asset/headers/module.modulemap" << 'EOF'
+module ToolchainKit {
+  header "ToolchainShim.h"
+  header "ClangShim.h"
+  export *
+}
+EOF
+  args+=(-library "$WORK/$asset/lib/libToolchainKit.a" -headers "$WORK/$asset/headers")
 done
 xcodebuild -create-xcframework "${args[@]}" -output "$WORK/ToolchainKit.xcframework" > /dev/null
 rm -rf "$OUT/ToolchainKit.xcframework"
@@ -61,6 +78,11 @@ headers=$(ls -d "$WORK"/clang-headers/lib/clang/*/include | head -1)
 runtime="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/$(basename "$(dirname "$headers")")/lib/darwin"
 mkdir -p "$WORK/ResourceDir/clang"
 cp -R "$headers" "$WORK/ResourceDir/clang/include"
+cxx="$(xcrun --sdk iphoneos --show-sdk-path)/usr/include/c++/v1"
+[ -f "$cxx/vector" ] || cxx="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/include/c++/v1"
+[ -f "$cxx/vector" ] || die "manca la libreria standard di C++ in Xcode"
+mkdir -p "$WORK/ResourceDir/c++"
+cp -RL "$cxx" "$WORK/ResourceDir/c++/v1"
 for slice in "${SLICES[@]}"; do
   lib="libclang_rt.$slice.a"
   [ -f "$runtime/$lib" ] || die "manca $runtime/$lib"

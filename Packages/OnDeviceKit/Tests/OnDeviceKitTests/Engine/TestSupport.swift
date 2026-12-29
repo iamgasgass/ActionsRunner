@@ -29,7 +29,13 @@ final class TempProject {
 final class FakeToolchain: @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [[String]] = []
+    private var nativeRecorded: [[String]] = []
     var failModule: String?
+    /// Un sorgente C che non si compila, e gli header che risultano inclusi da tutti.
+    var failSource: String?
+    var nativeHeaders: [String] = []
+    var native: [[String]] { lock.withLock { nativeRecorded } }
+    var nativeFiles: [String] { native.compactMap { $0.value(after: "-c").map { ($0 as NSString).lastPathComponent } } }
     var calls: [[String]] { lock.withLock { recorded } }
     var modules: [String] { calls.compactMap { $0.value(after: "-module-name") } }
 
@@ -41,12 +47,28 @@ final class FakeToolchain: @unchecked Sendable {
                 try? Data("\(source):3:7: error: cannot find 'x' in scope\nlet y = x\n        ^\n".utf8).write(to: URL(fileURLWithPath: log))
                 return 1
             }
-            for flag in ["-o", "-emit-module-path"] { if let path = args.value(after: flag) { try? Data("fake".utf8).write(to: URL(fileURLWithPath: path)) } }
+            for flag in ["-o", "-emit-module-path", "-emit-objc-header-path"] { if let path = args.value(after: flag) { try? Data("fake".utf8).write(to: URL(fileURLWithPath: path)) } }
             return 0
         }, link: { [self] args, _ in
             lock.withLock { recorded.append(args) }
             try? Data("binario".utf8).write(to: URL(fileURLWithPath: args.value(after: "-o")!))
             return 0
+        }, clang: { [self] commands, logs, _ in
+            zip(commands, logs).map { args, log in
+                lock.withLock { nativeRecorded.append(args) }
+                let source = args.value(after: "-c") ?? args.first { $0.hasSuffix(".s") || $0.hasSuffix(".S") }!
+                if let failSource, source.hasSuffix(failSource) {
+                    try? Data("\(source):2:1: error: unknown type name 'x'\n".utf8).write(to: URL(fileURLWithPath: log))
+                    return 1
+                }
+                let output = args.value(after: "-o")!
+                try? Data("oggetto".utf8).write(to: URL(fileURLWithPath: output))
+                if let rule = args.value(after: "-MF") {
+                    let headers = nativeHeaders.map { $0.replacingOccurrences(of: " ", with: "\\ ") }.joined(separator: " \\\n  ")
+                    try? Data("x.o: \(source.replacingOccurrences(of: " ", with: "\\ ")) \(headers)\n".utf8).write(to: URL(fileURLWithPath: rule))
+                }
+                return 0
+            }
         }, linkerCanRunAgain: { true })
     }
 }

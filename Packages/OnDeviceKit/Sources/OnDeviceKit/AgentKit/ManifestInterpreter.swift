@@ -53,9 +53,12 @@ struct ManifestInterpreter {
         let targets = try array(args.value("targets")).map { try target($0, extraSettings: extra) }
         let modeExpr = args.value("swiftLanguageModes") ?? args.value("swiftLanguageVersions")
         let modes = try modeExpr.map { try array($0).map(languageMode) } ?? []
-        return PackageManifest(name: name, toolsVersion: toolsVersion, defaultLocalization: try defaultLocalization(args.value("defaultLocalization")),
+        var manifest = PackageManifest(name: name, toolsVersion: toolsVersion, defaultLocalization: try defaultLocalization(args.value("defaultLocalization")),
                                products: products, dependencies: dependencies,
                                targets: targets, languageMode: modes.max())
+        manifest.cStandard = try args.value("cLanguageStandard").map(clangStandard)
+        manifest.cxxStandard = try args.value("cxxLanguageStandard").map(clangStandard)
+        return manifest
     }
 
     private func fail(_ detail: String) -> PackageManifestError { .unreadable(detail) }
@@ -184,7 +187,7 @@ struct ManifestInterpreter {
         }
         let (resources, unsupportedRules) = try resourceRules(args.value("resources"))
         settings.unsupported += unsupportedRules
-        return PackageManifest.Target(
+        var result = PackageManifest.Target(
             name: try string(args.value("name")), kind: kind,
             dependencies: try array(args.value("dependencies")).compactMap(targetDependency),
             path: try args.value("path").map { try string($0) },
@@ -195,6 +198,51 @@ struct ManifestInterpreter {
             hasCSettings: !(try array(args.value("cSettings")) + array(args.value("cxxSettings"))).isEmpty,
             usesPlugins: !(try array(args.value("plugins")).isEmpty),
             settings: settings)
+        for (label, list) in [("cSettings", \PackageManifest.ClangSettings.c), ("cxxSettings", \.cxx)] {
+            for item in try array(args.value(label)) { try addClangSetting(item, to: &result.clang, flags: list) }
+        }
+        for item in try array(args.value("linkerSettings")) { try addLinkerSetting(item, to: &result.linker) }
+        return result
+    }
+
+    private func applies(_ args: [ManifestArgument]) throws -> Bool {
+        guard let condition = args.last(where: { call(ifCondition: $0.value) }) else { return true }
+        return try evaluate(condition: condition.value)
+    }
+
+    private func addClangSetting(_ item: ManifestExpr, to settings: inout PackageManifest.ClangSettings, flags: WritableKeyPath<PackageManifest.ClangSettings, [String]>) throws {
+        let (kind, args) = try call(item)
+        guard try applies(args) else { return }
+        let first = args.first { $0.label == nil && !call(ifCondition: $0.value) }?.value
+        switch kind {
+        case "define":
+            let value = try args.value("to").map { "=\(try string($0))" } ?? "=1"
+            settings[keyPath: flags].append("-D\(try string(first))\(value)")
+        case "headerSearchPath": settings.headerSearchPaths.append(try string(first))
+        case "unsafeFlags": settings[keyPath: flags] += try strings(first)
+        case "treatAllWarnings", "treatWarning", "enableWarning", "disableWarning": break
+        default: throw fail("unknown setting .\(kind)")
+        }
+    }
+
+    private func addLinkerSetting(_ item: ManifestExpr, to settings: inout PackageManifest.LinkerSettings) throws {
+        let (kind, args) = try call(item)
+        guard try applies(args) else { return }
+        let first = args.first { $0.label == nil && !call(ifCondition: $0.value) }?.value
+        switch kind {
+        case "linkedLibrary": settings.libraries.append(try string(first))
+        case "linkedFramework": settings.frameworks.append(try string(first))
+        case "unsafeFlags":
+            let options = LinkerOptions(try strings(first))
+            settings.libraries += options.libraries
+            settings.frameworks += options.frameworks + options.weakFrameworks
+        default: throw fail("unknown setting .\(kind)")
+        }
+    }
+
+    /// `.c11`, `.gnu17`, `.cxx20`, `.gnucxx2b`, `.iso9899_1999`.
+    private func clangStandard(_ e: ManifestExpr) throws -> String {
+        try call(e).name.replacingOccurrences(of: "gnucxx", with: "gnu++").replacingOccurrences(of: "cxx", with: "c++").replacingOccurrences(of: "iso9899_", with: "iso9899:")
     }
 
     /// `.process("Resources")` and `.copy("data")`; any other rule, or a `.process` with a `localization:`, is unsupported.

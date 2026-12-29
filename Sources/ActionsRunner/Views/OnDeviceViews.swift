@@ -77,6 +77,7 @@ struct LocalBuildView: View {
             if let app = loaded?.apps.first(where: { $0.name == target }) {
                 GlassDetailRow(title: "Identificativo", value: app.bundleIdentifier ?? "non definito", symbol: "app.badge")
                 GlassDetailRow(title: "File Swift", value: "\(app.swiftFileCount)", symbol: "swift")
+                if app.nativeFileCount > 0 { GlassDetailRow(title: "File C, C++ e Objective-C", value: "\(app.nativeFileCount)", symbol: "chevron.left.forwardslash.chevron.right") }
             }
             Picker("Configurazione", selection: $configuration) {
                 Text("Debug").tag("Debug")
