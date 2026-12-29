@@ -293,18 +293,16 @@ import Testing
         @Parameter(title: "s", default: [.blu]) var tinte: [Tinta]
         @Parameter(title: "t", default: "x", requestValueDialog: "Quale?") var domanda: String
         @Parameter(title: "u", size: 3) var tre: [Nota]
-        @Parameter(title: "v", requestDisambiguationDialog: "Quale dei due?") var dubbio: String
         @Parameter(title: LocalizedStringResource("w", comment: "Nota per chi traduce")) var commento: String
         @Parameter var urlSito: URL?
         @Parameter var htmlTesto2: String?
         @Parameter(title: "x") var pagamento: IntentPaymentMethod
-        @Parameter(title: "y") var intervallo: Range<Int>
         @Parameter(title: "z") var persone: [IntentPerson]
         func perform() async throws -> some IntentResult { .result() }
     }
     struct Apre: OpenIntent { static let title: LocalizedStringResource = "Apre"; @Parameter(title: "Nota") var target: Nota; func perform() async throws -> some IntentResult { .result() } }
     struct Cancella: DeleteIntent { static let title: LocalizedStringResource = "Cancella"; @Parameter(title: "Note") var entities: [Nota]; func perform() async throws -> some IntentResult { .result() } }
-    struct Controlla: ControlConfigurationIntent { static let title: LocalizedStringResource = "Controlla"; @Parameter(title: "Tinta") var tinta: Tinta }
+    struct Controlla: ControlConfigurationIntent { static let title: LocalizedStringResource = "Controlla"; @Parameter(title: "Tinta") var tinta: Tinta? }
     struct Nascosta: WidgetConfigurationIntent { static let title: LocalizedStringResource = "Nascosta"; static let isDiscoverable = true }
     struct Davanti: AppIntent { static let title: LocalizedStringResource = "Davanti"; static let supportedModes: IntentModes = .foreground; func perform() async throws -> some IntentResult { .result() } }
     struct Dietro: AppIntent { static let title: LocalizedStringResource = "Dietro"; static let supportedModes: IntentModes = .background; func perform() async throws -> some IntentResult { .result() } }

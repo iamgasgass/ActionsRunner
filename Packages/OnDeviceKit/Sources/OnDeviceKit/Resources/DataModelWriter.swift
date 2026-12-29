@@ -109,10 +109,11 @@ extension DataModel {
                 }
                 property.name = item["name"]!
                 property.isOptional = item.isTrue("optional")
-                property.isTransient = item.isTrue("transient")
-                property.versionHashModifier = item["versionHashModifier"]
-                property.renamingIdentifier = item["elementID"]
-                property.isIndexedBySpotlight = item.isTrue("spotlightIndexingEnabled")
+                // Gli attributi derivati rifiutano molte di queste impostazioni, anche se il valore è quello di partenza.
+                if item.isTrue("transient") { property.isTransient = true }
+                if let modifier = item["versionHashModifier"] { property.versionHashModifier = modifier }
+                if let identifier = item["elementID"] { property.renamingIdentifier = identifier }
+                if item.isTrue("spotlightIndexingEnabled") { property.isIndexedBySpotlight = true }
                 if !item.userInfo.isEmpty { property.userInfo = item.userInfo }
                 return property
             }
@@ -187,9 +188,9 @@ extension DataModel {
                                                 "Double": .doubleAttributeType, "Float": .floatAttributeType, "String": .stringAttributeType, "Boolean": .booleanAttributeType, "Date": .dateAttributeType,
                                                 "Binary": .binaryDataAttributeType, "Transformable": .transformableAttributeType, "UUID": .UUIDAttributeType, "URI": .URIAttributeType]
         attribute.attributeType = types[type]!
-        attribute.allowsExternalBinaryDataStorage = item.isTrue("allowsExternalBinaryDataStorage")
-        attribute.preservesValueInHistoryOnDeletion = item.isTrue("preserveAfterDeletion")
-        attribute.allowsCloudEncryption = item.isTrue("allowsCloudEncryption")
+        if item.isTrue("allowsExternalBinaryDataStorage") { attribute.allowsExternalBinaryDataStorage = true }
+        if item.isTrue("preserveAfterDeletion") { attribute.preservesValueInHistoryOnDeletion = true }
+        if item.isTrue("allowsCloudEncryption") { attribute.allowsCloudEncryption = true }
         if type == "Transformable" {
             attribute.valueTransformerName = item["valueTransformerName"]
             if let name = item["customClassName"] { attribute.attributeValueClassName = name }

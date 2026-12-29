@@ -422,6 +422,8 @@ struct AppIntentsMetadata {
     private func entity(_ item: Item) throws -> [String: Any] {
         guard let query = queryType(of: item) else { throw Unsupported(detail: "defaultQuery") }
         var result = try common(item)
+        // Chi costruisce la descrizione, invece di scrivere solo un testo, ha anche il nome da usare con le quantità.
+        if item.constant("typeDisplayRepresentation")?.kind == "InitCall" { result["numericFormatTypeName"] = try displayName(item) }
         result.merge([
             "typeName": item.short, "fullyQualifiedTypeName": item.name, "displayTypeName": try displayName(item), "defaultQueryIdentifier": query.name, "transient": false,
             "assistantDefinedSchemas": [Any](), "entitySyncMetadata": ["entitySyncType": 0], "requiredCapabilities": [Any](), "systemProtocolMetadata": [Any](), "systemProtocolMetadataV2": [Any](),
@@ -455,13 +457,16 @@ struct AppIntentsMetadata {
 
     private func enumeration(_ item: Item) throws -> [String: Any] {
         guard let table = item.constant("caseDisplayRepresentations"), table.kind == "Dictionary", let pairs = table.json["value"] as? [[String: Any]] else { throw Unsupported(detail: "caseDisplayRepresentations") }
-        let raws = Dictionary(cases(item).map { ($0.name, $0.raw) }, uniquingKeysWith: { first, _ in first })
+        // Nell'ordine in cui i casi sono dichiarati, non in quello delle descrizioni.
+        let known = cases(item), names = pairs.compactMap { Value($0["key"])?.name }
+        guard names.count == pairs.count, Set(names).count == names.count, Set(names).isSubset(of: known.map(\.name)) else { throw Unsupported(detail: "caseDisplayRepresentations") }
         var result = try common(item)
         result.merge([
             "identifier": item.short, "fullyQualifiedTypeName": item.name, "displayTypeName": try displayName(item), "isSystem": false, "assistantDefinedSchemas": [Any](), "systemProtocolMetadata": [Any](), "visibilityMetadata": visibility(),
-            "cases": try pairs.map { pair -> [String: Any] in
-                guard let name = Value(pair["key"])?.name, let raw = raws[name], let value = Value(pair["value"]) else { throw Unsupported(detail: "caseDisplayRepresentations") }
-                return ["identifier": raw, "displayRepresentation": try representation(value)]
+            "cases": try known.compactMap { one -> [String: Any]? in
+                guard let index = names.firstIndex(of: one.name) else { return nil }
+                guard let value = Value(pairs[index]["value"]) else { throw Unsupported(detail: "caseDisplayRepresentations") }
+                return ["identifier": one.raw, "displayRepresentation": try representation(value)]
             },
         ] as [String: Any]) { $1 }
         return result
