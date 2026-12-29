@@ -35,6 +35,20 @@ public struct VersionRequirement: Hashable, Sendable, CustomStringConvertible {
     public let lower: SemanticVersion
     public let upper: SemanticVersion?
     public let isUpperInclusive: Bool
+    /// A branch or a full commit id: exactly that, whatever versions others ask for.
+    public private(set) var reference: String?
+
+    public static func reference(_ name: String) -> VersionRequirement {
+        var result = any
+        result.reference = name
+        return result
+    }
+
+    /// Characters git allows in a branch, minus the ones that mean something in a URL.
+    public static func isSafeReference(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 200 && !name.hasPrefix("-") && !name.hasPrefix("/") && !name.hasSuffix("/") && !name.contains("..") && !name.contains("//")
+            && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-/+#@".contains($0)) }
+    }
 
     private init(lower: SemanticVersion, upper: SemanticVersion?, inclusive: Bool) {
         self.lower = lower; self.upper = upper; self.isUpperInclusive = inclusive
@@ -72,6 +86,9 @@ public struct VersionRequirement: Hashable, Sendable, CustomStringConvertible {
 
     /// The versions acceptable to both, or nil when there are none.
     public func intersection(_ other: VersionRequirement) -> VersionRequirement? {
+        // As in SwiftPM, a branch or commit wins over version ranges; two different ones can't both hold.
+        if let reference { return other.reference == nil || other.reference == reference ? self : nil }
+        if other.reference != nil { return other }
         let lower = max(self.lower, other.lower)
         let upper: SemanticVersion?
         let inclusive: Bool
@@ -123,6 +140,7 @@ public struct VersionRequirement: Hashable, Sendable, CustomStringConvertible {
     }
 
     public var description: String {
+        if let reference { return PackageTag.isCommit(reference) ? "commit \(reference.prefix(8))" : "branch \(reference)" }
         guard let upper else { return "qualsiasi versione" }
         if upper == lower && isUpperInclusive { return lower.description }
         return "\(lower) \(isUpperInclusive ? "..." : "..<") \(upper)"

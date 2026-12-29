@@ -85,7 +85,7 @@ struct LocalBuildView: View {
             }
             .pickerStyle(.segmented)
             .disabled(model.isRunning)
-            Text(configuration == "Debug" ? "Più veloce da compilare." : "Codice ottimizzato: richiede più tempo e memoria.")
+            Text(configuration == "Debug" ? "Più veloce: ricompila solo i file cambiati." : "Codice ottimizzato: richiede più tempo e memoria.")
                 .font(.footnote).foregroundStyle(.secondary)
 
             if model.isRunning {
@@ -284,6 +284,12 @@ struct SDKSettingsView: View {
 
                 switch sdk.activity {
                 case .none: EmptyView()
+                case .preparing:
+                    HStack(spacing: 10) {
+                        ProgressView().tint(Color.glassInk)
+                        Text("Preparo i moduli di sistema: succede una volta sola e può richiedere qualche minuto. Le compilazioni avviate adesso partono appena finito.")
+                            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 case .downloading, .importing:
                     ProgressView(value: Double(sdk.completed), total: Double(max(sdk.total, 1))).tint(Color.glassInk)
                     Text("\(sdk.activity == .importing ? "Importazione" : "Download"): \(Format.bytes(Int64(sdk.completed))) di \(Format.bytes(Int64(sdk.total)))")

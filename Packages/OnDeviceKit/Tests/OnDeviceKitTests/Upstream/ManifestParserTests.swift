@@ -137,7 +137,7 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
 
     @Test func binaryMacroPluginSystemAndExecutableKinds() throws {
         let m = try parse("rejects/binary-macro-plugin")
-        #expect(m.target(named: "Frame")?.kind == .binary)
+        #expect(m.target(named: "Frame")?.kind == .binary && m.target(named: "Frame")?.binaryURL == "https://example.com/Frame.xcframework.zip" && m.target(named: "Frame")?.checksum == "abc")
         #expect(m.target(named: "LibMacros")?.kind == .macro)
         #expect(m.target(named: "CSqlite")?.kind == .systemLibrary)
         #expect(m.target(named: "Gen")?.kind == .plugin)
@@ -147,11 +147,11 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         #expect(flagged.settings.unsupported.contains { $0.contains("interoperabilità con C++") })
     }
 
-    @Test func branchRevisionAndPathDependenciesAreMarkedUnsupported() throws {
+    @Test func branchesAreReadAndShortRevisionsAndPathsAreNot() throws {
         let m = try parse("rejects/branch-dependency")
         let reasons = m.dependencies.map { dep -> String? in if case .unsupported(let why) = dep.requirement { why } else { nil } }
-        #expect(reasons[0]?.contains("branch") == true)
-        #expect(reasons[1]?.contains("revision") == true)
+        #expect(m.dependencies[0].requirement == .versions(.reference("main")))
+        #expect(reasons[1]?.contains("abbreviata") == true)
         #expect(reasons[2]?.contains("local") == true)
         #expect(reasons[3] == nil)
         #expect(m.dependencies[3].requirement == .versions(.upToNextMajor(from: v("1.0.0"))))

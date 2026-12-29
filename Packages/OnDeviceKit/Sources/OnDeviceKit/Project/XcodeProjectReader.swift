@@ -279,8 +279,7 @@ enum PackageNames {
             return SemanticVersion(tag: core)
         }
         switch kind {
-        case "branch": return .unsupported("è indicato con un branch: sul dispositivo servono versioni pubblicate")
-        case "revision": return .unsupported("è indicato con una revisione: sul dispositivo servono versioni pubblicate")
+        case "branch", "revision": return .reference(minimum ?? "", isRevision: kind == "revision")
         default: break
         }
         guard let lower = version(minimum) else { return .unsupported("la versione richiesta non è leggibile") }

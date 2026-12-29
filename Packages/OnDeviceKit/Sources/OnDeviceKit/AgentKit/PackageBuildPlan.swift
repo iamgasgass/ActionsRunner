@@ -78,11 +78,14 @@ public struct PackageBuildStep: Equatable, Sendable {
     /// Il testo della mappa da creare; nil se il pacchetto ha la sua.
     var generatedModuleMap: String?
     var linker = PackageManifest.LinkerSettings()
+    var binary: ResolvedBinary?
 
     /// Gli oggetti di un target C, uno per riga: i nomi dipendono dai sorgenti.
     var objectList: URL { directory.appendingPathComponent("objects.txt") }
     public var moduleFile: URL { directory.appendingPathComponent("\(module).swiftmodule") }
     public var objectFile: URL { directory.appendingPathComponent("\(module).o") }
+    /// Generando il codice su più thread c'è un oggetto per sorgente: `Modulo.o`, `Modulo.1.o`, …
+    static func object(_ index: Int, of path: String) -> String { index == 0 ? path : "\(path.dropLast(2)).\(index).o" }
     public var moduleMap: URL { directory.appendingPathComponent("module.modulemap") }
     public var marker: URL { directory.appendingPathComponent(".complete") }
 
@@ -118,8 +121,8 @@ public struct PackageBuildPlan: Equatable, Sendable {
     public var objectPaths: [String] {
         steps.flatMap { step -> [String] in
             switch step.kind {
-            case .swift: [step.objectFile.path]
-            case .headerOnlyC: []
+            case .swift: [step.objectFile.path] + step.sources.indices.dropFirst().map { PackageBuildStep.object($0, of: step.objectFile.path) }.filter(FileManager.default.fileExists)
+            case .headerOnlyC, .binary: []
             case .clang: ((try? String(contentsOf: step.objectList, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
             }
         }
@@ -129,7 +132,11 @@ public struct PackageBuildPlan: Equatable, Sendable {
     /// The resource bundles to lay out in the app, in build order.
     public var resourceBundles: [ResourceBundleSpec] { steps.compactMap(\.resourceBundle) }
 
+    /// I framework già compilati da collegare e, se dinamici, da copiare nell'app.
+    var binaries: [ResolvedBinary] { steps.compactMap(\.binary) }
+
     static func clangFlags(for shim: PackageBuildStep) -> [String] {
+        if let binary = shim.binary { return binary.importFlags }
         guard shim.kind == .clang, let include = shim.includeDirectory else {
             return ["-Xcc", "-fmodule-map-file=\(shim.moduleMap.path)", "-Xcc", "-I\(shim.directory.path)"]
         }
@@ -144,8 +151,31 @@ extension PackageBuildPlan {
 
     /// Plans the modules the app's `imports` reach through the pinned `packages`. Nothing imported means no steps.
     /// - products: prodotti da compilare anche se nessun file Swift li importa.
+    /// - binaries: i framework dei `binaryTargets`, già sul disco.
+    static func make(imports: Set<String>, products: Set<String> = [], packages: [PackageBuildInput], binaries: [BinaryTarget: ResolvedBinary], env: PackageBuildEnvironment,
+                     cacheRoot: URL, accessorSource: @escaping @Sendable (String) -> String = { ResourceAccessor.source(bundleName: $0) }) throws -> PackageBuildPlan {
+        guard let (closures, byID) = try plan(imports: imports, products: products, packages: packages) else { return PackageBuildPlan(steps: []) }
+        let order = try topologicalOrder(packages: packages, closures: closures, byID: byID)
+        return PackageBuildPlan(steps: try steps(for: order, closures: closures, byID: byID, binaries: binaries, env: env, cacheRoot: cacheRoot,
+                                                 accessorSource: accessorSource))
+    }
+
+    struct BinaryTarget: Hashable { let package: PackageIdentity; let name: String }
+
+    /// I framework già compilati che servono, con il pacchetto che li indica.
+    static func binaryTargets(imports: Set<String>, products: Set<String>, packages: [PackageBuildInput]) throws -> [(key: BinaryTarget, target: PackageManifest.Target, package: PackageBuildInput)] {
+        guard let (closures, _) = try plan(imports: imports, products: products, packages: packages) else { return [] }
+        return packages.flatMap { package in
+            (closures[package.identity]?.validated.targets ?? []).filter { $0.kind == .binary }.map { (BinaryTarget(package: package.identity, name: $0.target.name), $0.target, package) }
+        }
+    }
+
     public static func make(imports: Set<String>, products: Set<String> = [], packages: [PackageBuildInput], env: PackageBuildEnvironment,
                             cacheRoot: URL, accessorSource: @escaping @Sendable (String) -> String = { ResourceAccessor.source(bundleName: $0) }) throws -> PackageBuildPlan {
+        try make(imports: imports, products: products, packages: packages, binaries: [:], env: env, cacheRoot: cacheRoot, accessorSource: accessorSource)
+    }
+
+    private static func plan(imports: Set<String>, products: Set<String>, packages: [PackageBuildInput]) throws -> (closures: [PackageIdentity: Closure], byID: [PackageIdentity: PackageBuildInput])? {
         let byID = Dictionary(packages.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
         var wanted: [PackageIdentity: [String]] = [:]
         for package in packages {
@@ -154,12 +184,8 @@ extension PackageBuildPlan {
                 if products.contains(product.name) || modules.contains(where: imports.contains) { wanted[package.identity, default: []].append(product.name) }
             }
         }
-        guard !wanted.isEmpty else { return PackageBuildPlan(steps: []) }
-
-        let closures = try settle(&wanted, byID: byID, order: packages.map(\.identity))
-        let order = try topologicalOrder(packages: packages, closures: closures, byID: byID)
-        return PackageBuildPlan(steps: try steps(for: order, closures: closures, byID: byID, env: env, cacheRoot: cacheRoot,
-                                                 accessorSource: accessorSource))
+        guard !wanted.isEmpty else { return nil }
+        return (try settle(&wanted, byID: byID, order: packages.map(\.identity)), byID)
     }
 
     /// Adds the products other packages' closures need until nothing changes; returns each package's closure.
@@ -245,7 +271,7 @@ extension PackageBuildPlan {
     }
 
     private static func steps(for order: [Node], closures: [PackageIdentity: Closure], byID: [PackageIdentity: PackageBuildInput],
-                              env: PackageBuildEnvironment, cacheRoot: URL,
+                              binaries: [BinaryTarget: ResolvedBinary], env: PackageBuildEnvironment, cacheRoot: URL,
                               accessorSource: (String) -> String) throws -> [PackageBuildStep] {
         var built: [Node: PackageBuildStep] = [:]
         var modules: [String: String] = [:]
@@ -268,11 +294,12 @@ extension PackageBuildPlan {
             let swiftVersion = package.manifest.languageMode(for: validated.target)
             let bundle = try resourceBundle(of: validated, package: package, accessorSource: accessorSource)
             // I sorgenti contano sempre: quelli di un pacchetto locale cambiano senza che cambi la versione.
+            let binary = binaries[BinaryTarget(package: node.package, name: node.target)]
             let sourceFiles = try validated.inputs.map { (name: ProjectPaths.relative($0, to: package.directory), contents: try Data(contentsOf: $0)) }
             let key = SourceDigest.compute(files: try resourceDigestFiles(validated) + sourceFiles, salt: [
                 package.identity.id, package.tag.name, package.tag.commit ?? "-", validated.target.name,
                 String(describing: validated.kind), validated.headers.joined(separator: ","),
-                validated.clang.allArguments.joined(separator: "\n"), validated.moduleMap ?? "-",
+                validated.clang.allArguments.joined(separator: "\n"), validated.moduleMap ?? "-", binary?.stamp ?? "-",
                 env.compilerID, env.sdkVersion, env.triple, String(swiftVersion), settings.joined(separator: "\n"),
                 bundle?.directoryName ?? "-", bundle?.accessorSource ?? "-", bundle?.defaultLocalization ?? "-",
             ] + dependencies.map(\.key))
@@ -287,6 +314,7 @@ extension PackageBuildPlan {
                 clangFlags: dependencies.filter { $0.kind != .swift }.flatMap(PackageBuildPlan.clangFlags(for:)))
             step.resourceBundle = bundle
             step.linker = validated.target.linker
+            step.binary = binary
             step.generatedModuleMap = validated.moduleMap
             step.clang = validated.clang
             if validated.kind == .clang { step.clang.search = validated.clang.search + step.clangFlags.filter { $0 != "-Xcc" } }

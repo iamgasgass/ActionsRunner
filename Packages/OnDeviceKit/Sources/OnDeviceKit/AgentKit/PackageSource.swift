@@ -30,11 +30,22 @@ public struct PackageTag: Equatable, Hashable, Sendable {
     public let commit: String?
 
     public init(name: String, version: SemanticVersion, commit: String?) { self.name = name; self.version = version; self.commit = commit }
+
+    /// A commit picked by branch or revision; its id is also its name.
+    public static func commit(_ id: String) -> PackageTag { PackageTag(name: id.lowercased(), version: SemanticVersion(0, 0, 0), commit: id.lowercased()) }
+    public static func isCommit(_ name: String) -> Bool { name.count == 40 && name.allSatisfy { $0.isASCII && $0.isHexDigit } }
+
+    /// Only a release tag or a commit id may become a folder name or part of a URL.
+    var isSafeName: Bool { SemanticVersion(tag: name) != nil || Self.isCommit(name) }
+    var isCommit: Bool { Self.isCommit(name) }
+    /// For the log.
+    var title: String { isCommit ? "commit \(name.prefix(8))" : name }
 }
 
 public enum PackageSourceError: Error, Equatable, Sendable, MessageDescribing {
     case notGitHub(String)
     case noReleases(PackageIdentity)
+    case noBranch(PackageIdentity, String)
     case notFound(PackageIdentity)
     case rateLimited
     case tooLarge
@@ -53,6 +64,8 @@ public enum PackageSourceError: Error, Equatable, Sendable, MessageDescribing {
             "Sono supportati solo i pacchetti su GitHub (https://github.com/<proprietario>/<repo>); trovato \"\(String(text.prefix(80)))\"."
         case .noReleases(let id):
             "\(id.description) non ha tag di versione come 1.2.3."
+        case .noBranch(let id, let branch):
+            "\(id.description) non ha un branch \(String(branch.prefix(80)))."
         case .notFound(let id):
             "\(id.description) non trovato su GitHub (il repository è pubblico o accessibile con il tuo token?)."
         case .rateLimited:
@@ -80,6 +93,15 @@ public protocol PackageSource: Sendable {
     func tags(of identity: PackageIdentity) async throws -> [PackageTag]
     /// Downloads the source archive of `tag` to `file`.
     func archive(of identity: PackageIdentity, tag: PackageTag, to file: URL) async throws
+    /// The commit a branch points at.
+    func commit(of identity: PackageIdentity, branch: String) async throws -> String
+    /// Downloads a prebuilt framework's archive.
+    func artifact(at url: URL, to file: URL) async throws
+}
+
+public extension PackageSource {
+    func commit(of identity: PackageIdentity, branch: String) async throws -> String { throw PackageSourceError.notFound(identity) }
+    func artifact(at url: URL, to file: URL) async throws { throw PackageSourceError.badResponse }
 }
 
 public enum PackageURL {

@@ -6,7 +6,7 @@ import OnDeviceKit
 @MainActor
 @Observable
 final class SDKManager {
-    enum Activity: Equatable { case none, downloading, importing }
+    enum Activity: Equatable { case none, downloading, importing, preparing }
 
     static let sdkName = "iphoneos"
 
@@ -18,6 +18,8 @@ final class SDKManager {
     private(set) var installedVersion: String?
     private(set) var installedBytes = 0
 
+    /// Lavoro da fare una volta sola quando l'SDK è installato.
+    @ObservationIgnored var afterInstall: (@Sendable () -> Void)?
     @ObservationIgnored private let locator: SDKLocator
     @ObservationIgnored private let resources: URL
     @ObservationIgnored private var installer: SDKInstaller?
@@ -128,8 +130,13 @@ final class SDKManager {
         Task {
             let failure = await Task.detached(priority: .userInitiated, operation: work).value
             problem = failure
-            activity = .none
             self.installer = nil
+            refresh()
+            if failure == nil, isInstalled, let afterInstall {
+                activity = .preparing
+                await Task.detached(priority: .userInitiated, operation: afterInstall).value
+            }
+            activity = .none
             background?.end()
             background = nil
             refresh()

@@ -31,5 +31,5 @@ LLVM Exceptions
   Precompilato da Blackpaw Studio; non è nel repository: lo scarica OnDevice/prepare.sh.
 
 Parti di Apple
-  I plugin delle macro e il compiler runtime inclusi nell'app provengono dall'Xcode usato per compilarla; l'SDK di iOS non
+  I plugin delle macro, il compiler runtime e gli header della libreria standard C++ (libc++, progetto LLVM) inclusi nell'app provengono dall'Xcode usato per compilarla; l'SDK di iOS non
   è incluso e si scarica da Apple con il proprio account. Restano soggetti ai contratti di Apple.

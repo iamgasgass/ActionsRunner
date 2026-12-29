@@ -16,7 +16,7 @@ public struct MissingBinary: Equatable, Sendable, Identifiable {
 }
 
 /// Una libreria pronta per il compilatore e per il linker.
-struct ResolvedBinary: Sendable {
+struct ResolvedBinary: Equatable, Sendable {
     /// Argomenti del compilatore (`-I`, `-F`) con cui trovare il modulo.
     var importFlags: [String] = []
     var linkArguments: [String] = []

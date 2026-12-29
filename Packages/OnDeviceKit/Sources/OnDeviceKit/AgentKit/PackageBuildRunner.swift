@@ -46,7 +46,7 @@ public struct PackageBuildRunner: Sendable {
     public func run(_ plan: PackageBuildPlan, progress: (PackageBuildProgress) -> Void) -> PackageBuildResult {
         let fm = FileManager.default
         let pending = plan.steps.filter { !fm.fileExists(atPath: $0.marker.path) }
-        let compiling = pending.filter { $0.kind != .headerOnlyC }
+        let compiling = pending.filter { $0.kind == .swift || $0.kind == .clang }
         var compiled: [String] = []
         for step in pending {
             if let at = compiling.firstIndex(of: step) {
@@ -56,6 +56,7 @@ public struct PackageBuildRunner: Sendable {
                 try? fm.removeItem(at: step.directory)
                 try fm.createDirectory(at: step.directory, withIntermediateDirectories: true)
                 switch step.kind {
+                case .binary: break
                 case .headerOnlyC: try writeShim(step)
                 case .clang:
                     if let map = step.generatedModuleMap { try map.write(to: step.moduleMap, atomically: true, encoding: .utf8) }

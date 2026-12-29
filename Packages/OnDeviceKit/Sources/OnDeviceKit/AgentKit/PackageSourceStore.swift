@@ -24,7 +24,7 @@ public struct PackageSourceStore: Sendable {
     /// the result must sit inside `root`; anything else throws before any disk or network work.
     public func directory(for identity: PackageIdentity, tag: PackageTag) throws -> URL {
         guard identity.isSafeName else { throw PackageSourceError.unsafeName(identity.id) }
-        guard SemanticVersion(tag: tag.name) != nil else { throw PackageSourceError.unsafeName(tag.name) }
+        guard tag.isSafeName else { throw PackageSourceError.unsafeName(tag.name) }
         let directory = root.appendingPathComponent(identity.owner).appendingPathComponent(identity.repo).appendingPathComponent(tag.name)
         let base = ProjectPaths.canonical(root)
         guard ProjectPaths.canonical(directory).hasPrefix(base + "/") else { throw PackageSourceError.unsafeName(tag.name) }

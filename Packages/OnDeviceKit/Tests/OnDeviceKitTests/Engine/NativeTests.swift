@@ -58,7 +58,8 @@ import Testing
 
         let nucleo = try #require(setup.fake.calls.first { $0.value(after: "-module-name") == "Nucleo" }), app = try #require(setup.fake.calls.first { $0.value(after: "-module-name") == "App" })
         #expect(nucleo.contains("-import-underlying-module") && !app.contains("-import-underlying-module"))
-        #expect(nucleo.value(after: "-emit-objc-header-path")?.hasSuffix("/Nucleo-Swift.h") == true && app.value(after: "-emit-objc-header-path")?.hasSuffix("/App-Swift.h") == true)
+        let interfaces = setup.engine.root.appendingPathComponent("cache/Work/w/interfaces")
+        #expect(["Nucleo/Nucleo-Swift.h", "App/App-Swift.h"].allSatisfy { FileManager.default.fileExists(atPath: interfaces.appendingPathComponent($0).path) })
         #expect(app.value(after: "-import-objc-header") == "\(root)/App/Ponte.h" && app.contains { $0.hasSuffix("App.hmap") } && app.contains { $0.hasPrefix("-fmodule-map-file=") })
         let framework = setup.engine.root.appendingPathComponent("cache/Work/w/headers/Frameworks/Nucleo.framework")
         let map = try String(contentsOf: framework.appendingPathComponent("Modules/module.modulemap"), encoding: .utf8)

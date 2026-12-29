@@ -33,22 +33,46 @@ public struct GitHubPackageSource: PackageSource {
 
     /// Protocollo git v2, comando `ls-refs`: tutti i tag in una sola risposta.
     private func publicTags(of identity: PackageIdentity) async throws -> [PackageTag] {
-        var request = URLRequest(url: URL(string: "\(identity.canonicalURL).git/git-upload-pack")!)
-        request.httpMethod = "POST"
-        request.setValue("version=2", forHTTPHeaderField: "Git-Protocol")
-        request.setValue("application/x-git-upload-pack-request", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/x-git-upload-pack-result", forHTTPHeaderField: "Accept")
-        request.httpBody = Data((PktLine.encode("command=ls-refs\n") + "0001" + PktLine.encode("peel\n")
-            + PktLine.encode("ref-prefix refs/tags/\n") + "0000").utf8)
-        let (data, status) = try await http.data(for: request, limit: Self.maxTagBytes)
-        try Self.check(status, identity: identity)
-        return Self.unique(try PktLine.decode(data).compactMap { line in
+        Self.unique(try await references(of: identity, prefix: "refs/tags/").compactMap { line in
             // "<oid> refs/tags/<nome>[ peeled:<oid>]"
             let parts = line.split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init)
             guard parts.count >= 2, parts[1].hasPrefix("refs/tags/") else { return nil }
             let peeled = parts.dropFirst(2).first { $0.hasPrefix("peeled:") }.map { String($0.dropFirst(7)) }
             return Self.tag(String(parts[1].dropFirst(10)), commit: peeled ?? parts[0])
         })
+    }
+
+    public func commit(of identity: PackageIdentity, branch: String) async throws -> String {
+        guard identity.isSafeName, VersionRequirement.isSafeReference(branch) else { throw PackageSourceError.unsafeName(branch) }
+        let name = "refs/heads/\(branch)"
+        do {
+            // Il prefisso può combaciare anche con branch dal nome più lungo.
+            for line in try await references(of: identity, prefix: name) {
+                let parts = line.split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init)
+                if parts.count >= 2, parts[1] == name { return parts[0] }
+            }
+            throw PackageSourceError.noBranch(identity, branch)
+        } catch PackageSourceError.notFound where token != nil {
+            struct Reference: Decodable { struct Object: Decodable { let sha: String }; let object: Object }
+            let path = branch.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "._-/"))) ?? branch
+            let (data, status) = try await http.data(for: apiRequest("repos/\(identity.id)/git/ref/heads/\(path)"), limit: Self.maxTagBytes)
+            try Self.check(status, identity: identity)
+            guard let found = try? JSONDecoder().decode(Reference.self, from: data) else { throw PackageSourceError.badResponse }
+            return found.object.sha
+        }
+    }
+
+    private func references(of identity: PackageIdentity, prefix: String) async throws -> [String] {
+        var request = URLRequest(url: URL(string: "\(identity.canonicalURL).git/git-upload-pack")!)
+        request.httpMethod = "POST"
+        request.setValue("version=2", forHTTPHeaderField: "Git-Protocol")
+        request.setValue("application/x-git-upload-pack-request", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/x-git-upload-pack-result", forHTTPHeaderField: "Accept")
+        request.httpBody = Data((PktLine.encode("command=ls-refs\n") + "0001" + PktLine.encode("peel\n")
+            + PktLine.encode("ref-prefix \(prefix)\n") + "0000").utf8)
+        let (data, status) = try await http.data(for: request, limit: Self.maxTagBytes)
+        try Self.check(status, identity: identity)
+        return try PktLine.decode(data)
     }
 
     private func apiTags(of identity: PackageIdentity) async throws -> [PackageTag] {
@@ -79,14 +103,20 @@ public struct GitHubPackageSource: PackageSource {
     // MARK: Archivi
 
     public func archive(of identity: PackageIdentity, tag: PackageTag, to file: URL) async throws {
-        guard identity.isSafeName, SemanticVersion(tag: tag.name) != nil else { throw PackageSourceError.unsafeName(tag.name) }
-        let limit = PackageLimits.standard.compressedBytes
-        let direct = URLRequest(url: URL(string: "https://codeload.github.com/\(identity.id)/tar.gz/refs/tags/\(tag.name)")!)
+        guard identity.isSafeName, tag.isSafeName else { throw PackageSourceError.unsafeName(tag.name) }
+        let limit = PackageLimits.standard.compressedBytes, reference = tag.isCommit ? tag.name : "refs/tags/\(tag.name)"
+        let direct = URLRequest(url: URL(string: "https://codeload.github.com/\(identity.id)/tar.gz/\(reference)")!)
         var status = try await http.download(direct, to: file, limit: limit)
         if status == 404 || status == 401, token != nil {
-            status = try await http.download(apiRequest("repos/\(identity.id)/tarball/refs/tags/\(tag.name)"), to: file, limit: limit)
+            status = try await http.download(apiRequest("repos/\(identity.id)/tarball/\(reference)"), to: file, limit: limit)
         }
         try Self.check(status, identity: identity)
+    }
+
+    /// Senza credenziali: l'indirizzo lo sceglie il pacchetto, e può essere di chiunque.
+    public func artifact(at url: URL, to file: URL) async throws {
+        let status = try await http.download(URLRequest(url: url), to: file, limit: BinaryArtifacts.maxBytes)
+        guard status == 200 else { throw PackageSourceError.network("\(url.host ?? "il server") ha risposto \(status)") }
     }
 
     private func apiRequest(_ path: String) -> URLRequest {

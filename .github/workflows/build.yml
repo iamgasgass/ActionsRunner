@@ -190,7 +190,10 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Test di OnDeviceKit (macOS)
-        run: swift test --package-path Packages/OnDeviceKit
+        # Con il percorso del compilatore girano anche i test che confrontano le build incrementali con quelle da zero.
+        run: |
+          export ONDEVICE_FRONTEND="$(xcrun -f swift-frontend)" ONDEVICE_FRONTEND_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          swift test --package-path Packages/OnDeviceKit
 
       - name: Installa XcodeGen
         run: brew install xcodegen

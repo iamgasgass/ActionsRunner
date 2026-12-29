@@ -18,6 +18,14 @@ struct StorePackageInspector: PackageInspecting {
 
     func tags(of identity: PackageIdentity) async throws -> [PackageTag] { try await source.tags(of: identity) }
 
+    func tag(of identity: PackageIdentity, reference: String) async throws -> PackageTag {
+        guard VersionRequirement.isSafeReference(reference) else { throw PackageSourceError.unsafeName(reference) }
+        if PackageTag.isCommit(reference) { return .commit(reference) }
+        let commit = try await source.commit(of: identity, branch: reference)
+        guard PackageTag.isCommit(commit) else { throw PackageSourceError.badResponse }
+        return .commit(commit)
+    }
+
     func inspect(_ identity: PackageIdentity, tag: PackageTag) async throws -> PackageInspection {
         if store.existingEntry(for: identity, tag: tag) == nil { progress(.downloading(identity.id)) }
         let entry = try await store.ensure(identity, tag: tag, from: source)

@@ -71,8 +71,8 @@ ospitati da GitHub e ne segue l'esecuzione. Tutto ciò che GitHub produce arriva
 per step, annotazioni e artifact come un `.ipa`.
 
 Puoi quindi compilare un'app iOS su un **Mac di GitHub con Xcode** partendo da uno ZIP sull'iPhone, senza
-avere un Mac. Per le app scritte in Swift c'è anche un secondo motore, che
-[compila sul dispositivo](#compilare-sul-dispositivo).
+avere un Mac. C'è anche un secondo motore, che
+[compila sul dispositivo](#compilare-sul-dispositivo) app in Swift, Objective-C, C e C++.
 
 > [!NOTE]
 > Il motore GitHub usa solo framework Apple. Quello sul dispositivo contiene codice di terze parti
@@ -172,10 +172,12 @@ l'app: il codice non lascia l'iPhone. Il motore GitHub resta com'è, i due sono 
 2. Nel progetto, **Compila sul dispositivo** → scegli app e configurazione → **Compila**.
 3. **Installa in LiveContainer**, oppure condividi l'IPA. Resta anche nell'app File, nella cartella *IPA*.
 
-La prima compilazione è la più lenta, perché prepara i moduli di sistema; le successive ricompilano solo i
-moduli cambiati. Tieni l'app aperta fino alla fine: la memoria
-necessaria cresce con il progetto (da circa 500 MB a 2 GB per un'app di 66.000 righe) e, se manca, iOS chiude l'app.
-Debug è più veloce di Release e ne usa un po' meno.
+I moduli di sistema si preparano una volta sola, dopo l'installazione dell'SDK. In **Debug** si ricompilano solo i
+file cambiati e quelli che ne dipendono; in **Release** ogni modulo cambiato si ottimizza per intero, usando più core
+per generare il codice. Un modulo che non cambia la propria interfaccia non fa ricompilare chi lo usa.
+
+Tieni l'app aperta fino alla fine: la memoria necessaria cresce con il progetto (da circa 500 MB a 2 GB per un'app di
+66.000 righe) e, se manca, iOS chiude l'app. Debug è più veloce di Release e ne usa un po' meno.
 
 ### SDK di iOS
 
@@ -200,16 +202,18 @@ sceglie da sé come consegnare l'IPA:
 ### Cosa si può compilare
 
 Progetti `.xcodeproj` e XcodeGen, app di Swift Playgrounds e cartelle con un file `@main`, con framework
-interni e pacchetti Swift (locali o su GitHub, con versioni pubblicate).
+interni e pacchetti Swift, locali o su GitHub (versione, branch o commit completo).
 
 | Elemento | Sul dispositivo |
 | --- | --- |
 | Swift, SwiftUI, UIKit, macro di Apple | sì |
 | Immagini (PNG, JPEG, PDF, SVG), colori, icone, colore d'accento, testi `.xcstrings` | sì |
 | Framework già compilati (`.xcframework`, `.framework`, `.a`), `OTHER_LDFLAGS` | sì, statici e dinamici |
-| Estensioni e widget in Swift | sì, compilati e inseriti nell'app |
+| Estensioni e widget | sì, compilati e inseriti nell'app |
 | Script di build, storyboard, Core Data, Metal, azioni di Comandi Rapidi, app per Apple Watch | sì, dopo la preparazione su GitHub |
-| C, C++, Objective-C fra i sorgenti dell'app | no, la compilazione si ferma e lo spiega |
+| C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |
+| Pacchetti con framework già compilati (`binaryTarget`) | sì, scaricati e verificati con l'impronta di `Package.swift` |
+| Pacchetti con macro o plugin propri | no, la compilazione si ferma e lo spiega |
 | Versione minima di iOS | 17.0 o successiva |
 
 Di `UIImage(named:)` vale sempre la variante chiara; `Image("nome")` e `UIImage.nome` seguono l'aspetto.
@@ -249,7 +253,8 @@ Per tutto il resto c'è il motore GitHub.
   dell'invio. Le variabili sono copiate in chiaro, come su GitHub.
 - App Transport Security attivo: nessuna connessione non cifrata verso internet. L'IPA per LiveContainer è
   servito solo su `127.0.0.1`, per pochi minuti.
-- Nessuna analisi, telemetria o servizio esterno oltre a GitHub e, solo per scaricare l'SDK, Apple.
+- Nessuna analisi, telemetria o servizio esterno oltre a GitHub, ad Apple (solo per scaricare l'SDK) e ai
+  siti da cui un pacchetto Swift dichiara di scaricare i suoi framework già compilati.
 
 ## Build con GitHub Actions
 

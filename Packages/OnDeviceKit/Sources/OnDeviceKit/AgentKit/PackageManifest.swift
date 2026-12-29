@@ -40,6 +40,13 @@ public struct PackageManifest: Equatable, Sendable {
             case versions(VersionRequirement)
             /// A branch, revision, local path or registry id: never buildable. The text says why.
             case unsupported(String)
+
+            static func reference(_ name: String, isRevision: Bool) -> Requirement {
+                guard VersionRequirement.isSafeReference(name) else { return .unsupported("è indicato con un nome non valido") }
+                // Un commit abbreviato non si può scaricare: GitHub accetta solo quello completo.
+                if isRevision, !PackageTag.isCommit(name) { return .unsupported("è indicato con una revisione abbreviata: serve il commit completo, di 40 caratteri") }
+                return .versions(.reference(name))
+            }
         }
         public let url: String
         public let requirement: Requirement
@@ -101,6 +108,9 @@ public struct PackageManifest: Equatable, Sendable {
         public let hasCSettings: Bool
         var clang = ClangSettings()
         var linker = LinkerSettings()
+        /// For a binary target that isn't in the repository.
+        var binaryURL: String?
+        var checksum: String?
         public let usesPlugins: Bool
         public var settings: Settings
 

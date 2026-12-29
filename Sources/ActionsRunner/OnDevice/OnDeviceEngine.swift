@@ -34,6 +34,19 @@ final class OnDeviceEngine {
         sdk = SDKManager(locator: locator, resources: resources)
         isAvailable = ToolchainBridge.toolchain != nil && layout.missingParts().isEmpty
         interrupted = BuildMarker.takeInterrupted(Self.folders)
+        guard isAvailable, let toolchain = ToolchainBridge.toolchain else { return }
+        let builder = ProjectBuilder(toolchain: toolchain, layout: layout, folders: Self.folders, source: GitHubPackageSource(token: nil), compilerID: Self.compilerID) { _ in }
+        // Se non riesce non è un problema: li crea la prima compilazione.
+        sdk.afterInstall = {
+            guard OnDeviceEngine.lock.acquire() else { return }
+            defer { OnDeviceEngine.lock.release() }
+            try? builder.prepareSystemModules()
+        }
+    }
+
+    private static var compilerID: String {
+        let main = Bundle.main
+        return ToolchainInfo.compilerID(stamps: ToolchainInfo.stamps(info: main.infoDictionary ?? [:], executable: main.executableURL, resources: main.resourceURL, frameworks: main.privateFrameworksURL))
     }
 
     var isBuilding: Bool { builds.values.contains { $0.isRunning } }
@@ -54,14 +67,15 @@ final class OnDeviceEngine {
         let model = model(for: project)
         guard !model.isRunning, let toolchain = ToolchainBridge.toolchain else { return }
         // Il compilatore usa stato globale del processo: una compilazione alla volta.
-        guard Self.lock.acquire() else {
+        let waits = sdk.activity == .preparing
+        guard waits || Self.lock.acquire() else {
             model.fail("È già in corso un'altra compilazione o un'operazione sull'SDK.")
             return
         }
         model.begin()
         let layout = layout, folders = Self.folders
-        let stamps = ToolchainInfo.stamps(info: Bundle.main.infoDictionary ?? [:], executable: Bundle.main.executableURL, resources: Bundle.main.resourceURL,
-                                          frameworks: Bundle.main.privateFrameworksURL)
+        let compilerID = Self.compilerID
+        if waits { model.add("Aspetto che siano pronti i moduli di sistema…", .info) }
         let packages = GitHubPackageSource(token: Keychain.get(GitHubAPI.tokenAccount))
         let projectID = project.id.uuidString, binaries = project.binaries, prepared = project.prepared
         let previousIdle = UIApplication.shared.isIdleTimerDisabled
@@ -70,11 +84,17 @@ final class OnDeviceEngine {
 
         model.task = Task.detached(priority: .userInitiated) { [weak model] in
             let builder = ProjectBuilder(toolchain: toolchain, layout: layout, folders: folders, source: packages,
-                                         compilerID: ToolchainInfo.compilerID(stamps: stamps)) { event in
+                                         compilerID: compilerID) { event in
                 DispatchQueue.main.async { MainActor.assumeIsolated { model?.receive(event) } }
             }
             let result: Result<BuildOutput, Error>
+            var holds = !waits
+            defer { if holds { OnDeviceEngine.lock.release() } }
             do {
+                while !holds {
+                    try await Task.sleep(for: .milliseconds(300))
+                    holds = OnDeviceEngine.lock.acquire()
+                }
                 let loaded = try OnDeviceEngine.loader(for: project).load(source, configuration: configuration)
                 if let free = OnDeviceEngine.availableMemory(), let need = loaded.apps.first(where: { $0.name == target })?.estimatedMemory(configuration: configuration), free >> 20 < need {
                     let text = "Servono circa \(need) MB di memoria e iOS ne concede \(free >> 20): potrebbe chiudere l'app. Chiudi le altre app\(configuration == "Debug" ? "" : " o prova Debug, che ne usa un po' meno")."
@@ -83,7 +103,6 @@ final class OnDeviceEngine {
                 result = .success(try await builder.build(BuildRequest(project: loaded, target: target, configuration: configuration, workID: projectID,
                                                                        output: OnDeviceEngine.output, binaries: binaries, prepared: prepared)))
             } catch { result = .failure(error) }
-            OnDeviceEngine.lock.release()
             // Passa dalla stessa coda degli eventi, così l'esito arriva dopo l'ultima riga di log.
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

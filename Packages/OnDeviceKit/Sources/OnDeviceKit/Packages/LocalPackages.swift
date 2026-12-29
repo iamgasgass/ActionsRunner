@@ -58,7 +58,12 @@ struct LocalPackages: Sendable {
 
 /// Le versioni fissate da Xcode in `Package.resolved`.
 enum PackageResolvedFile {
-    static func pins(in root: URL) -> [PackageIdentity: SemanticVersion] {
+    static func pins(in root: URL) -> [PackageIdentity: SemanticVersion] { first(in: root, parse) }
+
+    /// I commit a cui sono fissati i branch: `proprietario/repo branch` → commit.
+    static func branches(in root: URL) -> [String: String] { first(in: root, parseBranches) }
+
+    private static func first<Key, Value>(in root: URL, _ parse: (Data) -> [Key: Value]) -> [Key: Value] {
         let files = candidates(in: root, depth: 0).sorted { ($0.pathComponents.count, $0.path) < ($1.pathComponents.count, $1.path) }
         for file in files {
             guard let data = try? Data(contentsOf: file), data.count < 4 << 20 else { continue }
@@ -68,11 +73,24 @@ enum PackageResolvedFile {
         return [:]
     }
 
+    private static func list(_ data: Data) -> [[String: Any]] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return (json["pins"] ?? (json["object"] as? [String: Any])?["pins"]) as? [[String: Any]] ?? []
+    }
+
+    static func parseBranches(_ data: Data) -> [String: String] {
+        var result: [String: String] = [:]
+        for pin in list(data) {
+            guard let url = (pin["location"] ?? pin["repositoryURL"]) as? String, let identity = try? PackageURL.normalize(url), let state = pin["state"] as? [String: Any],
+                  let branch = state["branch"] as? String, let commit = state["revision"] as? String, PackageTag.isCommit(commit) else { continue }
+            result["\(identity.id) \(branch)"] = commit
+        }
+        return result
+    }
+
     static func parse(_ data: Data) -> [PackageIdentity: SemanticVersion] {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let pins = (json["pins"] ?? (json["object"] as? [String: Any])?["pins"]) as? [[String: Any]] else { return [:] }
         var result: [PackageIdentity: SemanticVersion] = [:]
-        for pin in pins {
+        for pin in list(data) {
             guard let url = (pin["location"] ?? pin["repositoryURL"]) as? String, let identity = try? PackageURL.normalize(url),
                   let version = ((pin["state"] as? [String: Any])?["version"] as? String).flatMap({ SemanticVersion(tag: $0) }) else { continue }
             result[identity] = version

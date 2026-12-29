@@ -80,7 +80,7 @@ private let swiftFile = "public let x = 1\n"
     @Test func rejectsEachUnbuildableTargetKindWithItsName() {
         let cases: [(String, String)] = [
             (#".executableTarget(name: "T")"#, "eseguibile"), (#".macro(name: "T")"#, "macro"),
-            (#".plugin(name: "T", capability: .buildTool())"#, "plugin"), (#".binaryTarget(name: "T", path: "T.xcframework")"#, "binario"),
+            (#".plugin(name: "T", capability: .buildTool())"#, "plugin"),
             (#".systemLibrary(name: "T")"#, "sistema"),
         ]
         for (target, word) in cases {

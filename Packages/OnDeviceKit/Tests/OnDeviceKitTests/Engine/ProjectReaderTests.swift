@@ -135,7 +135,7 @@ import Testing
         #expect(result.targets[1].files.swift.map(\.lastPathComponent) == ["Lib.swift"])
         #expect(result.packages.first { $0.name == "Tool" }?.location
             == .remote(url: "https://github.com/Autore/Tool", requirement: .versions(.upToNextMajor(from: SemanticVersion(1, 2, 0)))))
-        guard case .remote(_, .unsupported)? = result.packages.first(where: { $0.name == "Ramo" })?.location else { Issue.record("il branch va rifiutato"); return }
+        guard case .remote(_, .versions(.reference("main")))? = result.packages.first(where: { $0.name == "Ramo" })?.location else { Issue.record("il branch non è stato letto"); return }
     }
 
     @Test func findsAppsWithoutAProjectFile() throws {

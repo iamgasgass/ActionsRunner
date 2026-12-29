@@ -12,7 +12,7 @@ public struct ProjectGap: Equatable, Sendable, Identifiable {
         case resources
         /// Metadati delle azioni per Comandi Rapidi e Siri.
         case intents
-        /// App per Apple Watch, App Clip ed estensioni che non sono in Swift.
+        /// App per Apple Watch, App Clip e altri target che il motore non compila.
         case companions
     }
 

@@ -63,11 +63,17 @@ public struct SwiftModuleOptions: Equatable, Sendable {
 public enum BuildArgs {
     private static func common(_ sources: [URL], moduleName: String, env: BuildEnvironment) throws -> [String] {
         guard !sources.isEmpty else { throw PackageBuildStepError.noSources }
-        return ["-c"] + sources.map(\.path) + [
+        return ["-c"] + sources.map(\.path) + settings(moduleName: moduleName, env: env)
+    }
+
+    private static func settings(moduleName: String, env: BuildEnvironment) -> [String] {
+        [
             "-target", env.triple, "-sdk", env.sdk, "-resource-dir", env.resourceDir, "-module-name", moduleName,
             "-module-cache-path", env.moduleCachePath, "-diagnostic-style", "llvm", "-no-color-diagnostics",
             // Il driver `swiftc` lo passa sempre; il frontend da solo no, e nasconderebbe gli overlay di SwiftUI (Map, VideoPlayer).
             "-enable-cross-import-overlays",
+            // Gli header di Apple non cambiano: chi installa un altro SDK cambia anche la cache.
+            "-disable-modules-validate-system-headers",
         ]
     }
 
@@ -75,29 +81,49 @@ public enum BuildArgs {
     /// Con `moduleOut` si emette anche il `.swiftmodule`, per i moduli che altri importano.
     public static func project(sources: [URL], moduleName: String, options: SwiftModuleOptions, isLibrary: Bool, env: BuildEnvironment,
                                importPaths: [String], clangFlags: [String], objectOut: String, moduleOut: String? = nil, headerOut: String? = nil) throws -> [String] {
-        var args = try common(sources, moduleName: moduleName, env: env)
+        try swift(.whole(objects: [objectOut], threads: 0, module: moduleOut, header: headerOut), sources: sources, moduleName: moduleName, options: options,
+                  isLibrary: isLibrary, env: env, importPaths: importPaths, clangFlags: clangFlags)
+    }
+
+    static func swift(_ job: SwiftJob, sources: [URL], moduleName: String, options: SwiftModuleOptions, isLibrary: Bool, env: BuildEnvironment,
+                      importPaths: [String], clangFlags: [String]) throws -> [String] {
+        guard !sources.isEmpty else { throw PackageBuildStepError.noSources }
+        var args: [String]
+        switch job {
+        case .whole(let objects, let threads, let module, let header):
+            args = ["-c"] + sources.map(\.path) + objects.flatMap { ["-o", $0] } + (threads > 0 ? ["-num-threads", String(threads)] : [])
+            if let module { args += ["-emit-module-path", module] }
+            // L'interfaccia con cui il codice Objective-C del progetto usa quello Swift.
+            if let header { args += ["-emit-objc-header-path", header] }
+        case .files(let units):
+            let primary = Set(units.map(\.source))
+            // Le uscite vanno nell'ordine dei file primari.
+            args = ["-c"] + units.flatMap { ["-primary-file", $0.source] } + sources.map(\.path).filter { !primary.contains($0) }
+                + units.flatMap { ["-o", $0.object, "-emit-reference-dependencies-path", $0.dependencies] }
+        case .interface(let module, let header):
+            args = ["-emit-module"] + sources.map(\.path) + ["-experimental-skip-non-inlinable-function-bodies-without-types", "-o", module]
+            if let header { args += ["-emit-objc-header-path", header] }
+        }
+        args += settings(moduleName: moduleName, env: env)
         args += [options.optimize ? "-O" : "-Onone", "-swift-version", String(options.languageMode)]
         if let level = options.strictConcurrency { args.append("-strict-concurrency=\(level)") }
         args += options.conditions.flatMap { ["-D", $0] }
         if isLibrary || !sources.contains(where: { $0.lastPathComponent == "main.swift" }) { args.append("-parse-as-library") }
         if let header = options.bridgingHeader { args += ["-import-objc-header", header] }
         args += importPaths.flatMap { ["-I", $0] }
-        args += options.flags + clangFlags
-        args += plugins(env)
-        if let moduleOut { args += ["-emit-module-path", moduleOut] }
-        // L'interfaccia con cui il codice Objective-C del progetto usa quello Swift.
-        if let headerOut { args += ["-emit-objc-header-path", headerOut] }
-        return args + ["-o", objectOut]
+        return args + options.flags + clangFlags + plugins(env)
     }
 
     /// Un modulo di un pacchetto Swift.
-    public static func package(_ compile: PackageModuleCompile, env: BuildEnvironment, optimize: Bool) throws -> [String] {
+    public static func package(_ compile: PackageModuleCompile, env: BuildEnvironment, optimize: Bool, threads: Int = 0) throws -> [String] {
         var args = try common(compile.sources, moduleName: compile.moduleName, env: env)
         args += ["-parse-as-library", optimize ? "-O" : "-Onone", "-swift-version", String(compile.swiftVersion)]
         args += compile.importPaths.flatMap { ["-I", $0] }
         // I pacchetti possono usare le macro di Apple (@Observable, #Preview): servono gli stessi plugin dell'app.
         args += compile.settings + plugins(env)
-        return args + ["-emit-module-path", compile.moduleOut, "-o", compile.objectOut]
+        args += ["-emit-module-path", compile.moduleOut]
+        guard threads > 0, compile.sources.count > 1 else { return args + ["-o", compile.objectOut] }
+        return args + ["-num-threads", String(threads)] + compile.sources.indices.flatMap { ["-o", PackageBuildStep.object($0, of: compile.objectOut)] }
     }
 
     // MARK: C, C++, Objective-C

@@ -18,6 +18,7 @@ struct BuildJob {
     private let work: URL
     private let tools: ToolRunner
     private let folders: BuildFolders
+    private let products: ModuleFolders
     private let compilerID: String
     private let report: ProjectBuilder.Report
 
@@ -37,8 +38,8 @@ struct BuildJob {
     private var isExtension: Bool { app.kind == .appExtension }
     private var executable: URL { work.appendingPathComponent("link/app") }
 
-    init(request: BuildRequest, target: ProjectTarget, work: URL, tools: ToolRunner, folders: BuildFolders, compilerID: String, report: @escaping ProjectBuilder.Report) {
-        self.request = request; app = target; self.work = work; self.tools = tools; self.folders = folders
+    init(request: BuildRequest, target: ProjectTarget, work: URL, tools: ToolRunner, folders: BuildFolders, products: ModuleFolders, compilerID: String, report: @escaping ProjectBuilder.Report) {
+        self.request = request; app = target; self.work = work; self.tools = tools; self.folders = folders; self.products = products
         self.compilerID = compilerID; self.report = report
     }
 
@@ -71,7 +72,9 @@ struct BuildJob {
             let options = SwiftModuleOptions(settings: target.settings, configuration: request.configuration, sourceRoot: sourceRoot,
                                              root: request.project.root, warn: { warn("\(target.name): \($0)") })
             var module = Module(target: target, sourceRoot: sourceRoot, options: options)
-            if isExtension, target.name == app.name { module.options.flags.append("-application-extension") }
+            // Con questa opzione il compilatore ricrea da zero tutti i moduli di sistema, minuti di lavoro. Serve solo a chi distingue
+            // le estensioni nelle annotazioni di disponibilità: il collegamento la usa comunque.
+            if isExtension, target.name == app.name, Self.sources(of: target, contain: "ApplicationExtension\\b") { module.options.flags.append("-application-extension") }
             if !target.files.dataModels.isEmpty, let prepared = request.prepared, reference?.part.resources == current.resources { module.generated = prepared.derivedSources(for: target) }
             module.binaries = try target.binaries.compactMap { request.project.locate($0, store: request.binaries) }.map { try ResolvedBinary($0, platform: request.platform) }
             module.linker = LinkerOptions(target.settings.words("OTHER_LDFLAGS"))
@@ -128,14 +131,22 @@ struct BuildJob {
             }
         }
         let inputs = try await workspace.resolve(products, imports: imports)
-        for input in inputs { report(.log("\(input.manifest.name) \(LocalPackages.isLocal(input.identity) ? "(locale)" : input.tag.name)")) }
+        for input in inputs { report(.log("\(input.manifest.name) \(LocalPackages.isLocal(input.identity) ? "(locale)" : input.tag.title)")) }
         try Task.checkCancellation()
-        do { packages = try PackageBuildPlan.make(imports: imports, products: native, packages: inputs, env: env.packageBuild, cacheRoot: folders.packageProducts) }
+        do {
+            let artifacts = BinaryArtifacts(root: folders.packages.appendingPathComponent(".binaries", isDirectory: true), source: source)
+            var binaries: [PackageBuildPlan.BinaryTarget: ResolvedBinary] = [:]
+            for item in try PackageBuildPlan.binaryTargets(imports: imports, products: native, packages: inputs) {
+                let url = try await artifacts.locate(item.target, package: item.package.directory) { report(.log("Scarico il framework \(item.target.name)…")) }
+                binaries[item.key] = try ResolvedBinary(url, platform: request.platform)
+            }
+            packages = try PackageBuildPlan.make(imports: imports, products: native, packages: inputs, binaries: binaries, env: env.packageBuild, cacheRoot: folders.packageProducts)
+        }
         catch let error as MessageDescribing { throw OnDeviceError(LocalPackages.clean(error.messageText())) }
 
         // I pacchetti si compilano ottimizzati anche in Debug: restano in cache e il codice generico è molto più veloce.
-        let env = env!, tools = tools, folders = folders, app = app.name
-        let runner = PackageBuildRunner(moduleArguments: { try BuildArgs.package($0, env: env, optimize: true) }, compile: { step, arguments in
+        let env = env!, tools = tools, folders = folders, app = app.name, threads = tools.threads
+        let runner = PackageBuildRunner(moduleArguments: { try BuildArgs.package($0, env: env, optimize: true, threads: threads) }, compile: { step, arguments in
             BuildMarker.write(project: app, step: step.module, in: folders)
             let result = tools.frontend(arguments, label: step.module)
             return PackageCompileOutput(exitCode: result.exitCode, log: result.log)
@@ -206,7 +217,7 @@ struct BuildJob {
             try Task.checkCancellation()
             let name = module.target.moduleName, isLibrary = index < modules.count - 1
             guard !modules[..<index].contains(where: { $0.target.moduleName == name }) else { throw OnDeviceError("Due target producono lo stesso modulo \(name).") }
-            let folder = work.appendingPathComponent("modules/\(name)", isDirectory: true), interface = work.appendingPathComponent("interfaces/\(name)", isDirectory: true)
+            let interface = work.appendingPathComponent("interfaces/\(name)", isDirectory: true)
             binaryFlags += module.binaries.flatMap(\.importFlags)
             let needsInterface = modules[index...].contains { !$0.target.files.native.isEmpty }
             let search = try headers.searchArguments(for: module.target, generated: needsInterface ? interface : nil)
@@ -214,45 +225,41 @@ struct BuildJob {
                 let seesHeaders = headers.areVisible(to: module.options)
                 var clangFlags = seesHeaders ? search.flatMap { ["-Xcc", $0] } : []
                 if isLibrary, headers.hasUnderlyingModule(module.target) { clangFlags.append("-import-underlying-module") }
-                let key = try compileSwift(module, isLibrary: isLibrary, folder: folder, importPaths: importPaths, clangFlags: binaryFlags + packages.appClangFlags + clangFlags,
+                let print = try compileSwift(module, isLibrary: isLibrary, importPaths: &importPaths, clangFlags: binaryFlags + packages.appClangFlags + clangFlags,
                                            interface: needsInterface ? interface : nil, salts: salts + (seesHeaders ? [headerDigest] : []))
-                salts.append(key)
-                if isLibrary { importPaths.append(folder.path) }
+                if let print { salts.append(print) }
             }
             if !module.target.files.native.isEmpty { try compileNative(module, search: search + binaryFlags + packages.clangArguments, salts: nativeSalts) }
             for (path, file) in FileTree.allFiles(in: interface) where isLibrary && needsInterface { nativeSalts.append(SourceDigest.compute(files: [(path, try Data(contentsOf: file))], salt: [])) }
         }
     }
 
-    /// Restituisce la chiave del modulo: cambia quando cambia qualcosa da cui dipende.
-    private mutating func compileSwift(_ module: Module, isLibrary: Bool, folder: URL, importPaths: [String], clangFlags: [String], interface: URL?, salts: [String]) throws -> String {
-        let name = module.target.moduleName, fm = FileManager.default
-        let object = folder.appendingPathComponent("\(name).o"), swiftmodule = folder.appendingPathComponent("\(name).swiftmodule"), note = folder.appendingPathComponent("key")
-        let sources = module.target.files.swift + module.generated
+    /// Restituisce l'impronta di ciò che il modulo offre agli altri: se non cambia, chi lo importa non va ricompilato.
+    private mutating func compileSwift(_ module: Module, isLibrary: Bool, importPaths: inout [String], clangFlags: [String], interface: URL?, salts: [String]) throws -> String? {
+        let name = module.target.moduleName, sources = module.target.files.swift + module.generated, env = env!, paths = importPaths, target = module
         let header = interface.map { $0.appendingPathComponent(Self.plainName(module.target.settings["SWIFT_OBJC_INTERFACE_HEADER_NAME"]) ?? "\(name)-Swift.h") }
-        let arguments = try BuildArgs.project(sources: sources, moduleName: name, options: module.options, isLibrary: isLibrary, env: env, importPaths: importPaths,
-                                              clangFlags: clangFlags, objectOut: object.path, moduleOut: isLibrary ? swiftmodule.path : nil, headerOut: header?.path)
-        let key = SourceDigest.compute(files: try sources.map { ($0.path, try Data(contentsOf: $0)) }, salt: arguments + salts + [env.compilerID])
-        objects.append(object.path)
-        if (try? String(contentsOf: note, encoding: .utf8)) == key, fm.fileExists(atPath: object.path), header.map({ fm.fileExists(atPath: $0.path) }) ?? true {
-            report(.log("\(name): nessuna modifica."))
-        } else {
-            for old in [folder] + (interface.map { [$0] } ?? []) {
-                try? fm.removeItem(at: old)
-                try fm.createDirectory(at: old, withIntermediateDirectories: true)
-            }
-            report(.log("Compilo \(name) (\(sources.count) file)…"))
-            mark(name)
-            let result = tools.frontend(arguments, label: name)
-            guard result.succeeded, fm.fileExists(atPath: object.path) else {
-                throw failure(module: name, code: result.exitCode, log: result.log, root: request.project.root)
-            }
-            let diagnostics = DiagnosticsParser.parse(log: result.log, snapshotDir: request.project.root.path)
-            if !diagnostics.isEmpty { report(.diagnostics(diagnostics)) }
-            try key.write(to: note, atomically: true, encoding: .utf8)
+        func arguments(_ job: SwiftJob) throws -> [String] {
+            try BuildArgs.swift(job, sources: sources, moduleName: name, options: target.options, isLibrary: isLibrary, env: env, importPaths: paths, clangFlags: clangFlags)
         }
+        // La cartella dipende dal contesto: un framework interno compilato per un'estensione serve così com'è anche all'app.
+        let own = try arguments(.interface(module: "", header: header?.path)).filter { !$0.hasSuffix(".swift") }
+        let context = SourceDigest.compute(files: [], salt: own + module.generated.map(\.path) + salts + [env.compilerID])
+        let folder = products.folder(name, context: context)
+        var compiler = SwiftModuleCompiler(tools: tools, name: name, folder: folder, sources: sources, incremental: !module.options.optimize, header: header, emitsModule: isLibrary,
+                                           context: context, arguments: arguments)
+        compiler.progress = { [report] count in report(.log(count == sources.count ? "Compilo \(name) (\(count) file)…" : "Compilo \(name): \(count) file su \(sources.count)…")) }
+        mark(name)
+        do {
+            let output = try compiler.compile()
+            if output.compiled == 0 { report(.log("\(name): nessuna modifica.")) }
+            objects += output.objects
+            let diagnostics = DiagnosticsParser.parse(log: output.log, snapshotDir: request.project.root.path)
+            if !diagnostics.isEmpty { report(.diagnostics(diagnostics)) }
+        } catch let error as SwiftModuleCompiler.Failure { throw failure(module: name, code: error.exitCode, log: error.log, root: request.project.root) }
         if let header { try headers.add(swiftHeader: header, of: module.target) }
-        return key
+        guard isLibrary else { return nil }
+        importPaths.append(folder.path)
+        return SourceDigest.compute(files: [(name, try Data(contentsOf: compiler.module))], salt: [])
     }
 
     private mutating func compileNative(_ module: Module, search: [String], salts: [String]) throws {
@@ -299,7 +306,7 @@ struct BuildJob {
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         let targets = modules.map(\.target)
         func unique(_ names: [String]) -> [String] { names.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
-        let options = modules.map(\.linker), binaries = modules.flatMap(\.binaries)
+        let options = modules.map(\.linker), binaries = modules.flatMap(\.binaries) + packages.binaries
         let weak = unique(targets.flatMap(\.weakFrameworks) + options.flatMap(\.weakFrameworks))
         let system = try SystemLibraries(sdk: URL(fileURLWithPath: env.sdk), platform: request.platform).arguments(
             for: targets.flatMap(\.systemLibraries) + options.flatMap(\.libraries) + packages.libraries + (usesCxx || packages.usesCxx ? ["c++"] : []) + (usesObjectiveC ? ["objc"] : []), symbols: undefinedSymbols(binaries),
@@ -362,7 +369,7 @@ struct BuildJob {
         // Un catalogo di testi che non si riesce a compilare va segnalato, non ignorato: `assemble` lancia un errore.
         try GuestBundleAssembler.assemble(executable: executable, executableName: executableName, infoPlist: info, assets: resources(executableName: executableName),
                                           resourceBundles: packages.resourceBundles, into: bundle)
-        return Bundle(target: app, url: bundle, info: info, libraries: modules.flatMap(\.binaries).compactMap(\.embed))
+        return Bundle(target: app, url: bundle, info: info, libraries: (modules.flatMap(\.binaries) + packages.binaries).compactMap(\.embed))
     }
 
     func package(_ extensions: [Bundle]) throws -> BuildOutput {

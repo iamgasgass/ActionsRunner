@@ -37,7 +37,8 @@ final class FakeToolchain: @unchecked Sendable {
     var native: [[String]] { lock.withLock { nativeRecorded } }
     var nativeFiles: [String] { native.compactMap { $0.value(after: "-c").map { ($0 as NSString).lastPathComponent } } }
     var calls: [[String]] { lock.withLock { recorded } }
-    var modules: [String] { calls.compactMap { $0.value(after: "-module-name") } }
+    /// I moduli compilati, in ordine; la sola creazione dell'interfaccia non conta.
+    var modules: [String] { calls.filter { !$0.contains("-emit-module") }.compactMap { $0.value(after: "-module-name") } }
 
     var toolchain: Toolchain {
         Toolchain(frontend: { [self] args, log in
@@ -47,7 +48,12 @@ final class FakeToolchain: @unchecked Sendable {
                 try? Data("\(source):3:7: error: cannot find 'x' in scope\nlet y = x\n        ^\n".utf8).write(to: URL(fileURLWithPath: log))
                 return 1
             }
-            for flag in ["-o", "-emit-module-path", "-emit-objc-header-path"] { if let path = args.value(after: flag) { try? Data("fake".utf8).write(to: URL(fileURLWithPath: path)) } }
+            // Come nel compilatore vero, l'interfaccia di un modulo cambia solo con le dichiarazioni pubbliche.
+            let interface = args.filter { $0.hasSuffix(".swift") }.sorted().compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }.joined(separator: "\n")
+                .split(separator: "\n").filter { $0.contains("public") }.joined()
+            for (index, flag) in args.enumerated() where ["-o", "-emit-module-path", "-emit-objc-header-path", "-emit-reference-dependencies-path"].contains(flag) {
+                try? Data("fake \(interface)".utf8).write(to: URL(fileURLWithPath: args[index + 1]))
+            }
             return 0
         }, link: { [self] args, _ in
             lock.withLock { recorded.append(args) }

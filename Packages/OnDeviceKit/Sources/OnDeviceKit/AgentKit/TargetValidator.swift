@@ -35,6 +35,8 @@ public struct ValidatedTarget: Equatable, Sendable {
         case headerOnlyC
         /// C, C++ o Objective-C, tradotto dal clang incluso.
         case clang
+        /// Un framework già compilato.
+        case binary
     }
     public let target: PackageManifest.Target
     public let kind: Kind
@@ -128,7 +130,7 @@ public enum TargetValidator {
         case .regular: break
         case .executable: throw reject("è un eseguibile, non una libreria")
         case .test: throw reject("è un target di test")
-        case .binary: throw reject("è un framework binario precompilato")
+        case .binary: return ValidatedTarget(target: target, kind: .binary, directory: root, sourceFiles: [], includeDirectory: nil, headers: [])
         case .macro: throw reject("è una macro, e le macro non si possono compilare sul dispositivo")
         case .plugin: throw reject("è un plugin di build")
         case .systemLibrary: return try systemLibrary(target, directory: try sourceDirectory(of: target, root: root), reject: reject)

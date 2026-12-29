@@ -23,6 +23,12 @@ public struct PackageInspection: Equatable, Sendable {
 public protocol PackageInspecting: Sendable {
     func tags(of identity: PackageIdentity) async throws -> [PackageTag]
     func inspect(_ identity: PackageIdentity, tag: PackageTag) async throws -> PackageInspection
+    /// What a branch or commit id stands for.
+    func tag(of identity: PackageIdentity, reference: String) async throws -> PackageTag
+}
+
+public extension PackageInspecting {
+    func tag(of identity: PackageIdentity, reference: String) async throws -> PackageTag { throw PackageSourceError.notFound(identity) }
 }
 
 public struct ResolvedPin: Equatable, Sendable {
@@ -112,6 +118,7 @@ public struct PackageResolver: Sendable {
         var order: [PackageIdentity] = []
         var picks: [PackageIdentity: Pick] = [:]
         var tagCache: [PackageIdentity: [PackageTag]] = [:]
+        var references: [String: PackageTag] = [:]
         let rootIDs = roots.map(\.identity)
         for root in roots {
             if constraints[root.identity] == nil { order.append(root.identity) }
@@ -126,7 +133,11 @@ public struct PackageResolver: Sendable {
                 guard let active = constraints[id], !active.isEmpty else { continue }
                 let requirement = try intersect(active, package: id)
                 let tags: [PackageTag]
-                if let cached = tagCache[id] { tags = cached } else { tags = try await inspector.tags(of: id); tagCache[id] = tags }
+                if let reference = requirement.reference {
+                    let key = "\(id.id) \(reference)"
+                    if references[key] == nil { references[key] = try await inspector.tag(of: id, reference: reference) }
+                    tags = [references[key]!]
+                } else if let cached = tagCache[id] { tags = cached } else { tags = try await inspector.tags(of: id); tagCache[id] = tags }
                 guard let tag = tags.filter({ requirement.contains($0.version) }).max(by: { $0.version < $1.version }) else {
                     throw PackageResolverError.noMatchingVersion(package: id.id, requirement: requirement.description,
                                                                 available: tags.map(\.version).sorted().map(\.description))

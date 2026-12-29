@@ -65,6 +65,27 @@ public struct BuildMarker: Codable, Sendable {
     }
 }
 
+/// Dove stanno i moduli compilati di un progetto. L'app e le sue estensioni condividono quelli uguali.
+final class ModuleFolders {
+    private let root: URL
+    private var used = Set<String>()
+
+    init(root: URL) { self.root = root }
+
+    func folder(_ module: String, context: String) -> URL {
+        let name = "\(module)-\(context.prefix(12))"
+        used.insert(name)
+        return root.appendingPathComponent(name, isDirectory: true)
+    }
+
+    /// Dopo una compilazione completa, le versioni che nessuno ha usato non servono più.
+    func prune() {
+        for url in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] where !used.contains(url.lastPathComponent) {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+}
+
 public struct BuildRequest: Sendable {
     public var project: AppProject
     public var target: String
@@ -150,20 +171,44 @@ public struct ProjectBuilder: Sendable {
         let logs = work.appendingPathComponent("logs", isDirectory: true)
         try? FileManager.default.removeItem(at: logs)
         let tools = try ToolRunner(toolchain: toolchain, logs: logs)
-        var job = BuildJob(request: request, target: app, work: work, tools: tools, folders: folders, compilerID: compilerID, report: report)
+        let products = ModuleFolders(root: work.appendingPathComponent("modules", isDirectory: true))
+        var job = BuildJob(request: request, target: app, work: work, tools: tools, folders: folders, products: products, compilerID: compilerID, report: report)
         try job.prepare(layout)
         // Prima le estensioni: sono piccole, e un errore si scopre senza aspettare tutta l'app.
         var extensions: [BuildJob.Bundle] = []
         for target in job.extensions {
             report(.log("Estensione \(target.name)"))
-            var part = BuildJob(request: request, target: target, work: work.appendingPathComponent("extensions/\(target.name)", isDirectory: true), tools: tools, folders: folders,
+            var part = BuildJob(request: request, target: target, work: work.appendingPathComponent("extensions/\(target.name)", isDirectory: true), tools: tools, folders: folders, products: products,
                                 compilerID: compilerID) { event in if case .stage = event {} else { report(event) } }
             try part.prepare(layout)
             try await run(&part)
             extensions.append(try part.bundle())
         }
         try await run(&job)
+        products.prune()
         return try job.package(extensions)
+    }
+
+    /// Traduce in anticipo i moduli di sistema più usati, che altrimenti rallentano di minuti la prima compilazione.
+    /// Restano nella cache: con lo stesso compilatore e lo stesso SDK la seconda volta non fa niente.
+    public func prepareSystemModules(platform: BuildPlatform = .device) throws {
+        defer { BuildMarker.clear(folders) }
+        try folders.resetIfMoved()
+        try checkSpace()
+        let env = try layout.environment(platform: platform, sdkVersion: nil, minOS: DeploymentTarget.minimum, moduleCaches: folders.moduleCaches, compilerID: compilerID)
+        let note = URL(fileURLWithPath: env.moduleCachePath).appendingPathComponent("prepared"), key = SourceDigest.compute(files: [], salt: [env.compilerID, env.sdk, env.resourceDir])
+        guard (try? String(contentsOf: note, encoding: .utf8)) != key else { return }
+        let work = folders.work("system-modules")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        let source = work.appendingPathComponent("Moduli.swift")
+        try "import Foundation\nimport SwiftUI\nimport UIKit\n".write(to: source, atomically: true, encoding: .utf8)
+        BuildMarker.write(project: "Moduli di sistema", step: "SwiftUI", in: folders)
+        let arguments = try BuildArgs.project(sources: [source], moduleName: "Moduli", options: SwiftModuleOptions(), isLibrary: true, env: env, importPaths: [], clangFlags: [],
+                                              objectOut: work.appendingPathComponent("Moduli.o").path)
+        let result = try ToolRunner(toolchain: toolchain, logs: work.appendingPathComponent("logs", isDirectory: true)).frontend(arguments, label: "moduli")
+        guard result.succeeded else { throw OnDeviceError("I moduli di sistema non si compilano: \(result.log.prefix(500))") }
+        try key.write(to: note, atomically: true, encoding: .utf8)
     }
 
     /// Dai pacchetti all'eseguibile.

@@ -127,8 +127,9 @@ struct ManifestInterpreter {
             return .init(url: "", requirement: .unsupported("usa un registro di pacchetti, non supportato"))
         }
         let url = try string(args.value("url"))
-        if args.value("branch") != nil { return .init(url: url, requirement: .unsupported("richiede un branch: sono supportate solo le versioni pubblicate")) }
-        if args.value("revision") != nil { return .init(url: url, requirement: .unsupported("richiede una revisione: sono supportate solo le versioni pubblicate")) }
+        for label in ["branch", "revision"] {
+            if let value = args.value(label) { return .init(url: url, requirement: .reference(try string(value), isRevision: label == "revision")) }
+        }
         if let from = args.value("from") { return .init(url: url, requirement: .versions(.upToNextMajor(from: try version(from)))) }
         if let exact = args.value("exact") { return .init(url: url, requirement: .versions(.exact(try version(exact)))) }
         guard let spec = args.first(where: { $0.label == nil && $0.value != .string(url, interpolated: false) })?.value else {
@@ -156,6 +157,9 @@ struct ManifestInterpreter {
         case let call:
             let (kind, args) = try self.call(call)
             switch kind {
+            case "branch", "revision":
+                guard case .versions(let found) = PackageManifest.Dependency.Requirement.reference(try string(args.first?.value), isRevision: kind == "revision") else { throw fail("bad .\(kind)") }
+                return found
             case "upToNextMajor": return .upToNextMajor(from: try version(args.value("from")))
             case "upToNextMinor": return .upToNextMinor(from: try version(args.value("from")))
             case "exact": return .exact(try version(args.first?.value))
@@ -200,6 +204,10 @@ struct ManifestInterpreter {
             settings: settings)
         for (label, list) in [("cSettings", \PackageManifest.ClangSettings.c), ("cxxSettings", \.cxx)] {
             for item in try array(args.value(label)) { try addClangSetting(item, to: &result.clang, flags: list) }
+        }
+        if kind == .binary {
+            result.binaryURL = try args.value("url").map { try string($0) }
+            result.checksum = try args.value("checksum").map { try string($0) }
         }
         for item in try array(args.value("linkerSettings")) { try addLinkerSetting(item, to: &result.linker) }
         return result

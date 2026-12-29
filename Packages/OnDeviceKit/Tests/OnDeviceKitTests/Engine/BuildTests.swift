@@ -44,6 +44,7 @@ import FoundationNetworking
 
     struct Setup {
         let temp: TempProject, engine: TempProject, fake = FakeToolchain(), events = EventLog()
+        var source: any PackageSource = NoPackages()
 
         init(_ temp: TempProject) throws {
             self.temp = temp
@@ -55,14 +56,17 @@ import FoundationNetworking
             ])
         }
 
-        func build(target: String = "App", configuration: String = "Debug", binaries: BinaryStore? = nil, prepared: PreparedStore? = nil) async throws -> BuildOutput {
+        var builder: ProjectBuilder {
             let app = engine.root.appendingPathComponent("app")
             let layout = ToolchainLayout(resources: app, frameworks: app.appendingPathComponent("Frameworks"),
                                          sdks: SDKLocator(sdkRoot: engine.root.appendingPathComponent("nessuno"), bundleResources: app),
                                          runtimeCache: engine.root.appendingPathComponent("runtime"))
-            let builder = ProjectBuilder(toolchain: fake.toolchain, layout: layout, folders: BuildFolders(root: engine.root.appendingPathComponent("cache")),
-                                         source: NoPackages(), compilerID: "prova", report: { [events] in events.add($0) })
-            return try await builder.build(BuildRequest(project: try temp.load(configuration, prepared: prepared), target: target, configuration: configuration, workID: "w",
+            return ProjectBuilder(toolchain: fake.toolchain, layout: layout, folders: BuildFolders(root: engine.root.appendingPathComponent("cache")),
+                                         source: source, compilerID: "prova", report: { [events] in events.add($0) })
+        }
+
+        func build(target: String = "App", configuration: String = "Debug", binaries: BinaryStore? = nil, prepared: PreparedStore? = nil) async throws -> BuildOutput {
+            try await builder.build(BuildRequest(project: try temp.load(configuration, prepared: prepared), target: target, configuration: configuration, workID: "w",
                                                         output: engine.root.appendingPathComponent("out"), binaries: binaries, prepared: prepared))
         }
     }
@@ -98,7 +102,8 @@ import FoundationNetworking
         #expect(widget["NSExtension"] != nil && widget["LSRequiresIPhoneOS"] == nil && widget["UILaunchScreen"] == nil)
         let links = setup.fake.calls.filter { $0.contains("-platform_version") }
         #expect(links.count == 2 && links[0].value(after: "-e") == "_NSExtensionMain" && links[0].contains("-application_extension") && !links[1].contains("-e"))
-        #expect(setup.fake.calls.first?.contains("-application-extension") == true && !args.contains("-application-extension"))
+        // Senza bisogno, l'opzione costerebbe la ricostruzione di tutti i moduli di sistema.
+        #expect(!setup.fake.calls.contains { $0.contains("-application-extension") })
         #expect(try Data(contentsOf: output.ipa).prefix(2) == Data("PK".utf8))
         #expect(BuildMarker.takeInterrupted(BuildFolders(root: setup.engine.root.appendingPathComponent("cache"))) == nil)
     }
@@ -115,6 +120,13 @@ import FoundationNetworking
         try setup.temp.write("Core/Core.swift", "public struct C { let b = 2 }")
         _ = try await setup.build()
         #expect(Array(setup.fake.modules.dropFirst(first + 1)) == ["Core", "La_Mia_App"])
+        // Se l'interfaccia di Core resta la stessa, l'app non si tocca.
+        try setup.temp.write("Core/Core.swift", "public struct C { let b = 2 }\nprivate let d = 3")
+        _ = try await setup.build()
+        #expect(Array(setup.fake.modules.dropFirst(first + 3)) == ["Core"])
+        try setup.temp.write("Widget/W.swift", "@available(iOSApplicationExtension 18, *) struct W {}")
+        _ = try await setup.build()
+        #expect(setup.fake.calls.contains { $0.contains("-application-extension") })
     }
 
     @Test func reportsCompilerErrorsWithRelativePaths() async throws {
@@ -262,5 +274,8 @@ import FoundationNetworking
         #expect(PackageResolvedFile.parse(Data(v2.utf8)) == [PackageIdentity(owner: "x", repo: "a"): SemanticVersion(1, 2, 3)])
         let v1 = #"{"object": {"pins": [{"repositoryURL": "https://github.com/x/c", "state": {"version": "2.0.0"}}]}, "version": 1}"#
         #expect(PackageResolvedFile.parse(Data(v1.utf8)).count == 1)
+        let commit = String(repeating: "a1", count: 20)
+        let branches = #"{"pins": [{"location": "https://github.com/X/b", "state": {"branch": "main", "revision": "\#(commit)"}}, {"location": "https://github.com/x/c", "state": {"branch": "main", "revision": "corto"}}], "version": 2}"#
+        #expect(PackageResolvedFile.parseBranches(Data(branches.utf8)) == ["x/b main": commit])
     }
 }

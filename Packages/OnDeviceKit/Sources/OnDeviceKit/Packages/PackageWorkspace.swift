@@ -13,9 +13,9 @@ struct PackageWorkspace: Sendable {
         progress(.resolving)
         let local = try LocalPackages(project.packages.compactMap { if case .local(let url) = $0.location { url } else { nil } }, root: project.root)
         let roots = try roots(for: products, local: local)
-        let pins = PackageResolvedFile.pins(in: project.root)
+        let pins = PackageResolvedFile.pins(in: project.root), commits = PackageResolvedFile.branches(in: project.root)
         do {
-            let resolution = try await resolve(roots, local: local, preferred: pins)
+            let resolution = try await resolve(roots, local: local, preferred: pins, commits: commits)
             let inputs = try resolution.pins.map { try input(for: $0, local: local) }
             try check(products, imports: imports, inputs: inputs)
             return inputs
@@ -25,9 +25,9 @@ struct PackageWorkspace: Sendable {
     }
 
     /// Prima con le versioni di `Package.resolved`; se non stanno insieme (file vecchio) si sceglie da capo.
-    private func resolve(_ roots: [PackageResolver.Root], local: LocalPackages, preferred: [PackageIdentity: SemanticVersion]) async throws -> PackageResolution {
+    private func resolve(_ roots: [PackageResolver.Root], local: LocalPackages, preferred: [PackageIdentity: SemanticVersion], commits: [String: String]) async throws -> PackageResolution {
         func attempt(_ preferred: [PackageIdentity: SemanticVersion]) async throws -> PackageResolution {
-            let inspector = WorkspaceInspector(remote: StorePackageInspector(source: source, store: store, progress: progress), local: local, preferred: preferred)
+            let inspector = WorkspaceInspector(remote: StorePackageInspector(source: source, store: store, progress: progress), local: local, preferred: preferred, commits: commits)
             return try await PackageResolver(inspector: inspector).resolve(roots: roots)
         }
         guard !preferred.isEmpty else { return try await attempt([:]) }
@@ -90,6 +90,12 @@ private struct WorkspaceInspector: PackageInspecting {
     let remote: StorePackageInspector
     let local: LocalPackages
     let preferred: [PackageIdentity: SemanticVersion]
+    /// Il commit fissato da Xcode per ogni `proprietario/repo branch`.
+    let commits: [String: String]
+
+    func tag(of identity: PackageIdentity, reference: String) async throws -> PackageTag {
+        try await remote.tag(of: identity, reference: commits["\(identity.id) \(reference)"] ?? reference)
+    }
 
     func tags(of identity: PackageIdentity) async throws -> [PackageTag] {
         if local.packages[identity] != nil { return [LocalPackages.tag] }
