@@ -36,7 +36,7 @@ final class ShellFiles {
 
     private func place(_ url: URL) -> Place {
         var path = ProjectPaths.canonical(url)
-        if path == "/tmp" || path.hasPrefix("/tmp/"), !([root] + writable).contains(where: { ProjectPaths.canonical($0).hasPrefix("/tmp/") && path.hasPrefix(ProjectPaths.canonical($0)) }) {
+        if path == "/tmp" || path.hasPrefix("/tmp/"), !([root, temporary] + writable).contains(where: { ProjectPaths.canonical($0).hasPrefix("/tmp/") && path.hasPrefix(ProjectPaths.canonical($0)) }) {
             path = ProjectPaths.canonical(temporary) + path.dropFirst(4)
         }
         for folder in writable + [temporary] {

@@ -129,9 +129,15 @@ import Testing
         ("echo 'six==1.16.0' > r.txt; python3 -m pip install --user -q -r r.txt >/dev/null; python3 -c 'import six; print(six.__version__)'", "1.16.0\n"),
         ("python3 -m venv .venv && source .venv/bin/activate && pip install -q pygments==2.18.0 >/dev/null; pygmentize -V | cut -d, -f1; deactivate; .venv/bin/python -c 'import pygments, sys; print(pygments.__version__, sys.prefix != sys.base_prefix)'; .venv/bin/pygmentize -V | cut -d, -f1", "Pygments version 2.18.0\n2.18.0 True\nPygments version 2.18.0\n"),
         ("python3 -c 'import subprocess, sys; subprocess.check_call([sys.executable, \"-m\", \"pip\", \"install\", \"-q\", \"six==1.16.0\"], stdout=subprocess.DEVNULL)'; python3 -c 'import six; print(six.PY3)'", "True\n"),
+        // I processi avviati vedono gli stessi pacchetti e gli stessi moduli del progetto.
+        ("python3 -m venv .venv; .venv/bin/python3 -m pip install -q six==1.16.0; .venv/bin/python3 usa.py", "[2, 4, 6]\n"),
+        // Un pacchetto del progetto stesso, costruito con il suo pyproject.toml.
+        ("pip install -q ./mio >/dev/null && mio-comando a b", "['a', 'b']\n"),
     ]
     @Test(arguments: installs.indices) func installsPackages(_ index: Int) throws {
-        let temp = try TempProject(["p/a.txt": ""]), item = Self.installs[index], ours = try mine(item.script, temp)
+        let temp = try TempProject(["p/usa.py": "import multiprocessing, six\nfrom doppio import doppio\nif __name__ == \"__main__\":\n    with multiprocessing.Pool(2) as p: print(p.map(doppio, (1, 2, 3)))\n", "p/doppio.py": "import six\ndef doppio(x): return x * 2\n",
+                                        "p/mio/pyproject.toml": "[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n[project]\nname = \"mio\"\nversion = \"1\"\nscripts = {mio-comando = \"mio:main\"}\n",
+                                        "p/mio/mio.py": "import sys\ndef main(): print(sys.argv[1:])\n"]), item = Self.installs[index], ours = try mine(item.script, temp)
         #expect(ours.output == item.output && ours.code == 0, "\(ours)")
     }
 
