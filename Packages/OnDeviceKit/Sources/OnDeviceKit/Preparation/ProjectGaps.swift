@@ -134,7 +134,8 @@ extension AppProject {
         let modules = parts.flatMap(\.modules)
         add(.scripts, modules.flatMap(\.scripts)) { $0.scripts == $1.scripts }
         add(.resources, modules.flatMap(\.files.compiledByXcode).map(\.lastPathComponent)) { $0.resources == $1.resources }
-        if modules.contains(where: { $0.imports.contains("AppIntents") }) { add(.intents, ["AppIntents"]) { $0.intents == $1.intents } }
+        // Di solito le azioni si descrivono qui: si sa che manca qualcosa solo dopo averci provato.
+        if let prepared, parts.contains(where: { prepared.needsIntents(fingerprint($0.target, $0.modules).intents) }) { add(.intents, ["AppIntents"]) { $0.intents == $1.intents } }
         let companions = companions(of: target)
         if !companions.isEmpty, !(hasApp && Set(manifest?.companions ?? []).isSuperset(of: companions)) {
             gaps.append(.init(kind: .companions, names: companions, isOutdated: hasApp))

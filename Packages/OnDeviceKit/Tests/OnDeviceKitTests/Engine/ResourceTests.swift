@@ -68,7 +68,7 @@ import CoreData
             let temp = try TempProject(["M.xcdatamodel/contents": Self.model.replacingOccurrences(of: from, with: to)])
             #expect(throws: OnDeviceError.self, "\(to)") { try DataModel(temp.root.appendingPathComponent("M.xcdatamodel")) }
         }
-        #expect(!ResourceCompiler.supports(URL(fileURLWithPath: "/x.xcmappingmodel")) && !ResourceCompiler.supports(URL(fileURLWithPath: "/x.mlmodel")))
+        #expect(!ResourceCompiler.supports(URL(fileURLWithPath: "/x.xcmappingmodel")) && ResourceCompiler.supports(URL(fileURLWithPath: "/x.mlmodel")) == CoreMLCompiler.isAvailable)
     }
 
     #if canImport(CoreData)
@@ -148,6 +148,53 @@ import CoreData
         #expect(declarations(xcode).subtracting(declarations(mine)).sorted() == [], "mancano")
         #expect(declarations(mine).subtracting(declarations(xcode)).sorted() == [], "in più")
         if declarations(mine) != declarations(xcode) { print("MOMC\n\(xcode)") }
+    }
+    #endif
+
+    // MARK: Core ML
+
+    @Test func writesTheClassOfAModel() throws {
+        let source = try CoreMLCompiler.source(name: "Il-Mio Modello", inputs: [.init(name: "foto", kind: .image(width: 8, height: 9, format: 32)), .init(name: "class", kind: .int64), .init(name: "peso.1", kind: .double, isOptional: true)],
+                                               outputs: [.init(name: "voti", kind: .dictionary(key: "String")), .init(name: "etichetta", kind: .string)])
+        for line in ["class Il_Mio_Modello {", "class Il_Mio_ModelloInput : MLFeatureProvider {", "init(foto: CVPixelBuffer, `class`: Int64, peso_1: Double? = nil) {", "if featureName == \"peso.1\" { return peso_1.map { MLFeatureValue(double: $0) } }",
+                     "convenience init(fotoWith foto: CGImage, `class`: Int64, peso_1: Double? = nil) throws {", "pixelsWide: 8, pixelsHigh: 9", "dictionaryValue as! [String : Double]", "forResource: \"Il-Mio Modello\""] {
+            #expect(source.contains(line), "\(line)")
+        }
+        #expect(throws: OnDeviceError.self) { try CoreMLCompiler.source(name: "M", inputs: [.init(name: "a.b", kind: .double), .init(name: "a-b", kind: .double)], outputs: []) }
+    }
+
+    #if os(macOS)
+    /// Una regressione, y = 2·x₀ + 3·x₁ + 1, scritta a mano nel formato di Core ML.
+    static let regression: Data = {
+        func field(_ number: Int, _ data: [UInt8]) -> [UInt8] { varint(number << 3 | 2) + varint(data.count) + data }
+        func value(_ number: Int, _ value: Int) -> [UInt8] { varint(number << 3) + varint(value) }
+        func varint(_ value: Int) -> [UInt8] { value < 128 ? [UInt8(value)] : [UInt8(value & 127) | 128] + varint(value >> 7) }
+        func doubles(_ values: [Double]) -> [UInt8] { values.flatMap { value in withUnsafeBytes(of: value.bitPattern.littleEndian) { Array($0) } } }
+        let input = field(1, Array("x".utf8)) + field(3, field(5, field(1, varint(2)) + value(2, 65600))), output = field(1, Array("y".utf8)) + field(3, field(2, []))
+        return Data(value(1, 1) + field(2, field(1, input) + field(10, output) + field(11, Array("y".utf8))) + field(300, field(1, field(1, doubles([2, 3]))) + field(2, doubles([1]))))
+    }()
+
+    @Test func compilesModelsThatPredict() throws {
+        let temp = try TempProject()
+        try temp.write("Somma.mlmodel", Self.regression)
+        let output = try CoreMLCompiler.compile([temp.root.appendingPathComponent("Somma.mlmodel")], sources: true, into: temp.root.appendingPathComponent("out"))
+        #expect(output.files.contains { $0.path.hasPrefix("Somma.mlmodelc/") })
+        // La classe generata si compila e dà il risultato giusto.
+        let source = try String(contentsOf: try #require(output.sources.first), encoding: .utf8).replacingOccurrences(of: "@available(iOS", with: "@available(macOS 14.0, iOS")
+        try temp.write("main.swift", source + """
+
+        let modello = try Somma(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]), configuration: MLModelConfiguration())
+        print("esito", try modello.prediction(x: try MLMultiArray([1, 1])).y)
+        """)
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "xcrun swiftc -target arm64-apple-macos14 '\(temp.root.path)/main.swift' -o '\(temp.root.path)/prova' && '\(temp.root.path)/prova' '\(temp.root.path)/out/Somma.mlmodelc'"]
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        #expect(text.contains("esito 6.0"), "\(text)")
     }
     #endif
 

@@ -1,0 +1,318 @@
+import Foundation
+import Testing
+@testable import OnDeviceKit
+
+@Suite struct AppIntentsTests {
+    private static func text(_ label: String, _ value: String) -> String { #"{"label": "\#(label)", "isStatic": "true", "type": "AppIntents.LocalizedStringResource", "valueKind": "RawLiteral", "value": "\#(value)"}"# }
+    private static func intent(_ name: String, conformances: String = "", properties: [String] = [], result: String = #""AppIntents.ProvidesDialog""#) -> String {
+        #"""
+        {"typeName": "App.\#(name)", "mangledTypeName": "3App\#(name.count)\#(name)V", "kind": "struct", "conformances": ["AppIntents.AppIntent", "Swift.Sendable"\#(conformances)],
+         "associatedTypeAliases": [{"typeAliasName": "PerformResult", "opaqueTypeProtocolRequirements": [\#(result)], "opaqueTypeSameTypeRequirements": []}],
+         "properties": [\#(([text("title", name)] + properties).joined(separator: ","))]}
+        """#
+    }
+
+    private static let spec = """
+    {"name": "A", "targets": {"A": {"type": "application", "platform": "iOS", "sources": ["App"], "settings": {"PRODUCT_BUNDLE_IDENTIFIER": "it.prova.a", "GENERATE_INFOPLIST_FILE": true}}}}
+    """
+
+    @Test func describesTheActionsOfAnApp() async throws {
+        let temp = try TempProject(["project.yml": Self.spec, "App/A.swift": "@main struct A {}", "App/Azioni.swift": "import AppIntents\nstruct Apri {}"])
+        let setup = try BuildTests.Setup(temp), store = PreparedStore(folder: setup.engine.root.appendingPathComponent("preparati/x"))
+        setup.fake.constants["Azioni.swift"] = "[\(Self.intent("Apri"))]"
+        let output = try await setup.build(target: "A", configuration: "Release", prepared: store)
+        let data = try Data(contentsOf: output.app.appendingPathComponent("Metadata.appintents/extract.actionsdata"))
+        let actions = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["actions"] as? [String: [String: Any]])
+        #expect(actions["Apri"]?["fullyQualifiedTypeName"] as? String == "App.Apri" && actions["Apri"]?["outputFlags"] as? Int == 4)
+        #expect(setup.events.warnings.isEmpty, "\(setup.events.warnings)")
+        // Si chiede solo dei file con azioni, e solo quando cambia qualcosa.
+        let calls = setup.fake.calls.filter { $0.contains("-typecheck") }
+        #expect(calls.count == 1 && calls[0].filter { $0 == "-primary-file" }.count == 1 && calls[0].contains { $0.hasSuffix("/A.swift") })
+        _ = try await setup.build(target: "A", configuration: "Release", prepared: store)
+        #expect(setup.fake.calls.filter { $0.contains("-typecheck") }.count == 1)
+
+        // Ciò che non si sa descrivere si dice, e da allora si propone GitHub. Se il codice cambia si riprova.
+        setup.fake.constants["Azioni.swift"] = "[\(Self.intent("Apri", conformances: #", "AppIntents.Misterioso""#))]"
+        try temp.write("App/Azioni.swift", "import AppIntents\nstruct Apri { let a = 1 }")
+        #expect(try temp.load(prepared: store).gaps(for: "A", binaries: nil, prepared: store).isEmpty)
+        let second = try await setup.build(target: "A", configuration: "Release", prepared: store)
+        #expect(!FileManager.default.fileExists(atPath: second.app.appendingPathComponent("Metadata.appintents").path))
+        #expect(setup.events.warnings.contains { $0.contains("Apri: Misterioso") })
+        #expect(try temp.load(prepared: store).gaps(for: "A", binaries: nil, prepared: store).map(\.kind) == [.intents])
+        try temp.write("App/Azioni.swift", "import AppIntents\nstruct Apri { let a = 2 }")
+        #expect(try temp.load(prepared: store).gaps(for: "A", binaries: nil, prepared: store).isEmpty)
+    }
+
+    @Test(arguments: [(#"{"label": "openAppWhenRun", "isStatic": "true", "valueKind": "Runtime"}"#, "openAppWhenRun"), (#"{"label": "supportedModes", "isStatic": "true", "valueKind": "Runtime"}"#, "supportedModes"),
+                      (#"{"label": "x", "type": "Swift.Float", "propertyWrappers": [{"type": "AppIntents.IntentParameter", "arguments": [{"label": "title", "valueKind": "RawLiteral", "value": "X"}]}]}"#, "x, il tipo Swift.Float")])
+    func refusesWhatItCannotDescribe(property: String, detail: String) {
+        #expect(throws: AppIntentsMetadata.Unsupported(detail: "Apri: \(detail)")) { try AppIntentsMetadata(values: [Data("[\(Self.intent("Apri", properties: [property]))]".utf8)]) }
+    }
+
+    #if os(macOS)
+    /// Azioni che il motore dichiara di saper descrivere.
+    private static let known = #"""
+    import AppIntents
+    import CoreLocation
+    import Foundation
+
+    struct Libro: AppEntity {
+        static let typeDisplayRepresentation: TypeDisplayRepresentation = "Libro"
+        static let defaultQuery = Libri()
+        let id: UUID
+        @Property(title: "Titolo") var titolo: String
+        @Property(title: "Pagine") var pagine: Int?
+        @Property(title: "Prezzo") var prezzo: Double
+        @Property(title: "Uscita") var uscita: Date?
+        @Property(title: "Letto") var letto: Bool
+        @Property(title: "Luogo") var luogo: CLPlacemark?
+        init(id: UUID) { self.id = id; titolo = ""; prezzo = 0; letto = false }
+        var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(titolo)") }
+    }
+    struct Libri: EnumerableEntityQuery, EntityStringQuery {
+        func entities(for identifiers: [Libro.ID]) async throws -> [Libro] { [] }
+        func allEntities() async throws -> [Libro] { [] }
+        func suggestedEntities() async throws -> [Libro] { [] }
+        func entities(matching string: String) async throws -> [Libro] { [] }
+    }
+    struct Disco: AppEntity {
+        static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Disco")
+        static let defaultQuery = Dischi()
+        let id: String
+        var displayRepresentation: DisplayRepresentation { "\(id)" }
+    }
+    struct Dischi: EntityQuery {
+        func entities(for identifiers: [Disco.ID]) async throws -> [Disco] { [] }
+        func suggestedEntities() async throws -> [Disco] { [] }
+    }
+    enum Ordine: String, AppEnum {
+        case titolo
+        case data = "per-data"
+        static let typeDisplayRepresentation: TypeDisplayRepresentation = "Ordine"
+        static let caseDisplayRepresentations: [Ordine: DisplayRepresentation] = [.data: DisplayRepresentation(title: "Data", subtitle: "Prima i nuovi"), .titolo: "Titolo"]
+    }
+    struct ApriLibro: AppIntent {
+        static let title: LocalizedStringResource = "Apri libro"
+        static let description = IntentDescription("Apre un libro.", categoryName: "Libri", searchKeywords: ["leggi", "pagina"])
+        static let openAppWhenRun = true
+        @Parameter(title: "Libro", requestValueDialog: "Quale?") var libro: Libro
+        @Parameter(title: "Ordine", default: .data) var ordine: Ordine
+        static var parameterSummary: some ParameterSummary { Summary("Apri \(\.$libro)") { \.$ordine } }
+        func perform() async throws -> some IntentResult & ProvidesDialog { .result(dialog: "ok") }
+    }
+    struct Cerca: AppIntent, ForegroundContinuableIntent {
+        static let title: LocalizedStringResource = "Cerca"
+        static let description: IntentDescription? = "Cerca nei libri."
+        static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+        @Parameter(title: "Testo", description: "Che cosa cercare") var testo: String?
+        @Parameter(title: "Voto", controlStyle: .field, inclusiveRange: (0, 5)) var voto: Double
+        @Parameter(title: "Copertina", supportedTypeIdentifiers: ["public.image"]) var copertina: IntentFile
+        @Parameter(title: "Sito") var sito: URL
+        @Parameter(title: "Dove") var dove: CLPlacemark
+        @Parameter(title: "Disco") var disco: Disco?
+        func perform() async throws -> some IntentResult & ReturnsValue<[Libro]> { .result(value: []) }
+    }
+    struct Conta: AppIntent {
+        static let title: LocalizedStringResource = "Conta"
+        static let isDiscoverable = false
+        func perform() async throws -> some IntentResult & ReturnsValue<Int> { .result(value: 1) }
+    }
+    struct Scorciatoie: AppShortcutsProvider {
+        static var appShortcuts: [AppShortcut] {
+            AppShortcut(intent: ApriLibro(), phrases: ["Apri \(\.$libro) con \(.applicationName)", "Leggi con \(.applicationName)"], shortTitle: "Apri", systemImageName: "book")
+            AppShortcut(intent: Cerca(), phrases: ["Cerca in \(.applicationName)"], shortTitle: "Cerca", systemImageName: "magnifyingglass")
+        }
+    }
+    @main struct App { static func main() {} }
+    """#
+
+    /// Ciò che ancora non si sa descrivere: il risultato di Xcode finisce nel log, per impararlo.
+    private static let unknown = #"""
+    import AppIntents
+    import AVFoundation
+    import Foundation
+    import SwiftUI
+    import WidgetKit
+
+    struct Nota: AppEntity {
+        static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Nota", numericFormat: "\(placeholder: .int) note")
+        static let defaultQuery = Note()
+        let id: Int
+        var displayRepresentation: DisplayRepresentation { "\(id)" }
+    }
+    struct Note: EnumerableEntityQuery {
+        func entities(for identifiers: [Int]) async throws -> [Nota] { [] }
+        func allEntities() async throws -> [Nota] { [] }
+    }
+    struct Foglio: AppEntity {
+        static let typeDisplayRepresentation: TypeDisplayRepresentation = "Foglio"
+        static let defaultQuery = Fogli()
+        let id: Int
+        var displayRepresentation: DisplayRepresentation { "\(id)" }
+    }
+    struct Fogli: EntityStringQuery {
+        func entities(for identifiers: [Int]) async throws -> [Foglio] { [] }
+        func entities(matching string: String) async throws -> [Foglio] { [] }
+    }
+    struct Solo: AppEntity {
+        static let typeDisplayRepresentation: TypeDisplayRepresentation = "Solo"
+        static let defaultQuery = Soli()
+        let id: Int
+        var displayRepresentation: DisplayRepresentation { "\(id)" }
+    }
+    struct Soli: EntityQuery { func entities(for identifiers: [Int]) async throws -> [Solo] { [] } }
+    enum Tinta: String, AppEnum {
+        case rossa, blu
+        static let typeDisplayRepresentation: TypeDisplayRepresentation = "Tinta"
+        static let caseDisplayRepresentations: [Tinta: DisplayRepresentation] = [.rossa: DisplayRepresentation(title: "Rossa", image: .init(systemName: "circle")), .blu: "Blu"]
+    }
+    struct Opzioni: DynamicOptionsProvider { func results() async throws -> [String] { [] } }
+    struct Tipi: AppIntent {
+        static let title: LocalizedStringResource = "Tipi"
+        @Parameter(title: "a") var intero: Int
+        @Parameter(title: "b", default: 3) var interoStandard: Int
+        @Parameter(title: "c", default: 3, controlStyle: .stepper, inclusiveRange: (1, 9)) var interoIntervallo: Int
+        @Parameter(title: "d") var logico: Bool
+        @Parameter(title: "e", default: true) var logicoStandard: Bool
+        @Parameter(title: "f", default: "x") var testoStandard: String
+        @Parameter(title: "g", inputOptions: String.IntentInputOptions(keyboardType: .URL, multiline: true)) var testoOpzioni: String
+        @Parameter(title: "h") var data: Date
+        @Parameter(title: "i", kind: .date) var soloData: Date
+        @Parameter(title: "j") var componenti: DateComponents
+        @Parameter(title: "k") var testi: [String]
+        @Parameter(title: "l") var file: [IntentFile]
+        @Parameter(title: "m") var tinte: [Tinta]
+        @Parameter(title: "n") var note: [Nota]
+        @Parameter(title: "o") var persona: IntentPerson
+        @Parameter(title: "p") var ricco: AttributedString
+        @Parameter(title: "q") var durata: Measurement<UnitDuration>
+        @Parameter(title: "r", optionsProvider: Opzioni()) var scelta: String
+        @Parameter(title: "s", controlStyle: .slider, inclusiveRange: (0, 1)) var cursore: Double
+        @Parameter var senzaTitolo: String?
+        @Parameter(title: "t") var foglio: Foglio
+        @Parameter(title: "u") var solo: Solo
+        @Parameter(title: "v") var prezzo: IntentCurrencyAmount
+        func perform() async throws -> some IntentResult { .result() }
+    }
+    struct Apre: OpenIntent { static let title: LocalizedStringResource = "Apre"; @Parameter(title: "Nota") var target: Nota; func perform() async throws -> some IntentResult { .result() } }
+    struct Attivita: LiveActivityIntent { static let title: LocalizedStringResource = "Attivita"; func perform() async throws -> some IntentResult { .result() } }
+    struct Suona: AudioPlaybackIntent { static let title: LocalizedStringResource = "Suona"; func perform() async throws -> some IntentResult { .result() } }
+    struct Registra: AudioRecordingIntent { static let title: LocalizedStringResource = "Registra"; func perform() async throws -> some IntentResult { .result() } }
+    struct Configura: WidgetConfigurationIntent { static let title: LocalizedStringResource = "Configura"; static let description = IntentDescription("x"); @Parameter(title: "Tinta", default: .blu) var tinta: Tinta }
+    struct Accende: SetValueIntent { static let title: LocalizedStringResource = "Accende"; @Parameter(title: "Acceso") var value: Bool; func perform() async throws -> some IntentResult { .result() } }
+    struct Cancella: DeleteIntent { static let title: LocalizedStringResource = "Cancella"; @Parameter(title: "Note") var entities: [Nota]; func perform() async throws -> some IntentResult { .result() } }
+    struct Mostra: AppIntent {
+        static let title: LocalizedStringResource = "Mostra"
+        static let description = IntentDescription("x", resultValueName: "Esito")
+        func perform() async throws -> some IntentResult & ReturnsValue<Bool> & ShowsSnippetView { .result(value: true, view: Text("a")) }
+    }
+    struct Prosegue: AppIntent {
+        static let title: LocalizedStringResource = "Prosegue"
+        static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+        func perform() async throws -> some IntentResult & OpensIntent { .result(opensIntent: Attivita()) }
+    }
+    @available(iOS 26.0, *) struct Nuova: AppIntent { static let title = LocalizedStringResource("Nuova", defaultValue: "Nuova azione", table: "Azioni"); func perform() async throws -> some IntentResult { .result() } }
+    struct Condizioni: AppIntent {
+        static let title: LocalizedStringResource = "Condizioni"
+        @Parameter(title: "Tinta") var tinta: Tinta
+        @Parameter(title: "Testo") var testo: String?
+        static var parameterSummary: some ParameterSummary {
+            When(\.$tinta, .equalTo, .blu) { Summary("Usa \(\.$tinta) e \(\.$testo)") } otherwise: { Summary("Usa \(\.$tinta)") }
+        }
+        func perform() async throws -> some IntentResult { .result() }
+    }
+    struct Scorciatoie: AppShortcutsProvider {
+        static let shortcutTileColor: ShortcutTileColor = .lime
+        static var appShortcuts: [AppShortcut] { AppShortcut(intent: Attivita(), phrases: ["Avvia \(.applicationName)"], shortTitle: "Avvia", systemImageName: "play") }
+    }
+    @main struct App { static func main() {} }
+    """#
+
+    @discardableResult private func run(_ tool: String, _ arguments: [String], in folder: URL) throws -> (code: Int32, output: String) {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = [tool] + arguments
+        process.currentDirectoryURL = folder
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return (process.terminationStatus, output)
+    }
+
+    /// Ciò che Xcode mette nell'app, e i valori che il compilatore dà al motore per lo stesso sorgente.
+    private func build(_ source: String, in temp: TempProject, frontend: String, dropsLines: Bool = false) throws -> (xcode: [String: Any], values: Data)? {
+        var source = source
+        try temp.write("App/App.swift", source)
+        try temp.write("project.yml", """
+        name: Prova
+        options: {deploymentTarget: {iOS: "26.0"}}
+        targets: {App: {type: application, platform: iOS, sources: [App], settings: {PRODUCT_BUNDLE_IDENTIFIER: it.prova.azioni, GENERATE_INFOPLIST_FILE: YES, SWIFT_VERSION: "5.0"}}}
+        """)
+        guard try run("xcodegen", ["generate", "-q"], in: temp.root).code == 0 else { Issue.record("xcodegen non è riuscito"); return nil }
+        func xcodebuild() throws -> (code: Int32, output: String) { try run("xcodebuild", ["-project", "Prova.xcodeproj", "-target", "App", "-configuration", "Release", "-sdk", "iphoneos", "CODE_SIGNING_ALLOWED=NO", "SYMROOT=\(temp.root.path)/build", "-quiet"], in: temp.root) }
+        var result = try xcodebuild()
+        // Una riga d'esempio che questo SDK non accetta si toglie: le altre servono lo stesso.
+        for _ in 0 ..< 6 where result.code != 0 && dropsLines {
+            let bad = Set(result.output.matches(of: #/App\.swift:(\d+):\d+: error/#).compactMap { Int($0.1) })
+            if bad.isEmpty { break }
+            var lines = source.components(separatedBy: "\n")
+            for line in bad where line <= lines.count { print("INTENTS riga tolta: \(lines[line - 1])"); lines[line - 1] = "" }
+            source = lines.joined(separator: "\n")
+            try temp.write("App/App.swift", source)
+            result = try xcodebuild()
+        }
+        guard result.code == 0 else { Issue.record("xcodebuild: \(result.output.suffix(4000))"); return nil }
+        let data = try Data(contentsOf: temp.root.appendingPathComponent("build/Release-iphoneos/App.app/Metadata.appintents/extract.actionsdata"))
+        try temp.write("protocols.json", String(decoding: try JSONEncoder().encode(AppIntentsMetadata.protocols), as: UTF8.self))
+        let sdk = try run("xcrun", ["--sdk", "iphoneos", "--show-sdk-path"], in: temp.root).output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let types = try run(frontend, ["-frontend", "-typecheck", "-primary-file", "App/App.swift", "-emit-const-values-path", "valori.json", "-const-gather-protocols-file", "protocols.json", "-parse-as-library",
+                                       "-module-name", "App", "-target", "arm64-apple-ios26.0", "-sdk", sdk, "-swift-version", "5"], in: temp.root)
+        guard types.code == 0 else { Issue.record("swift-frontend: \(types.output.suffix(4000))"); return nil }
+        return (try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any]), try Data(contentsOf: temp.root.appendingPathComponent("valori.json")))
+    }
+
+    private static func json(_ value: Any) -> String { String(decoding: (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed])) ?? Data(), as: UTF8.self) }
+
+    /// Le differenze, un percorso per riga. Nelle liste "chiave, valore" l'ordine non conta.
+    private static func differences(_ path: String, _ xcode: Any?, _ own: Any?) -> [String] {
+        if let a = xcode as? [String: Any], let b = own as? [String: Any] { return Set(a.keys).union(b.keys).sorted().flatMap { differences("\(path)/\($0)", a[$0], b[$0]) } }
+        if var a = xcode as? [Any], var b = own as? [Any], a.count == b.count {
+            if path.hasSuffix("typeSpecificMetadata") {
+                func pairs(_ list: [Any]) -> [Any] { stride(from: 0, to: list.count - 1, by: 2).map { [list[$0], list[$0 + 1]] }.sorted { json($0) < json($1) } }
+                (a, b) = (pairs(a), pairs(b))
+            }
+            return zip(a, b).enumerated().flatMap { differences("\(path)[\($0)]", $1.0, $1.1) }
+        }
+        let a = xcode.map(json) ?? "assente", b = own.map(json) ?? "assente"
+        return a == b ? [] : ["\(path): Xcode \(a), qui \(b)"]
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_FRONTEND"] != nil)) func matchesXcode() throws {
+        let temp = try TempProject(), frontend = ProcessInfo.processInfo.environment["ONDEVICE_FRONTEND"]!
+        guard var (xcode, values) = try build(Self.known, in: temp, frontend: frontend) else { return }
+        do {
+            var own = try #require(try JSONSerialization.jsonObject(with: try AppIntentsMetadata(values: [values]).data()) as? [String: Any])
+            xcode["generator"] = nil
+            own["generator"] = nil
+            let differences = Self.differences("", xcode, own)
+            #expect(differences == [])
+            if !differences.isEmpty { print("INTENTS valori \(String(decoding: values, as: UTF8.self))") }
+        } catch { Issue.record("\(error)\nINTENTS Xcode \(Self.json(xcode))\nINTENTS valori \(String(decoding: values, as: UTF8.self))") }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_FRONTEND"] != nil)) func showsWhatXcodeWrites() throws {
+        let temp = try TempProject(), frontend = ProcessInfo.processInfo.environment["ONDEVICE_FRONTEND"]!
+        guard let (xcode, values) = try build(Self.unknown, in: temp, frontend: frontend, dropsLines: true) else { return }
+        for (key, value) in xcode.sorted(by: { $0.key < $1.key }) {
+            if let parts = value as? [String: Any], ["actions", "entities", "queries"].contains(key) { for (name, part) in parts.sorted(by: { $0.key < $1.key }) { print("INTENTS \(key) \(name) \(Self.json(part))") } } else { print("INTENTS \(key) \(Self.json(value))") }
+        }
+        for item in try #require(try JSONSerialization.jsonObject(with: values) as? [[String: Any]]) {
+            var item = item
+            item["allConformances"] = nil
+            print("INTENTS valori \(Self.json(item))")
+        }
+    }
+    #endif
+}

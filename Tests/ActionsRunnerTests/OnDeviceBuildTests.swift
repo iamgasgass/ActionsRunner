@@ -29,6 +29,16 @@ final class OnDeviceBuildTests: XCTestCase {
         return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { color.setFill(); $0.fill(CGRect(x: 0, y: 0, width: side, height: side)) }
     }
 
+    /// y = 2·x₀ + 3·x₁ + 1 nel formato di Core ML.
+    private var regression: Data {
+        func field(_ number: Int, _ data: [UInt8]) -> [UInt8] { varint(number << 3 | 2) + varint(data.count) + data }
+        func value(_ number: Int, _ value: Int) -> [UInt8] { varint(number << 3) + varint(value) }
+        func varint(_ value: Int) -> [UInt8] { value < 128 ? [UInt8(value)] : [UInt8(value & 127) | 128] + varint(value >> 7) }
+        func doubles(_ values: [Double]) -> [UInt8] { values.flatMap { value in withUnsafeBytes(of: value.bitPattern.littleEndian) { Array($0) } } }
+        let input = field(1, Array("x".utf8)) + field(3, field(5, field(1, varint(2)) + value(2, 65600))), output = field(1, Array("y".utf8)) + field(3, field(2, []))
+        return Data(value(1, 1) + field(2, field(1, input) + field(10, output) + field(11, Array("y".utf8))) + field(300, field(1, field(1, doubles([2, 3]))) + field(2, doubles([1]))))
+    }
+
     private func writeDemo() throws {
         try write("project.yml", """
         name: Demo
@@ -113,6 +123,7 @@ final class OnDeviceBuildTests: XCTestCase {
         try write("App/App.swift", """
         import Algorithms
         import CoreData
+        import CoreML
         import Locale
         import Metal
         import Motore
@@ -186,6 +197,9 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(String(localized: "saluto") != "saluto", "testi")
                 verifica(testoRisorsa() == "dentro il pacchetto", "risorsa del pacchetto")
                 verifica(immagineDelPacchetto() == 15 && coloreDelPacchetto(), "catalogo del pacchetto")
+                let previsione = try? Somma(configuration: MLModelConfiguration()).prediction(x: MLMultiArray([1, 1])).y
+                verifica(previsione == 6, "Core ML: \\(previsione ?? -1)")
+                verifica(Bundle.main.url(forResource: "extract", withExtension: "actionsdata", subdirectory: "Metadata.appintents") != nil, "azioni per Comandi Rapidi")
                 verifica(dati() == "Uno di Anonimo", "Core Data: \\(dati())")
                 if Bundle.main.url(forResource: "default", withExtension: "metallib") != nil {
                     let libreria = MTLCreateSystemDefaultDevice()?.makeDefaultLibrary()
@@ -206,6 +220,25 @@ final class OnDeviceBuildTests: XCTestCase {
         #Preview { Text("ciao") }
         """)
         try write("App/dati.json", "{}")
+        try write("App/Somma.mlmodel", regression)
+        try write("App/Azioni.swift", """
+        import AppIntents
+        enum Tono: String, AppEnum {
+            case calmo, allegro
+            static let typeDisplayRepresentation: TypeDisplayRepresentation = "Tono"
+            static let caseDisplayRepresentations: [Tono: DisplayRepresentation] = [.calmo: "Calmo", .allegro: "Allegro"]
+        }
+        struct Saluta: AppIntent {
+            static let title: LocalizedStringResource = "Saluta"
+            @Parameter(title: "Nome") var nome: String
+            @Parameter(title: "Tono", default: .calmo) var tono: Tono
+            static var parameterSummary: some ParameterSummary { Summary("Saluta \\(\\.$nome)") { \\.$tono } }
+            func perform() async throws -> some IntentResult & ReturnsValue<String> { .result(value: "Ciao \\(nome)") }
+        }
+        struct Scorciatoie: AppShortcutsProvider {
+            static var appShortcuts: [AppShortcut] { AppShortcut(intent: Saluta(), phrases: ["Saluta con \\(.applicationName)"], shortTitle: "Saluta", systemImageName: "hand.wave") }
+        }
+        """)
         try write("App/Archivio.xcdatamodeld/Archivio.xcdatamodel/contents", """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">
@@ -430,7 +463,7 @@ final class OnDeviceBuildTests: XCTestCase {
         try writeDemo()
         let output = try await build(.simulator, "Debug")
         XCTAssertEqual(output.bundleIdentifier, "it.prova.demo")
-        for name in ["AppIcon60x60@2x.png", "cuore@2x.png", "stella@3x.png", "Gruppo/quadro@2x.png", "it.lproj/Localizable.strings", "Locale_Locale.bundle/testo.txt", "Locale_Locale.bundle/bollo@2x.png", "Archivio.momd/VersionInfo.plist"] {
+        for name in ["AppIcon60x60@2x.png", "cuore@2x.png", "stella@3x.png", "Gruppo/quadro@2x.png", "it.lproj/Localizable.strings", "Locale_Locale.bundle/testo.txt", "Locale_Locale.bundle/bollo@2x.png", "Archivio.momd/VersionInfo.plist", "Metadata.appintents/extract.actionsdata"] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: output.app.appendingPathComponent(name).path), "manca \(name)")
         }
         print("ONDEVICE shader inclusi: \(FileManager.default.fileExists(atPath: output.app.appendingPathComponent("default.metallib").path))")

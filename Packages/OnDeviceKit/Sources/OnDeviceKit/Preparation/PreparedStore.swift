@@ -43,6 +43,19 @@ public struct PreparedStore: Sendable {
         try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: folder.appendingPathComponent(Self.manifestName).path)
     }
 
+    /// Accanto alla cartella, perché resti anche se la preparazione viene sostituita.
+    private var intentsNote: URL { folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + "-intents") }
+
+    /// Ricorda che le azioni con questa impronta non si possono descrivere sul dispositivo.
+    func markIntents(_ digest: String) {
+        try? FileManager.default.createDirectory(at: intentsNote.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Self.note(digest).write(to: intentsNote, atomically: true, encoding: .utf8)
+    }
+
+    func needsIntents(_ digest: String) -> Bool { !digest.isEmpty && (try? String(contentsOf: intentsNote, encoding: .utf8)) == Self.note(digest) }
+    /// Una versione nuova dell'app potrebbe saperne descrivere di più.
+    private static func note(_ digest: String) -> String { "\(AppIntentsMetadata.version) \(digest)" }
+
     /// I sorgenti che Xcode ha generato dai modelli Core Data di un target.
     func derivedSources(for target: ProjectTarget) -> [URL] {
         let root = folder.appendingPathComponent("derived/\(target.name)", isDirectory: true)
@@ -82,7 +95,10 @@ struct ReferenceApp {
                 switch parts[0] {
                 case "PlugIns", "Extensions": if ownExtensions.contains(parts[1]) || (parts[1].hasSuffix(".appex") && !allExtensions.contains(parts[1])) { continue }
                 case "Frameworks": if modules.contains((parts[1] as NSString).deletingPathExtension) { continue }
-                case "Metadata.appintents": if !sameIntents { skippedIntents = true; continue }
+                case AppIntentsMetadata.folder:
+                    // Le frasi per Siri accompagnano le azioni solo se sono le stesse.
+                    if !sameIntents, present.contains("\(AppIntentsMetadata.folder)/extract.actionsdata".lowercased()) { continue }
+                    if !sameIntents { skippedIntents = true; continue }
                 default: break
                 }
             }

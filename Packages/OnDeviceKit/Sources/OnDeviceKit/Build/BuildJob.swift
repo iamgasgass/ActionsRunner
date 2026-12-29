@@ -28,6 +28,8 @@ struct BuildJob {
     private var packages = PackageBuildPlan(steps: [])
     private var assets = AssetRenderer.Output()
     private var objects: [String] = []
+    /// I valori da cui si ricavano le azioni per Comandi Rapidi, di ogni modulo.
+    private var constants: [URL] = []
     private var headers: ProjectHeaders!
     /// Lingue usate dai sorgenti nativi: decidono le librerie da collegare.
     private var usesCxx = false, usesObjectiveC = false
@@ -225,6 +227,15 @@ struct BuildJob {
             assets.files += output.files
             modules[index].generated += output.sources
         }
+        for index in modules.indices {
+            let target = modules[index].target, models = target.files.uncompilable.filter { CoreMLCompiler.extensions.contains($0.pathExtension.lowercased()) }
+            guard !models.isEmpty, CoreMLCompiler.isAvailable else { continue }
+            report(.log("Compilo i modelli Core ML di \(target.name)…"))
+            let output = try CoreMLCompiler.compile(models, sources: !target.files.swift.isEmpty && target.settings["COREML_CODEGEN_LANGUAGE"] != "None",
+                                                    into: work.appendingPathComponent("generated/\(target.moduleName)-ml", isDirectory: true))
+            assets.files += output.files
+            modules[index].generated += output.sources
+        }
         let users = modules.filter { $0.target.files.uncompilable.contains { $0.pathExtension.lowercased() == "metal" } }
         let shaders = users.flatMap(\.target.files.uncompilable).filter { $0.pathExtension.lowercased() == "metal" }
         guard !shaders.isEmpty, MetalCompiler.isAvailable(for: request.platform) else { return }
@@ -294,9 +305,54 @@ struct BuildJob {
             if !diagnostics.isEmpty { report(.diagnostics(diagnostics)) }
         } catch let error as SwiftModuleCompiler.Failure { throw failure(module: name, code: error.exitCode, log: error.log, root: request.project.root) }
         if let header { try headers.add(swiftHeader: header, of: module.target) }
+        try extractConstants(name, sources: sources, context: context, arguments: arguments)
         guard isLibrary else { return nil }
         importPaths.append(folder.path)
         return SourceDigest.compute(files: [(name, try Data(contentsOf: compiler.module))], salt: [])
+    }
+
+    /// Chiede al compilatore i valori delle azioni per Comandi Rapidi. Il modulo si è già compilato: un errore qui non ferma niente.
+    private mutating func extractConstants(_ name: String, sources: [URL], context: String, arguments: (SwiftJob) throws -> [String]) throws {
+        let files = sources.filter { (try? String(contentsOf: $0, encoding: .utf8)).map(AppIntentsMetadata.mayDescribeActions) ?? false }
+        // Quelle preparate da Xcode, se sono ancora valide, comprendono anche le frasi per Siri.
+        guard !files.isEmpty, current.intents.isEmpty || reference?.part.intents != current.intents else { return }
+        let folder = work.appendingPathComponent("intents/\(name)", isDirectory: true), note = folder.appendingPathComponent("key"), fm = FileManager.default
+        // Un tipo può dipendere da qualunque file del modulo.
+        let key = SourceDigest.compute(files: try sources.map { ($0.path, try Data(contentsOf: $0)) }, salt: [context])
+        let outputs = files.map { folder.appendingPathComponent(SwiftModuleCompiler.stem($0) + ".json") }
+        if (try? String(contentsOf: note, encoding: .utf8)) != key || !outputs.allSatisfy({ fm.fileExists(atPath: $0.path) }) {
+            report(.log("Leggo le azioni per Comandi Rapidi di \(name)…"))
+            try? fm.removeItem(at: folder)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let protocols = folder.appendingPathComponent("protocols.json")
+            try JSONEncoder().encode(AppIntentsMetadata.protocols).write(to: protocols)
+            let result = tools.frontend(try arguments(.constants(zip(files, outputs).map { ($0.path, $1.path) }, protocols: protocols.path)), label: "\(name)-intents")
+            guard result.succeeded, outputs.allSatisfy({ fm.fileExists(atPath: $0.path) }) else {
+                report(.log(result.log))
+                return missIntents("il compilatore non le ha lette")
+            }
+            try key.write(to: note, atomically: true, encoding: .utf8)
+        }
+        constants += outputs
+    }
+
+    /// Le azioni non si possono descrivere qui: da adesso l'app propone di prepararle su GitHub.
+    private func missIntents(_ reason: String) {
+        warn("Azioni per Comandi Rapidi e Siri non incluse: \(reason). Preparale su GitHub per averle.")
+        request.prepared?.markIntents(current.intents)
+    }
+
+    /// `Metadata.appintents`, se l'app o l'estensione ha azioni.
+    private func intentFiles() -> [(path: String, url: URL)] {
+        guard !constants.isEmpty else { return [] }
+        do {
+            let metadata = try AppIntentsMetadata(values: constants.map { try Data(contentsOf: $0) })
+            guard !metadata.isEmpty else { return [] }
+            let files = try metadata.write(into: work.appendingPathComponent("intents/\(AppIntentsMetadata.folder)", isDirectory: true))
+            if !metadata.actions.isEmpty { report(.log("Azioni per Comandi Rapidi: \(metadata.actions.count).")) }
+            return files
+        } catch let error as AppIntentsMetadata.Unsupported { missIntents("non so descrivere \(error.detail)") } catch { missIntents(OnDeviceError.describe(error)) }
+        return []
     }
 
     private mutating func compileNative(_ module: Module, search: [String], salts: [String]) throws {
@@ -453,7 +509,7 @@ struct BuildJob {
         var result: [(path: String, url: URL)] = []
         var taken = Set<String>()
         let project = modules.reversed().flatMap { $0.target.files.resources.map { (path: $0.destination, url: $0.url) } }
-        for file in project + assets.files {
+        for file in project + assets.files + intentFiles() {
             let parts = file.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
             guard parts.count <= AssetPath.maxDepth, parts.allSatisfy(AssetName.isPlainName), !AssetPath.isReservedTopLevel(parts[0], executableName: executableName) else {
                 warn("Risorsa \(file.path) non inclusa: il nome è riservato o non valido.")

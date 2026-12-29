@@ -67,8 +67,8 @@ import Testing
         #expect(app.missing.map(\.lastPathComponent) == ["Creati.swift"])
 
         let gaps = project.gaps(for: "App", binaries: nil, prepared: nil)
-        #expect(gaps.map(\.kind) == [.files, .scripts, .resources, .intents, .companions])
-        #expect(gaps[0].names == ["Motore.framework", "Creati.swift"] && gaps[0].isBlocking && !gaps[1].isBlocking && gaps[4].names == ["Orologio"])
+        #expect(gaps.map(\.kind) == [.files, .scripts, .resources, .companions])
+        #expect(gaps[0].names == ["Motore.framework", "Creati.swift"] && gaps[0].isBlocking && !gaps[1].isBlocking && gaps[3].names == ["Orologio"])
     }
 
     @Test(arguments: [("xcodebuild -version", nil), ("command -v xcodebuild", nil), ("xcodebuild test -scheme A", nil), ("echo ok", nil), ("xcodebuild -exportArchive -archivePath x", nil),
@@ -144,7 +144,7 @@ import Testing
         // 3. Il progetto cambia: ciò che dipende dai file cambiati si segnala, ciò che è stato tolto non torna.
         try setup.temp.write("App/Azioni.swift", "import AppIntents\nstruct B {}")
         try FileManager.default.removeItem(at: setup.temp.root.appendingPathComponent("App/Vecchio.json"))
-        #expect(try setup.temp.load(prepared: store).gaps(for: "App", binaries: nil, prepared: store) == [ProjectGap(kind: .intents, names: ["AppIntents"], isOutdated: true)])
+        #expect(try setup.temp.load(prepared: store).gaps(for: "App", binaries: nil, prepared: store).isEmpty)
         let changed = Set(FileTree.allFiles(in: try await setup.build(prepared: store).app).map(\.0))
         #expect(files.subtracting(changed) == ["Vecchio.json", "Metadata.appintents/extract.actionsdata"])
         #expect(setup.events.warnings.contains { $0.contains("Comandi Rapidi") })

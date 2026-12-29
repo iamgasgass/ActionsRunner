@@ -145,12 +145,15 @@ enum SwiftJob {
     case files([Unit])
     /// Solo ciò che serve a chi importa il modulo.
     case interface(module: String, header: String?)
+    /// I valori costanti scritti in alcuni file, senza produrre codice. `protocols` elenca di quali tipi interessano.
+    case constants([(source: String, output: String)], protocols: String)
 
     var outputs: [String] {
         switch self {
         case .whole(let objects, _, let module, let header): objects + [module, header].compactMap { $0 }
         case .files(let units): units.flatMap { [$0.object, $0.dependencies] }
         case .interface(let module, let header): [module] + [header].compactMap { $0 }
+        case .constants(let files, _): files.map(\.output)
         }
     }
 }

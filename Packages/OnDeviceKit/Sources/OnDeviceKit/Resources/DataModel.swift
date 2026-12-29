@@ -187,5 +187,5 @@ struct DataModel {
 
     private static let keywords: Set<String> = ["class", "func", "var", "let", "in", "is", "as", "for", "if", "else", "case", "default", "return", "self", "init", "protocol", "extension", "enum", "struct",
                                                 "import", "public", "private", "internal", "operator", "repeat", "while", "where", "switch", "static", "super", "throw", "throws", "true", "false", "nil", "do", "try", "catch", "guard", "defer", "break", "continue", "fallthrough", "subscript", "typealias", "associatedtype", "inout", "rethrows", "fileprivate", "deinit", "Any"]
-    private static func escaped(_ name: String) -> String { keywords.contains(name) ? "`\(name)`" : name }
+    static func escaped(_ name: String) -> String { keywords.contains(name) ? "`\(name)`" : name }
 }

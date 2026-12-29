@@ -78,7 +78,8 @@ public enum TargetValidator {
         return NativeLanguage(url) != nil || NativeLanguage.isHeader(url)
     }
     private static let interfaceExtensions: Set<String> = ["xib", "storyboard"]
-    private static let compiledFolders: Set<String> = ["xcassets", "xcdatamodeld", "xcdatamodel"]
+    private static let compiledFiles: Set<String> = ["metal", "mlmodel"]
+    private static let compiledFolders: Set<String> = ["xcassets", "xcdatamodeld", "xcdatamodel", "mlpackage"]
 
     /// Validates the closure of targets reachable from the library `products` of `manifest`, whose sources are under `root`.
     public static func validate(manifest: PackageManifest, root: URL, products: [String],
@@ -330,12 +331,12 @@ public enum TargetValidator {
 
     /// Un file di un catalogo o di un modello, oppure uno shader: SwiftPM li riconosce anche senza regole.
     static func isCompiled(_ relative: String) -> Bool {
-        relative.split(separator: "/").dropLast().contains { compiledFolders.contains(($0 as NSString).pathExtension.lowercased()) } || (relative as NSString).pathExtension.lowercased() == "metal"
+        relative.split(separator: "/").dropLast().contains { compiledFolders.contains(($0 as NSString).pathExtension.lowercased()) } || compiledFiles.contains((relative as NSString).pathExtension.lowercased())
     }
     static func isInterface(_ relative: String) -> Bool { interfaceExtensions.contains((relative as NSString).pathExtension.lowercased()) }
 
     private static func compiledItems(in directory: URL, target: PackageManifest.Target) -> [URL] {
         FileTree.items(in: directory, root: directory) { !covered($0, by: target.exclude) && !$0.hasSuffix(".docc") }
-            .filter { compiledFolders.contains($0.1.pathExtension.lowercased()) || $0.1.pathExtension.lowercased() == "metal" }.map(\.1).sorted { $0.path < $1.path }
+            .filter { compiledFolders.contains($0.1.pathExtension.lowercased()) || compiledFiles.contains($0.1.pathExtension.lowercased()) }.map(\.1).sorted { $0.path < $1.path }
     }
 }

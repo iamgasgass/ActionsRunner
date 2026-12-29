@@ -103,6 +103,10 @@ public enum BuildArgs {
         case .interface(let module, let header):
             args = ["-emit-module"] + sources.map(\.path) + ["-experimental-skip-non-inlinable-function-bodies-without-types", "-o", module]
             if let header { args += ["-emit-objc-header-path", header] }
+        case .constants(let files, let protocols):
+            let primary = Set(files.map(\.source))
+            args = ["-typecheck"] + files.flatMap { ["-primary-file", $0.source] } + sources.map(\.path).filter { !primary.contains($0) }
+                + files.flatMap { ["-emit-const-values-path", $0.output] } + ["-const-gather-protocols-file", protocols]
         }
         args += settings(moduleName: moduleName, env: env)
         args += [options.optimize ? "-O" : "-Onone", "-swift-version", String(options.languageMode)]

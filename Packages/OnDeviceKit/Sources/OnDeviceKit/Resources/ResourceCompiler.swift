@@ -14,6 +14,7 @@ enum ResourceCompiler {
     static func supports(_ url: URL, platform: BuildPlatform = .current) -> Bool {
         switch url.pathExtension.lowercased() {
         case "xcdatamodeld", "xcdatamodel": DataModelWriter.supports(url)
+        case let type where CoreMLCompiler.extensions.contains(type): CoreMLCompiler.isAvailable
         case "metal": MetalCompiler.isAvailable(for: platform)
         default: false
         }
@@ -50,6 +51,12 @@ enum ResourceCompiler {
             if hasSwift, let text = AssetSymbols.source(own: catalogs, all: catalogs, symbolExtensions: false, bundle: "Bundle.module") {
                 result.sources.append(try write(text, as: AssetSymbols.fileName, in: folder))
             }
+        }
+        let models = all(CoreMLCompiler.extensions)
+        if !models.isEmpty {
+            let output = try CoreMLCompiler.compile(models, sources: hasSwift, bundle: "Bundle.module", into: folder.appendingPathComponent("ml", isDirectory: true))
+            result.files += output.files
+            result.sources += output.sources
         }
         if !shaders.isEmpty {
             guard MetalCompiler.isAvailable(for: platform) else { throw OnDeviceError("contiene shader Metal, che questa versione di iOS non sa salvare") }

@@ -31,6 +31,8 @@ final class FakeToolchain: @unchecked Sendable {
     private var recorded: [[String]] = []
     private var nativeRecorded: [[String]] = []
     var failModule: String?
+    /// Risposta alla richiesta dei valori costanti, per nome del sorgente.
+    var constants: [String: String] = [:]
     /// Un sorgente C che non si compila, e gli header che risultano inclusi da tutti.
     var failSource: String?
     var nativeHeaders: [String] = []
@@ -38,7 +40,7 @@ final class FakeToolchain: @unchecked Sendable {
     var nativeFiles: [String] { native.compactMap { $0.value(after: "-c").map { ($0 as NSString).lastPathComponent } } }
     var calls: [[String]] { lock.withLock { recorded } }
     /// I moduli compilati, in ordine; la sola creazione dell'interfaccia non conta.
-    var modules: [String] { calls.filter { !$0.contains("-emit-module") }.compactMap { $0.value(after: "-module-name") } }
+    var modules: [String] { calls.filter { !$0.contains("-emit-module") && !$0.contains("-typecheck") }.compactMap { $0.value(after: "-module-name") } }
 
     var toolchain: Toolchain {
         Toolchain(frontend: { [self] args, log in
@@ -47,6 +49,11 @@ final class FakeToolchain: @unchecked Sendable {
                 let source = args.first { $0.hasSuffix(".swift") }!
                 try? Data("\(source):3:7: error: cannot find 'x' in scope\nlet y = x\n        ^\n".utf8).write(to: URL(fileURLWithPath: log))
                 return 1
+            }
+            if args.contains("-typecheck") {
+                let sources = args.indices.filter { args[$0] == "-primary-file" }.map { args[$0 + 1] }, outputs = args.indices.filter { args[$0] == "-emit-const-values-path" }.map { args[$0 + 1] }
+                for (source, output) in zip(sources, outputs) { try? Data((constants[(source as NSString).lastPathComponent] ?? "[]").utf8).write(to: URL(fileURLWithPath: output)) }
+                return 0
             }
             // Come nel compilatore vero, l'interfaccia di un modulo cambia solo con le dichiarazioni pubbliche.
             let interface = args.filter { $0.hasSuffix(".swift") }.sorted().compactMap { try? String(contentsOfFile: $0, encoding: .utf8) }.joined(separator: "\n")
