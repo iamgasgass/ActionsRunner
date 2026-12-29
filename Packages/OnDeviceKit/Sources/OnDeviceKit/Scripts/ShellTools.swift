@@ -16,6 +16,7 @@ enum ShellTools {
     static func isKnown(_ name: String) -> Bool { tool(name) != nil }
 
     private static func tool(_ name: String) -> Tool? {
+        if PythonTool.isPython(name) { return PythonRuntime.isAvailable ? PythonTool.run : nil }
         guard name.contains("/") else { return tools[name] }
         let path = name as NSString
         return folders.contains(path.deletingLastPathComponent) ? tools[path.lastPathComponent] : nil
@@ -216,13 +217,15 @@ enum ShellTools {
     private static func ls(_ a: [String], _ shell: ShellInterpreter, _ streams: ShellStreams) throws -> Int32 {
         let (flags, _, rest) = try options("ls", a, flags: "1aAdl"), paths = rest.isEmpty ? ["."] : rest
         // Con `-l` il risultato contiene date e permessi: va bene solo nel log.
-        var code: Int32 = 0
-        for path in paths {
-            let url = shell.url(path)
-            guard shell.files.exists(url) else { code = fail("ls", path, streams); continue }
-            if flags.contains("d") || !shell.files.isFolder(url) { write([path], streams); continue }
-            if paths.count > 1 { write([path + ":"], streams) }
-            write(shell.files.list(url).filter { !$0.hasPrefix(".") || !flags.isDisjoint(with: "aA") }, streams)
+        var code: Int32 = 0, isFirst = true
+        // Come il vero `ls`: prima gli errori, poi i file, poi le cartelle, separate da una riga vuota.
+        let found = paths.filter { path in if shell.files.exists(shell.url(path)) { return true }; code = fail("ls", path, streams); return false }.sorted()
+        func isListed(_ path: String) -> Bool { !flags.contains("d") && shell.files.isFolder(shell.url(path)) }
+        for path in found where !isListed(path) { write([path], streams); isFirst = false }
+        for path in found where isListed(path) {
+            if paths.count > 1 { write((isFirst ? [] : [""]) + [path + ":"], streams) }
+            isFirst = false
+            write(shell.files.list(shell.url(path)).filter { !$0.hasPrefix(".") || !flags.isDisjoint(with: "aA") }, streams)
         }
         return code
     }

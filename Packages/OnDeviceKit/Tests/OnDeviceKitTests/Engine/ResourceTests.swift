@@ -136,14 +136,14 @@ import CoreData
                 #expect(other.maxCount == relationship.maxCount && other.minCount == relationship.minCount && other.deleteRule == relationship.deleteRule && other.isOrdered == relationship.isOrdered, "\(name).\(key)")
             }
         }
-        // Le classi: stesse dichiarazioni, a parte spazi e commenti.
+        // Le classi: stesse dichiarazioni, a parte spazi, commenti e gli apici che Xcode dimentica attorno alle parole di Swift.
         let folder = temp.root.appendingPathComponent("classi")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         guard try momc(["--action", "generate", "--swift-version", "5.0", "--sdkroot", "", "--iphoneos-deployment-target", "17.0", "--module", "App", source.path, folder.path]) else { Issue.record("momc --action generate non è riuscito"); return }
         let xcode = try FileTree.allFiles(in: folder).filter { $0.0.hasSuffix(".swift") }.map { try String(contentsOf: $0.1, encoding: .utf8) }.joined(separator: "\n")
         let mine = try #require(try DataModel.versions(of: source).current.generatedSource())
         func declarations(_ text: String) -> Set<String> {
-            Set(text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.contains("public ") || $0.hasPrefix("@objc") }.map { $0.replacingOccurrences(of: " ", with: "") })
+            Set(text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.contains("public ") || $0.hasPrefix("@objc") }.map { $0.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "`", with: "") })
         }
         #expect(declarations(xcode).subtracting(declarations(mine)).sorted() == [], "mancano")
         #expect(declarations(mine).subtracting(declarations(xcode)).sorted() == [], "in più")

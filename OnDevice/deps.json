@@ -2,6 +2,10 @@
   "comment": "ToolchainKit precompilato (Swift 6.4.2 + ld64.lld) pubblicato da Blackpaw Studio per Appwright. Aggiornare insieme a ToolchainInfo.swiftVersion.",
   "xcodeBuild": "27B52",
   "xcodeVersion": "27.2",
+  "python": {
+    "url": "https://www.python.org/ftp/python/3.14.11/Python-3.14.11.tar.xz",
+    "sha256": "700b6544c39dab58dcde2d9358e77a3408995aa1bf9fa6eb51105432fe4e6335"
+  },
   "baseURL": "https://github.com/blackpaw-studio/appwright/releases/download/deps-2b184e628505/",
   "assets": {
     "ios": {

@@ -50,7 +50,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.ONDEVICE_CACHE }}
-          key: toolchainkit-ios-${{ hashFiles('OnDevice/deps.json') }}
+          key: toolchainkit-ios-${{ hashFiles('OnDevice/deps.json', 'OnDevice/python/*') }}
 
       - name: Prepara il motore sul dispositivo
         run: |
@@ -192,17 +192,20 @@ jobs:
       - name: Installa XcodeGen
         run: brew install xcodegen
 
-      - name: Test di OnDeviceKit (macOS)
-        # Con il percorso del compilatore girano anche i test che confrontano le build incrementali con quelle da zero.
-        run: |
-          export ONDEVICE_FRONTEND="$(xcrun -f swift-frontend)" ONDEVICE_FRONTEND_SDK="$(xcrun --sdk macosx --show-sdk-path)"
-          swift test --package-path Packages/OnDeviceKit
-
       - name: Cache di ToolchainKit
         uses: actions/cache@v4
         with:
           path: ${{ env.ONDEVICE_CACHE }}
-          key: toolchainkit-iossim-${{ hashFiles('OnDevice/deps.json') }}
+          key: toolchainkit-iossim-${{ hashFiles('OnDevice/deps.json', 'OnDevice/python/*') }}
+
+      - name: Test di OnDeviceKit (macOS)
+        # Con il percorso del compilatore girano anche i test che confrontano le build incrementali con quelle da zero.
+        run: |
+          OnDevice/python/build.sh "$RUNNER_TEMP/python" macos ios iossim
+          cp "$RUNNER_TEMP/python/macos/libodkpython.dylib" "$RUNNER_TEMP/python/"
+          export ONDEVICE_PYTHON="$RUNNER_TEMP/python"
+          export ONDEVICE_FRONTEND="$(xcrun -f swift-frontend)" ONDEVICE_FRONTEND_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          swift test --package-path Packages/OnDeviceKit
 
       - name: Prepara il motore sul dispositivo
         run: |

@@ -8,12 +8,16 @@ SLICE=ios; [ "${PLATFORM_NAME:-}" != iphonesimulator ] || SLICE=iossim
 PLUGINS="$HERE/build/Plugins/$SLICE"
 [ -f "$PLUGINS/libSwiftInProcPluginServer.dylib" ] || { echo "error: esegui prima OnDevice/prepare.sh $SLICE" >&2; exit 1; }
 
+[ -f "$HERE/build/Python/$SLICE/libodkpython.dylib" ] || { echo "error: esegui prima OnDevice/prepare.sh $SLICE" >&2; exit 1; }
+
 mkdir -p "$APP/ResourceDir" "$APP/SDKIndex" "$FRAMEWORKS"
 rsync -a --delete "$HERE/build/ResourceDir/" "$APP/ResourceDir/"
 # Nel simulatore servono entrambi i runtime (si compila anche per il dispositivo); sul telefono solo il suo.
 [ "$SLICE" = iossim ] || rm -f "$APP/ResourceDir/libclang_rt.iossim.a.lzfse"
 rsync -a --delete "$HERE/SDKIndex/" "$APP/SDKIndex/"
 rsync -a "$PLUGINS/" "$FRAMEWORKS/"
+cp "$HERE/build/Python/$SLICE/libodkpython.dylib" "$FRAMEWORKS/"
+cp "$HERE/build/Python/python.zip" "$APP/python.zip"
 if [ "${CODE_SIGNING_ALLOWED:-YES}" != NO ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
   codesign -f -s "$EXPANDED_CODE_SIGN_IDENTITY" "$FRAMEWORKS"/*.dylib
 fi

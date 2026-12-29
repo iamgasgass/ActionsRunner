@@ -30,6 +30,10 @@ LLVM Exceptions
   https://github.com/swiftlang/swift, https://github.com/swiftlang/llvm-project, https://github.com/swiftlang/swift-syntax
   Precompilato da Blackpaw Studio; non è nel repository: lo scarica OnDevice/prepare.sh.
 
+Python 3.14 (CPython) — Python Software Foundation License Version 2
+  https://www.python.org — Copyright (c) 2001 Python Software Foundation. All Rights Reserved.
+  Non è nel repository: OnDevice/python/build.sh lo scarica e lo compila. La licenza completa è in python.zip, nell'app.
+
 Parti di Apple
   I plugin delle macro, il compiler runtime e gli header della libreria standard C++ (libc++, progetto LLVM) inclusi nell'app provengono dall'Xcode usato per compilarla; l'SDK di iOS non
   è incluso e si scarica da Apple con il proprio account. Restano soggetti ai contratti di Apple.

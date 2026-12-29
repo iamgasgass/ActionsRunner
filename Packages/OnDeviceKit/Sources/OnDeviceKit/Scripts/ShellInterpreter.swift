@@ -55,6 +55,8 @@ final class ShellInput {
     private let bytes: [UInt8]
     private var position = 0
     init(_ data: Data = Data()) { bytes = [UInt8](data) }
+    /// Ciò che resta da leggere, senza consumarlo.
+    var remaining: Data { Data(bytes[position...]) }
     func readAll() -> Data { defer { position = bytes.count }; return Data(bytes[position...]) }
     func read(until separator: UInt8) -> String? {
         guard position < bytes.count else { return nil }
@@ -127,6 +129,13 @@ final class ShellInterpreter {
         }
         return status
     }
+
+    // MARK: Programmi
+
+    /// Quante shell ci sono sopra: un programma può avviarne altre.
+    var depth: Int { level }
+    func nest(_ level: Int) { self.level = level }
+    var environmentForPrograms: [String: String] { Dictionary(environment + [("PWD", folder.path)], uniquingKeysWith: { $1 }) }
 
     // MARK: Comandi
 
@@ -853,6 +862,7 @@ final class ShellInterpreter {
     private func script(_ path: String, _ rest: [String], _ streams: ShellStreams, isCommand: Bool = false) throws -> Int32 {
         guard let data = files.read(url(path)) else { streams.error.write("\(name): \(path): No such file or directory\n"); return 127 }
         let text = String(decoding: data, as: UTF8.self)
+        if text.hasPrefix("#!"), text.prefix(while: { $0 != "\n" }).contains("python") { return try PythonTool.run([path] + rest, self, streams) }
         if text.hasPrefix("#!"), !Self.isShell(text) { throw ShellUnsupported(detail: "uno script in un altro linguaggio (\((path as NSString).lastPathComponent))") }
         if isCommand, !text.hasPrefix("#!"), data.prefix(4096).contains(0) { throw ShellUnsupported(detail: "il programma \((path as NSString).lastPathComponent)") }
         variables = Dictionary(uniqueKeysWithValues: environment.map { ($0, [$1]) })

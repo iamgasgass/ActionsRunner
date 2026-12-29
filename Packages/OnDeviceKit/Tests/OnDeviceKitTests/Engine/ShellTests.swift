@@ -126,7 +126,7 @@ import Testing
     }
 
     @Test func refusesWhatItDoesNotKnow() throws {
-        for script in ["git clone x", "echo a & echo b", "awk '{ print | \"sort\" }' a.txt", "awk 'BEGIN { system(\"ls\") }'", "python3 x.py", "swiftgen", "which swiftgen", "cp --strano a b", "cat <(ls)", "xcrun simctl list", "ls ${!x}", "select x in a; do :; done",
+        for script in ["git clone x", "echo a & echo b", "awk '{ print | \"sort\" }' a.txt", "awk 'BEGIN { system(\"ls\") }'", "ruby x.rb", "swiftgen", "which swiftgen", "cp --strano a b", "cat <(ls)", "xcrun simctl list", "ls ${!x}", "select x in a; do :; done",
                        "while true; do :; done", "sed --strano x", "a=1; a[9]=2", "touch /Users/x", "zsh -c 'echo ${(U)a}'", "zsh -c 'a=(1 2); echo $a[1]'", "zsh -c 'print a'", "zsh -c 'ls **/*.swift'"] {
             #expect(throws: ShellUnsupported.self, "\(script)") { try Self.mine(script) }
         }

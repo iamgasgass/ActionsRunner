@@ -145,7 +145,10 @@ struct DataModel {
             // Una classe figlia eredita la conformità.
             if entity["parentEntity"].flatMap({ parent in entities.first { $0["name"] == parent } }).flatMap(Self.className) == nil { out += "extension \(type): Identifiable {\n\n}\n\n" }
         }
-        return out.isEmpty ? nil : "public import Foundation\npublic import CoreData\n\n" + out
+        guard !out.isEmpty else { return nil }
+        // Xcode li scrive in un file con il nome del modello: servono solo a usare i due `public import`.
+        let aliases = Self.isIdentifier(name) ? "public typealias \(name)FoundationFrameworkSet = NSSet\npublic typealias \(name)CoreDataFrameworkManagedObject = NSManagedObject\n\n" : ""
+        return "public import Foundation\npublic import CoreData\n\n" + aliases + out
     }
 
     private func accessors(for item: Element, of type: String, element: String) -> String {

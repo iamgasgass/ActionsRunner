@@ -29,7 +29,9 @@ final class OnDeviceEngine {
         let main = Bundle.main
         let resources = main.resourceURL ?? main.bundleURL
         let locator = SDKLocator(sdkRoot: SDKLocator.defaultRoot(), bundleResources: resources)
-        layout = ToolchainLayout(resources: resources, frameworks: main.privateFrameworksURL ?? main.bundleURL.appendingPathComponent("Frameworks"),
+        let frameworks = main.privateFrameworksURL ?? main.bundleURL.appendingPathComponent("Frameworks")
+        PythonRuntime.use(library: frameworks.appendingPathComponent("libodkpython.dylib"), standard: resources.appendingPathComponent("python.zip"))
+        layout = ToolchainLayout(resources: resources, frameworks: frameworks,
                                  sdks: locator, runtimeCache: AppPaths.caches)
         sdk = SDKManager(locator: locator, resources: resources)
         isAvailable = ToolchainBridge.toolchain != nil && layout.missingParts().isEmpty

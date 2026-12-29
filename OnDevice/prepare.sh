@@ -2,7 +2,8 @@
 # Prepara il motore di compilazione sul dispositivo, prima di `xcodegen generate`:
 #   1. scarica e verifica (sha256) ToolchainKit e gli header di clang elencati in deps.json;
 #   2. aggiunge a ToolchainKit l'API con cui si usa anche il suo clang (clang/ClangShim.cpp);
-#   3. ricava dal TUO Xcode le parti di Apple che non si possono ridistribuire nel repository
+#   3. compila l'interprete Python per gli script dei progetti (python/build.sh);
+#   4. ricava dal TUO Xcode le parti di Apple che non si possono ridistribuire nel repository
 #      (plugin delle macro, compiler runtime e header della libreria standard di C++).
 # Il risultato finisce in OnDevice/build/, ignorata da git.
 #
@@ -93,4 +94,6 @@ rm -rf "$OUT/ResourceDir"
 mv "$WORK/ResourceDir" "$OUT/"
 
 for slice in "${SLICES[@]}"; do "$HERE/retag-plugins.sh" "$slice"; done
+rm -rf "$OUT/Python"
+ONDEVICE_CACHE="$CACHE" "$HERE/python/build.sh" "$OUT/Python" "${SLICES[@]}"
 echo "Motore sul dispositivo pronto in $OUT (${SLICES[*]})"

@@ -21,6 +21,10 @@ struct BuildScript: Equatable, Sendable {
 
     /// Il programma, se la shell e la sintassi sono tra quelle che si sanno eseguire.
     func parse() throws -> ShellNode {
+        if let program = shell.split(separator: " ").last.map(String.init), PythonTool.isPython(program) {
+            guard PythonRuntime.isAvailable, let text else { throw ShellUnsupported(detail: shell) }
+            return try ShellParser.parse("python3 - <<'FINE_DEL_PROGRAMMA'\n\(text)\nFINE_DEL_PROGRAMMA\n")
+        }
         guard ["/bin/sh", "/bin/bash", "/usr/bin/env bash", "/usr/bin/env sh", "sh", "bash"].contains(shell) || isZsh else { throw ShellUnsupported(detail: shell) }
         guard let text else { throw ShellUnsupported(detail: "un file che non trovo") }
         return try ShellParser.parse(text)
@@ -30,7 +34,7 @@ struct BuildScript: Equatable, Sendable {
 /// Esegue gli script di un progetto durante una compilazione.
 final class ScriptRunner {
     /// Da aumentare quando l'interprete impara altro: ciò che prima non riusciva va riprovato.
-    static let version = 2
+    static let version = 3
 
     private let request: BuildRequest
     private let report: ProjectBuilder.Report

@@ -215,7 +215,9 @@ interni e pacchetti Swift, locali o su GitHub (versione, branch o commit complet
 | Cataloghi, modelli Core Data e shader nei pacchetti Swift | sì |
 | Modelli Core ML (`.mlmodel`, `.mlpackage`), con la classe generata | sì |
 | Azioni di Comandi Rapidi e App Shortcuts | sì; se una usa qualcosa che il motore non sa descrivere, l'app lo dice e propone GitHub |
-| Script di build (sh e bash) | sì, con i comandi più usati (`cp`, `sed`, `grep`, `find`, `PlistBuddy`, `plutil`, …); se uno usa altro (`git`, `python3`, …), l'app lo dice e propone GitHub |
+| Script di build (sh e bash) | sì, con i comandi più usati (`cp`, `sed`, `grep`, `find`, `PlistBuddy`, `plutil`, `awk`, `git` in lettura, …); se uno usa altro, l'app lo dice e propone GitHub |
+| Script e comandi `python3` | sì, con Python 3.14 e la sua libreria standard inclusi nell'app; senza connessioni a Internet, pacchetti di `pip` e moduli che avviano processi (`multiprocessing`) |
+| Interfacce `.xib` | sì, per gli elementi più usati; se una ha qualcosa che il motore non sa tradurre, l'app lo dice e propone GitHub |
 | Storyboard, app per Apple Watch | sì, dopo la preparazione su GitHub |
 | C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |
 | Pacchetti con framework già compilati (`binaryTarget`) | sì, scaricati e verificati con l'impronta di `Package.swift` |

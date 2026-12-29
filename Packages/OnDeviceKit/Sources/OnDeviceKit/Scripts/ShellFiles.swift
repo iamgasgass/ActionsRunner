@@ -21,6 +21,15 @@ final class ShellFiles {
 
     init(root: URL, shadow: URL, overlay: URL? = nil, writable: [URL], temporary: URL) { self.root = root; self.shadow = shadow; self.overlay = overlay; self.writable = writable; self.temporary = temporary }
 
+    /// Una vista su una copia del progetto, dove si scrive davvero.
+    convenience init(copyOf other: ShellFiles, at copy: URL) {
+        self.init(root: copy, shadow: other.shadow, writable: [copy] + other.writable, temporary: other.temporary)
+        isDirect = true
+    }
+    var temporaryFolder: URL { temporary }
+    /// Vero dentro a un programma Python: chi viene avviato da lì lavora sulla stessa copia e sullo stesso thread.
+    private(set) var isDirect = false
+
     private enum Place { case project(String), direct(URL), outside }
 
     private func place(_ url: URL) -> Place {

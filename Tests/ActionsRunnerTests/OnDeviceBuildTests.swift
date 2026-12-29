@@ -62,12 +62,15 @@ final class OnDeviceBuildTests: XCTestCase {
               - App
               - path: Generati/Versione.swift
                 optional: true
+              - path: Generati/Python.swift
+                optional: true
             preBuildScripts:
               - name: Versione
                 script: |
                   set -e
                   mkdir -p Generati
                   echo "enum Versione { nonisolated static let testo = \\"$CONFIGURATION\\" }" > Generati/Versione.swift
+                  python3 Strumenti/genera.py App/dati.json Generati/Python.swift
             postBuildScripts:
               - name: Numero
                 script: |
@@ -213,6 +216,9 @@ final class OnDeviceBuildTests: XCTestCase {
                 let previsione = try? Somma(configuration: MLModelConfiguration()).prediction(x: MLMultiArray([1, 1])).y
                 verifica(previsione == 6, "Core ML: \\(previsione ?? -1)")
                 verifica(Versione.testo == "Debug" || Versione.testo == "Release", "sorgente creato da uno script")
+                verifica(DaPython.valori == [2, 4, 6] && DaPython.righe == "2", "sorgente creato da Python: \\(DaPython.valori) \\(DaPython.righe)")
+                let scheda = UINib(nibName: "Scheda", bundle: nil).instantiate(withOwner: nil).first as? UIView
+                verifica((scheda?.viewWithTag(7) as? UILabel)?.text == "Dalla scheda" && scheda?.backgroundColor == .systemRed, "interfaccia .xib")
                 verifica(Bundle.main.object(forInfoDictionaryKey: "DaScript") as? String == "Demo", "Info.plist cambiato da uno script")
                 verifica(Bundle.main.url(forResource: "extract", withExtension: "actionsdata", subdirectory: "Metadata.appintents") != nil, "azioni per Comandi Rapidi")
                 verifica(dati() == "Uno di Anonimo", "Core Data: \\(dati())")
@@ -235,6 +241,28 @@ final class OnDeviceBuildTests: XCTestCase {
         #Preview { Text("ciao") }
         """)
         try write("App/dati.json", "{}")
+        try write("Strumenti/raddoppia.py", "def doppio(x): return x * 2\n")
+        try write("Strumenti/genera.py", """
+        import json, subprocess, sys
+        from raddoppia import doppio
+        assert json.load(open(sys.argv[1])) == {}
+        righe = subprocess.run("printf 'a\\\\nb\\\\n' | grep -c .", shell=True, capture_output=True, text=True, check=True).stdout.strip()
+        with open(sys.argv[2], "w") as file:
+            file.write(f'enum DaPython {{ nonisolated static let valori = {[doppio(x) for x in (1, 2, 3)]}, righe = "{righe}" }}\\n')
+        print("creato", sys.argv[2])
+        """)
+        try write("App/Scheda.xib", """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES">
+        <device id="retina6_12" orientation="portrait" appearance="light"/>
+        <dependencies><plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/></dependencies>
+        <objects><placeholder placeholderIdentifier="IBFilesOwner" id="-1" userLabel="File's Owner"/><placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+        <view contentMode="scaleToFill" id="iN0-l3-epB"><rect key="frame" x="0.0" y="0.0" width="393.0" height="852.0"/><autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+        <subviews><label opaque="NO" tag="7" contentMode="left" text="Dalla scheda" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="lab-aa-aaa"><rect key="frame" x="20" y="60" width="200" height="21"/><fontDescription key="fontDescription" type="system" pointSize="17"/><nil key="textColor"/><nil key="highlightedColor"/></label></subviews>
+        <color key="backgroundColor" systemColor="systemRedColor"/>
+        <constraints><constraint firstItem="lab-aa-aaa" firstAttribute="centerX" secondItem="iN0-l3-epB" secondAttribute="centerX" id="k01-aa-aaa"/><constraint firstItem="lab-aa-aaa" firstAttribute="top" secondItem="iN0-l3-epB" secondAttribute="top" constant="60" id="k02-aa-aaa"/></constraints></view></objects>
+        <resources><systemColor name="systemRedColor"><color red="1" green="0.23" blue="0.19" alpha="1" colorSpace="custom" customColorSpace="sRGB"/></systemColor></resources></document>
+        """)
         try write("App/Somma.mlmodel", regression)
         try write("App/Azioni.swift", """
         import AppIntents
