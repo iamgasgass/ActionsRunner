@@ -209,7 +209,8 @@ public enum TargetValidator {
         func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: include.appendingPathComponent(path).path) }
         if exists("module.modulemap") { return nil }
         let headers = FileTree.files(in: include, root: include).filter { NativeLanguage.isHeader($0.1) }
-        let umbrella = ["\(module).h", "\(module)/\(module).h"].first(where: exists)
+        // Sul Mac `s.h` risponderebbe anche al nome `S.h`: contano i nomi veri, come su iOS.
+        let umbrella = ["\(module).h", "\(module)/\(module).h"].first { name in headers.contains { $0.0 == name } }
         let contents = headers.isEmpty ? "" : umbrella.map { "  umbrella header \"\(include.path)/\($0)\"\n  export *\n" } ?? "  umbrella \"\(include.path)\"\n  export *\n"
         return "module \(module) {\n\(contents)}\n"
     }

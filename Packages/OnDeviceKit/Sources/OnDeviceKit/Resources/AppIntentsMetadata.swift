@@ -9,7 +9,7 @@ struct AppIntentsMetadata {
 
     static let folder = "Metadata.appintents"
     /// Da aumentare quando si impara a tradurre qualcosa in più.
-    static let version = 1
+    static let version = 2
     /// I protocolli di cui il compilatore deve descrivere i tipi conformi, come nel file che Xcode gli passa.
     static let protocols = ["AnyResolverProviding", "AppEntity", "AppEnum", "AppExtension", "AppIntent", "AppIntentsPackage", "AppShortcutProviding", "AppShortcutsProvider", "AppUnionValue",
                             "AppUnionValueCasesProviding", "DynamicOptionsProvider", "EntityQuery", "ExtensionPointDefining", "IntentValueQuery", "Resolver", "TransientEntity", "_AssistantIntentsProvider",
@@ -142,32 +142,49 @@ struct AppIntentsMetadata {
     // MARK: Parti comuni
 
     private func common(_ item: Item) throws -> [String: Any] {
-        guard item.json["availabilityAttributes"] == nil else { throw Unsupported(detail: "@available") }
-        return ["availabilityAnnotations": ["LNPlatformNameWildcard": ["introducedVersion": "*"]], "mangledTypeName": item.mangled, "mangledTypeNameByBundleIdentifier": [String: Any](), "effectiveBundleIdentifiers": [Any]()]
+        var available: [String: Any] = ["LNPlatformNameWildcard": ["introducedVersion": "*"]]
+        if let attributes = item.json["availabilityAttributes"] as? [[String: Any]] {
+            guard attributes.count == 1, let only = attributes.first, only["platform"] as? String == "iOS", let version = only["introducedVersion"] as? String,
+                  only["isDeprecated"] as? Bool != true, only["isUnavailable"] as? Bool != true else { throw Unsupported(detail: "@available") }
+            available["LNPlatformNameIOS"] = ["introducedVersion": version]
+        } else if item.json["availabilityAttributes"] != nil { throw Unsupported(detail: "@available") }
+        return ["availabilityAnnotations": available, "mangledTypeName": item.mangled, "mangledTypeNameByBundleIdentifier": [String: Any](), "effectiveBundleIdentifiers": [Any]()]
     }
 
     private func visibility(_ isDiscoverable: Bool = true) -> [String: Any] { ["assistantOnly": false, "isDiscoverable": isDiscoverable] }
 
     private func localized(_ value: Value) throws -> [String: Any] {
-        if value.kind == "InitCall", value.arguments.count > 1, value.arguments.dropFirst().contains(where: { !$0.isNil && $0.kind != "Runtime" }) { throw Unsupported(detail: "un testo con tabella o valore predefinito") }
-        let text = try value.template()
-        guard text.names.isEmpty else { throw Unsupported(detail: "un testo calcolato") }
-        return ["alternatives": [Any](), "key": text.text]
+        func plain(_ value: Value) throws -> String {
+            let text = try value.template()
+            guard text.names.isEmpty else { throw Unsupported(detail: "un testo calcolato") }
+            return text.text
+        }
+        var result: [String: Any] = ["alternatives": [Any](), "key": try plain(value)]
+        guard value.kind == "InitCall" else { return result }
+        for argument in value.arguments.dropFirst() where !argument.isNil && argument.kind != "Runtime" {
+            guard ["defaultValue", "table"].contains(argument.label) else { throw Unsupported(detail: "un testo con l'opzione \(argument.label)") }
+            result[argument.label] = try plain(argument)
+        }
+        return result
     }
 
     private static func argument(of type: String, _ outer: String) -> String? {
         type.hasPrefix(outer + "<") && type.hasSuffix(">") ? String(type.dropFirst(outer.count + 1).dropLast()) : nil
     }
 
-    private static let primitives = ["Swift.String": 0, "Swift.Bool": 1, "Swift.Int": 2, "Swift.Double": 7, "Foundation.Date": 8, "CLPlacemark": 10, "Foundation.URL": 11]
+    private static let primitives = ["Swift.String": 0, "Swift.Bool": 1, "Swift.Int": 2, "Swift.Double": 7, "Foundation.Date": 8, "Foundation.DateComponents": 9, "CLPlacemark": 10, "Foundation.URL": 11, "Foundation.AttributedString": 12]
 
     private static func primitive(_ id: Int) -> [String: Any] { ["primitive": ["wrapper": ["typeIdentifier": id]]] }
-    private static let file: [String: Any] = ["intents": ["wrapper": ["typeIdentifier": 12]]]
+    /// I tipi del framework Intents. Solo da un file si può ricavare il valore di un parametro.
+    private static let intents = ["AppIntents.IntentPerson": 3, "AppIntents.IntentFile": 12, "AppIntents.IntentCurrencyAmount": 14]
+    private static let units = ["Foundation.UnitDuration": 7]
+    private static func intents(_ id: Int) -> [String: Any] { ["intents": ["wrapper": ["typeIdentifier": id]]] }
     private static func array(of member: [String: Any]) -> [String: Any] { ["array": ["wrapper": ["capabilities": 3, "memberValueType": member] as [String: Any]]] }
 
     private func valueType(_ type: String) throws -> [String: Any] {
         if let id = Self.primitives[type] { return Self.primitive(id) }
-        if type == "AppIntents.IntentFile" { return Self.file }
+        if let id = Self.intents[type] { return Self.intents(id) }
+        if let unit = Self.argument(of: type, "Foundation.Measurement").flatMap({ Self.units[$0] }) { return ["measurement": ["wrapper": ["unitType": unit]]] }
         if let inner = Self.argument(of: type, "Swift.Array") { return Self.array(of: try valueType(inner)) }
         if let item = types[type] {
             if item.conforms("AppEnum") { return ["linkEnumeration": ["wrapper": ["identifier": item.short]]] }
@@ -181,11 +198,19 @@ struct AppIntentsMetadata {
         let own: [[String: Any]]
         switch type {
         case "Swift.String": own = [primitive(0), array(of: primitive(2)), primitive(2)]
-        case "Swift.Double": own = [primitive(7), primitive(0), primitive(2)]
+        case "Swift.Double", "Swift.Int": own = [primitive(7), primitive(0), primitive(2)]
+        case "Swift.Bool": own = [primitive(1)]
+        case "Foundation.Date": own = [primitive(8)]
+        case "Foundation.DateComponents": own = [primitive(9)]
+        case "Foundation.AttributedString": own = [primitive(12), primitive(0)]
         case "Foundation.URL": own = [primitive(11), primitive(0)]
         case "CLPlacemark": own = [primitive(10)]
-        case "AppIntents.IntentFile": own = [file]
-        default: return nil
+        case "AppIntents.IntentFile": own = [intents(12)]
+        case "AppIntents.IntentPerson", "AppIntents.IntentCurrencyAmount": own = []
+        default:
+            if argument(of: type, "Swift.Array") != nil { return [] }
+            guard let unit = argument(of: type, "Foundation.Measurement").flatMap({ units[$0] }) else { return nil }
+            own = [["measurement": ["wrapper": ["unitType": unit]]]]
         }
         return own.map { ["kindValue": 0, "valueType": $0] }
     }
@@ -193,26 +218,38 @@ struct AppIntentsMetadata {
     // MARK: Azioni
 
     /// I protocolli di sistema che cambiano il modo in cui iOS esegue un'azione.
-    private static let systemProtocols = ["ForegroundContinuableIntent": "com.apple.link.systemProtocol.ForegroundContinuable"]
+    private static let systemProtocols = [
+        "ForegroundContinuableIntent": "ForegroundContinuable", "LiveActivityIntent": "SessionStarting", "AudioPlaybackIntent": "AudioStarting", "AudioRecordingIntent": "AudioRecording",
+        "SetValueIntent": "SetValue", "WidgetConfigurationIntent": "WidgetConfiguration",
+    ].mapValues { "com.apple.link.systemProtocol." + $0 }
     /// Protocolli che non aggiungono niente ai metadati.
     private static let plainProtocols: Set<String> = ["AppIntent", "SystemIntent", "PersistentlyIdentifiable", "_IntentValue", "_SupportsAppDependencies"]
 
     private func action(_ item: Item) throws -> [String: Any] {
         var result = try common(item)
         let special = item.conformances.filter { $0.hasPrefix("AppIntents.") }.map { String($0.dropFirst(11)) }.filter { !Self.plainProtocols.contains($0) }.sorted()
-        let system = try special.map { name in
+        let isWidget = special.contains("WidgetConfigurationIntent")
+        var system = try special.map { name in
             guard let id = Self.systemProtocols[name] else { throw Unsupported(detail: name) }
             return id
         }
-        let metadata = system.flatMap { [$0, ["empty": [String: Any]()]] as [Any] }
         guard let title = item.constant("title") else { throw Unsupported(detail: "senza titolo") }
         func flag(_ label: String, _ standard: Bool) throws -> Bool {
             guard let value = item.constant(label) else { return standard }
             guard let raw = value.raw, let flag = Bool(raw) else { throw Unsupported(detail: label) }
             return flag
         }
-        guard item.constant("supportedModes") == nil else { throw Unsupported(detail: "supportedModes") }
         let opens = try flag("openAppWhenRun", false), isDiscoverable = try flag("isDiscoverable", true)
+        // Un'azione che configura un widget non compare tra quelle da eseguire.
+        guard !isWidget || item.constant("isDiscoverable") == nil else { throw Unsupported(detail: "isDiscoverable") }
+        // Dove può girare: in secondo piano, aprendo l'app, o in secondo piano con la possibilità di chiederlo.
+        var modes = opens ? 2 : special.contains("ForegroundContinuableIntent") ? 8 : 1
+        if let value = item.constant("supportedModes") {
+            guard !opens, system.isEmpty, value.kind == "Array", value.elements.map(\.name) == ["background", "foreground"], value.elements[1].arguments.map(\.name) == ["dynamic"] else { throw Unsupported(detail: "supportedModes") }
+            modes = 9
+            system = [Self.systemProtocols["ForegroundContinuableIntent"]!]
+        }
+        let metadata = system.flatMap { [$0, ["empty": [String: Any]()]] as [Any] }
         var policy = 0
         if let value = item.constant("authenticationPolicy") {
             guard let known = ["alwaysAllowed": 0, "requiresAuthentication": 1, "requiresLocalDeviceAuthentication": 2][value.name ?? ""] else { throw Unsupported(detail: "authenticationPolicy") }
@@ -221,9 +258,8 @@ struct AppIntentsMetadata {
         result.merge([
             "identifier": item.short, "fullyQualifiedTypeName": item.name, "mangledTypeNameV2": item.mangled, "mangledTypeNameByBundleIdentifierV2": [String: Any](), "title": try localized(title),
             "assistantDefinedSchemas": [Any](), "assistantDefinedSchemaTraits": [Any](), "typeSpecificMetadata": [Any](), "requiredCapabilities": [Any](), "presentationStyle": 0,
-            "openAppWhenRun": opens, "isDiscoverable": isDiscoverable, "visibilityMetadata": visibility(isDiscoverable), "authenticationPolicy": policy, "isAuthPolExplicit": item.constant("authenticationPolicy") != nil,
-            // Dove può girare: in secondo piano, aprendo l'app, o in secondo piano con la possibilità di chiederlo.
-            "supportedModes": opens ? 2 : system.isEmpty ? 1 : 8,
+            "openAppWhenRun": opens, "isDiscoverable": isDiscoverable && !isWidget, "visibilityMetadata": visibility(isDiscoverable), "authenticationPolicy": policy, "isAuthPolExplicit": item.constant("authenticationPolicy") != nil,
+            "supportedModes": modes,
             "systemProtocols": system, "systemProtocolMetadata": metadata, "systemProtocolMetadataV2": metadata,
         ] as [String: Any]) { $1 }
         if let description = item.constant("description"), !description.isNil { result["descriptionMetadata"] = try describe(description) }
@@ -240,8 +276,8 @@ struct AppIntentsMetadata {
         guard value.kind == "InitCall", let first = value.arguments.first, value.type.contains("IntentDescription") || first.label.isEmpty else {
             return ["descriptionText": try localized(value), "searchKeywords": [Any]()]
         }
-        guard value["resultValueName"] == nil else { throw Unsupported(detail: "resultValueName") }
         var result: [String: Any] = ["descriptionText": try localized(first), "searchKeywords": try (value["searchKeywords"]?.elements ?? []).map(localized)]
+        if let name = value["resultValueName"], name.kind != "Runtime" { result["resultValueName"] = try localized(name) }
         if let category = value["categoryName"] { result["categoryName"] = ["title": try localized(category)] }
         return result
     }
@@ -249,12 +285,15 @@ struct AppIntentsMetadata {
     /// Che cosa restituisce `perform()`, secondo la sua firma.
     private func output(_ item: Item) throws -> [String: Any] {
         guard let alias = item.alias("PerformResult") else { throw Unsupported(detail: "perform()") }
+        if alias["substitutedTypeName"] as? String == "Swift.Never" { return ["outputFlags": 8] }
         let requirements = (alias["opaqueTypeProtocolRequirements"] as? [String] ?? []).map { String($0.split(separator: ".").last ?? "") }
         guard !requirements.isEmpty else { throw Unsupported(detail: "il risultato di perform()") }
         var flags = 0, result: [String: Any] = [:]
         for name in requirements {
             switch name {
             case "IntentResult": break
+            case "OpensIntent": flags |= 1
+            case "ShowsSnippetView": flags |= 2
             case "ProvidesDialog": flags |= 4
             case "ReturnsValue":
                 guard let same = (alias["opaqueTypeSameTypeRequirements"] as? [[String: Any]])?.first(where: { ($0["typeAliasName"] as? String ?? "").hasSuffix(".Value") }),
@@ -270,22 +309,33 @@ struct AppIntentsMetadata {
     private func parameter(_ name: String, type full: String, arguments: [Value]) throws -> [String: Any] {
         let optional = Self.argument(of: full, "Swift.Optional"), type = optional ?? full
         let options = Dictionary(arguments.filter { !$0.isNil }.map { ($0.label, $0) }, uniquingKeysWith: { first, _ in first })
-        for label in options.keys where !["title", "description", "default", "requestValueDialog", "supportedTypeIdentifiers", "controlStyle", "inclusiveRange"].contains(label) { throw Unsupported(detail: "opzione \(label)") }
+        for label in options.keys where !["title", "description", "default", "requestValueDialog", "supportedTypeIdentifiers", "controlStyle", "inclusiveRange", "kind", "inputOptions", "optionsProvider"].contains(label) { throw Unsupported(detail: "opzione \(label)") }
         let value = try valueType(type), isEntity = value["entity"] != nil
-        var result: [String: Any] = ["name": name, "isOptional": optional != nil, "isInput": false, "inputConnectionBehavior": 0, "valueType": value, "capabilities": options["default"] == nil ? 0 : 1]
+        var result: [String: Any] = ["name": name, "isOptional": optional != nil, "isInput": false, "inputConnectionBehavior": 0, "valueType": value, "capabilities": (options["default"] == nil ? 0 : 1) | (options["optionsProvider"] == nil ? 0 : 8)]
         // Un parametro senza titolo prende il nome della proprietà.
-        guard let title = options["title"] else { throw Unsupported(detail: "senza titolo") }
-        result["title"] = try localized(title)
+        if let title = options["title"] { result["title"] = try localized(title) } else {
+            guard name.wholeMatch(of: #/[a-z]+([A-Z][a-z]+)*/#) != nil else { throw Unsupported(detail: "senza titolo") }
+            result["title"] = ["alternatives": [Any](), "key": name.prefix(1).uppercased() + name.dropFirst().map { $0.isUppercase ? " \($0)" : "\($0)" }.joined()] as [String: Any]
+        }
         if let text = options["description"] { result["parameterDescription"] = try localized(text) }
         var inputs: [[String: Any]] = [], metadata: [Any] = []
         if value["linkEnumeration"] == nil, !isEntity {
+            if let member = Self.argument(of: type, "Swift.Array").flatMap({ types[$0] }), member.conforms("AppEntity") { throw Unsupported(detail: "il tipo \(type)") }
             guard let known = try Self.inputs(type) else { throw Unsupported(detail: "il tipo \(type)") }
             inputs = known
         }
         result["resolvableInputTypes"] = inputs
         if let standard = options["default"] {
-            guard value["linkEnumeration"] != nil, let label = standard.name, let raw = cases(types[type]!).first(where: { $0.name == label })?.raw else { throw Unsupported(detail: "il valore predefinito") }
-            metadata += ["LNValueTypeSpecificMetadataKeyDefaultValue", ["string": ["wrapper": raw]]] as [Any]
+            let constant: [String: Any]
+            switch type {
+            case "Swift.String" where standard.raw != nil: constant = ["string": ["wrapper": standard.raw!]]
+            case "Swift.Int" where standard.raw.flatMap(Int.init) != nil: constant = ["int": ["wrapper": Int(standard.raw!)!]]
+            case "Swift.Bool" where standard.raw.flatMap(Bool.init) != nil: constant = ["int": ["wrapper": standard.raw == "true" ? 1 : 0]]
+            default:
+                guard value["linkEnumeration"] != nil, let label = standard.name, let raw = cases(types[type]!).first(where: { $0.name == label })?.raw else { throw Unsupported(detail: "il valore predefinito") }
+                constant = ["string": ["wrapper": raw]]
+            }
+            metadata += ["LNValueTypeSpecificMetadataKeyDefaultValue", constant] as [Any]
         }
         if let identifiers = options["supportedTypeIdentifiers"] {
             let names = identifiers.elements.compactMap(\.raw)
@@ -293,11 +343,29 @@ struct AppIntentsMetadata {
             metadata += ["LNValueTypeMetadataKeyFileSupportedTypes", ["array": ["elements": names.map { ["string": ["wrapper": $0]] }]]] as [Any]
         }
         if options["controlStyle"] != nil || options["inclusiveRange"] != nil {
-            guard type == "Swift.Double", options["controlStyle"]?.name == "field", let range = options["inclusiveRange"]?.elements.compactMap({ $0.raw.flatMap(Double.init) }), range.count == 2 else {
+            guard ["Swift.Double", "Swift.Int"].contains(type), let style = ["stepper": 0, "field": 1, "slider": 2][options["controlStyle"]?.name ?? ""], let range = options["inclusiveRange"]?.elements.compactMap({ $0.raw.flatMap(Double.init) }), range.count == 2 else {
                 throw Unsupported(detail: "l'intervallo dei valori")
             }
-            metadata += ["LNValueTypeMetadataKeyNumberRangeType", ["int": ["wrapper": 0]], "LNValueTypeMetadataKeyNumberControlStyle", ["int": ["wrapper": 1]],
+            metadata += ["LNValueTypeMetadataKeyNumberRangeType", ["int": ["wrapper": 0]], "LNValueTypeMetadataKeyNumberControlStyle", ["int": ["wrapper": style]],
                          "LNValueTypeMetadataKeyNumberLowerBound", ["double": ["wrapper": range[0]]], "LNValueTypeMetadataKeyNumberUpperBound", ["double": ["wrapper": range[1]]]] as [Any]
+        }
+        if let kind = options["kind"] {
+            guard type == "Foundation.Date", kind.name == "date" else { throw Unsupported(detail: "il tipo di data") }
+            metadata += ["LNValueTypeMetadataKeyDateFormat", ["int": ["wrapper": 0]]] as [Any]
+        }
+        if let input = options["inputOptions"] {
+            for option in input.arguments where option.kind != "Runtime" {
+                switch (option.label, option.name ?? option.raw) {
+                case ("keyboardType", "URL"): metadata += ["LNValueTypeMetadataKeyStringKeyboardType", ["int": ["wrapper": 2]]] as [Any]
+                case ("multiline", "true"): metadata += ["LNValueTypeMetadataKeyStringMultiline", ["int": ["wrapper": 1]]] as [Any]
+                default: throw Unsupported(detail: "l'opzione \(option.label) della tastiera")
+                }
+            }
+            guard input.kind == "InitCall" else { throw Unsupported(detail: "le opzioni della tastiera") }
+        }
+        if value["measurement"] != nil {
+            metadata += ["LNValueTypeMetadataKeyMeasurementUnitType", ["int": (value["measurement"] as! [String: [String: Int]])["wrapper"]!["unitType"].map { ["wrapper": $0] }!],
+                         "LNValueTypeMetadataKeyMeasurementUnitAdjustsForLocale", ["int": ["wrapper": 0]]] as [Any]
         }
         result["typeSpecificMetadata"] = metadata
         // Un'entità si sceglie da un elenco, che può anche essere cercato.
@@ -306,12 +374,19 @@ struct AppIntentsMetadata {
             guard let query = queryType(of: types[type]!) else { throw Unsupported(detail: "l'elenco dei valori") }
             support = query.conforms("EntityStringQuery") ? 2 : 1
         }
+        if let provider = options["optionsProvider"] {
+            guard !isEntity, provider.kind == "InitCall", provider.arguments.isEmpty, let item = types[provider.type], !item.conforms("EntityQuery"),
+                  item.wrapped(by: ["AppIntents.IntentParameter", "AppIntents.IntentParameterDependency"]).isEmpty else { throw Unsupported(detail: "l'elenco dei valori") }
+            support = 1
+        }
         result["dynamicOptionsSupport"] = support
         return result
     }
 
     private func summary(_ value: Value) throws -> [String: Any] {
-        guard let call = try value.members.first, try value.members.count == 1, call.kind == "InitCall", call.type.isEmpty || !call.type.contains("When"), let text = call.arguments.first, text.label.isEmpty,
+        let members = value.kind == "InitCall" ? [value] : try value.members
+        if members.count == 1, (members[0].content["type"] as? String)?.contains("ParameterSummaryWhenCondition") == true { return try condition(members[0]) }
+        guard let call = members.first, members.count == 1, call.kind == "InitCall", call.type.isEmpty || !call.type.contains("When"), let text = call.arguments.first, text.label.isEmpty,
               (call.content["type"] as? String)?.contains("IntentParameterSummary") == true else { throw Unsupported(detail: "il riepilogo dei parametri") }
         let format = try text.template()
         var others: [String] = []
@@ -322,6 +397,15 @@ struct AppIntentsMetadata {
             }
         }
         return ["actionSummary": ["wrapper": ["summaryString": ["formatString": format.text, "parameterIdentifiers": format.names] as [String: Any], "otherParameterIdentifiers": others] as [String: Any]]]
+    }
+
+    /// Un riepilogo che dipende da un parametro. Si traduce solo il confronto con un caso di un tipo dell'app.
+    private func condition(_ call: Value) throws -> [String: Any] {
+        let parts = call.arguments.filter { !$0.isNil }
+        guard parts.map(\.label) == ["", "", "", "", "otherwise"], let path = parts[0].content["path"] as? String, path.hasPrefix("$"), !path.contains("."), parts[1].name == "equalTo",
+              let item = types[parts[2].type], item.conforms("AppEnum"), let raw = cases(item).first(where: { $0.name == parts[2].name })?.raw else { throw Unsupported(detail: "il riepilogo dei parametri") }
+        let condition: [String: Any] = ["comparisonOperator": 2, "parameterIdentifier": String(path.dropFirst()), "value": ["enumeration": ["identifier": item.short, "value": raw]]]
+        return ["whenClause": ["wrapper": ["condition": condition, "when": try summary(parts[3]), "otherwise": try summary(parts[4])] as [String: Any]]]
     }
 
     // MARK: Tipi dell'app
@@ -385,8 +469,13 @@ struct AppIntentsMetadata {
 
     private func representation(_ value: Value) throws -> [String: Any] {
         guard value.kind == "InitCall" else { return ["title": try localized(value)] }
-        guard let title = value["title"], value["image"] == nil, value["synonyms"].map({ $0.kind == "Runtime" || $0.elements.isEmpty }) ?? true else { throw Unsupported(detail: "una descrizione con immagine") }
+        guard let title = value["title"], value["synonyms"].map({ $0.kind == "Runtime" || $0.elements.isEmpty }) ?? true else { throw Unsupported(detail: "una descrizione con sinonimi") }
         var result = ["title": try localized(title)]
+        if let image = value["image"] {
+            let parts = image.arguments.filter { !$0.isNil }
+            guard image.kind == "InitCall", parts.map(\.label) == ["systemName"], let name = parts[0].raw else { throw Unsupported(detail: "una descrizione con immagine") }
+            for key in ["image", "imageV2"] { result[key] = ["systemImageName": ["_0": name]] }
+        }
         if let subtitle = value["subtitle"] { result["subtitle"] = try localized(subtitle) }
         return result
     }
@@ -396,11 +485,15 @@ struct AppIntentsMetadata {
     private mutating func addShortcuts(_ item: Item) throws {
         guard provider == nil else { throw Unsupported(detail: "più di un AppShortcutsProvider") }
         guard let list = item.constant("appShortcuts") else { throw Unsupported(detail: "appShortcuts") }
+        guard item.json["availabilityAttributes"] == nil else { throw Unsupported(detail: "@available") }
         provider = item.mangled
-        if item.constant("shortcutTileColor") != nil { throw Unsupported(detail: "shortcutTileColor") }
+        if let color = item.constant("shortcutTileColor") {
+            guard color.name == "lime" else { throw Unsupported(detail: "shortcutTileColor") }
+            tileColor = 4
+        }
         shortcuts = try list.members.map { shortcut in
             guard shortcut.kind == "InitCall", let intent = shortcut["intent"], let action = types[(intent.content["type"] as? String).map(Self.plain) ?? intent.type], let phrases = shortcut["phrases"],
-                  let title = shortcut["shortTitle"], let image = shortcut["systemImageName"]?.raw, intent.arguments.isEmpty, shortcut["parameterPresentation"] == nil else { throw Unsupported(detail: "una scorciatoia") }
+                  let title = shortcut["shortTitle"], let image = shortcut["systemImageName"]?.raw, intent.arguments.isEmpty, shortcut["parameterPresentation"] == nil, action.json["availabilityAttributes"] == nil else { throw Unsupported(detail: "una scorciatoia") }
             return ["actionIdentifier": action.short, "availabilityAnnotations": ["LNPlatformNameWildcard": ["introducedVersion": "*"]], "shortTitle": try localized(title), "systemImageName": image,
                     "phraseTemplates": try phrases.elements.map { ["alternatives": [Any](), "key": try $0.template().text] as [String: Any] }] as [String: Any]
         }

@@ -14,7 +14,7 @@ import CoreData
             <attribute name="nome" attributeType="String" minValueString="1" maxValueString="40" defaultValueString="Anonimo"/>
             <attribute name="nato" optional="YES" attributeType="Date" usesScalarValueType="NO" defaultDateTimeInterval="0"/>
             <attribute name="class" optional="YES" attributeType="Integer 16" defaultValueString="3" usesScalarValueType="YES"/>
-            <attribute name="quanti" optional="YES" attributeType="Integer 64" derived="YES" derivationExpression="libri.@count" defaultValueString="0" usesScalarValueType="YES"/>
+            <attribute name="quanti" optional="YES" attributeType="Integer 64" derived="YES" derivationExpression="libri.@count" usesScalarValueType="YES"/>
             <relationship name="libri" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Libro" inverseName="autore" inverseEntity="Libro"/>
             <uniquenessConstraints><uniquenessConstraint><constraint value="nome"/></uniquenessConstraint></uniquenessConstraints>
             <fetchIndex name="perNome"><fetchIndexElement property="nome" type="Binary" order="descending"/></fetchIndex>
