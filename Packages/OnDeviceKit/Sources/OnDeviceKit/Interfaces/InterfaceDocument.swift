@@ -24,6 +24,8 @@ struct InterfaceDocument {
         func integer(_ key: String) -> Int? { self[key].flatMap(Int.init) }
         /// Gli attributi di cui si è già tenuto conto altrove o che servono solo a Interface Builder.
         func ignore(_ keys: String...) { used.formUnion(keys) }
+        /// Un elemento che si può lasciare indietro con tutto il suo contenuto.
+        func ignoreAll() { isUsed = true; used.formUnion(attributes.keys); children.forEach { $0.ignoreAll() } }
 
         func all(_ name: String) -> [Element] { let found = children.filter { $0.name == name }; for item in found { item.isUsed = true }; return found }
         func first(_ name: String) -> Element? { let found = children.first { $0.name == name }; found?.isUsed = true; return found }
@@ -33,8 +35,8 @@ struct InterfaceDocument {
         var string: String { isUsed = true; return text }
 
         /// Ciò che nessuno ha letto, qui e in ciò che è stato usato dentro.
-        var forgotten: [String] {
-            attributes.keys.filter { !used.contains($0) && $0 != "userLabel" }.sorted().map { "\($0) di \(name)" } + children.flatMap { $0.isUsed ? $0.forgotten : ["\($0.name)\($0.attributes["key"].map { " \($0)" } ?? "") in \(name)"] }
+        func forgotten(ignoring: Set<String>) -> [String] {
+            attributes.keys.filter { !used.contains($0) && !ignoring.contains($0) }.sorted().map { "\($0) di \(name)" } + children.flatMap { $0.isUsed ? $0.forgotten(ignoring: ignoring) : ["\($0.name)\($0.attributes["key"].map { " \($0)" } ?? "") in \(name)"] }
         }
     }
 

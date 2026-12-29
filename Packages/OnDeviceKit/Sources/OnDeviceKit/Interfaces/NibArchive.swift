@@ -66,7 +66,7 @@ enum NibArchive {
                 switch value {
                 case .integer(let number):
                     if let small = Int8(exactly: number) { valueData.append(0); raw(small, to: &valueData) } else if let medium = Int16(exactly: number) { valueData.append(1); raw(medium, to: &valueData) } else if let large = Int32(exactly: number) { valueData.append(2); raw(large, to: &valueData) } else { valueData.append(3); raw(Int64(number), to: &valueData) }
-                case .bool(let isTrue): valueData.append(isTrue ? 4 : 5)
+                case .bool(let isTrue): valueData.append(isTrue ? 5 : 4)
                 case .float(let number): valueData.append(6); raw(number.bitPattern, to: &valueData)
                 case .double(let number): valueData.append(7); raw(number.bitPattern, to: &valueData)
                 case .data(let data): valueData.append(8); append(data.count, to: &valueData); valueData.append(data)
@@ -90,7 +90,7 @@ enum NibArchive {
         }
         var out = magic, offset = magic.count + 40
         raw(UInt32(1), to: &out)
-        raw(UInt32(9), to: &out)
+        raw(UInt32(10), to: &out)
         for (count, data) in [(objects.count, objectData), (keys.count, keyData), (count, valueData), (types.count, typeData)] {
             raw(UInt32(count), to: &out)
             raw(UInt32(offset), to: &out)
