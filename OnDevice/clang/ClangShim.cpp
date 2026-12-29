@@ -54,6 +54,13 @@ clang::DiagnosticOptions &printing() {
   return *options;
 }
 
+/// I formati di file dei moduli: solo letti, quindi uno per tutti i thread. Non si distrugge mai, perché la libreria per
+/// iPhone non contiene il distruttore. Il rilascio ha un tipo proprio: `make_shared` creerebbe simboli omonimi di quelli della libreria.
+std::shared_ptr<clang::PCHContainerOperations> containers() {
+  static auto *shared = new clang::PCHContainerOperations;
+  return {shared, [](clang::PCHContainerOperations *) {}};
+}
+
 int compile(const odc_clang_job &job) {
   int log = open(job.logPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   if (log < 0)
@@ -65,11 +72,8 @@ int compile(const odc_clang_job &job) {
   arguments.insert(arguments.end(), job.argv, job.argv + job.argc);
 
   clang::FileManager files(clang::FileSystemOptions{}, llvm::vfs::getRealFileSystem());
-  // Il distruttore ha un tipo proprio: `make_shared` creerebbe simboli omonimi di quelli della libreria.
-  std::shared_ptr<clang::PCHContainerOperations> containers(new clang::PCHContainerOperations,
-                                                            [](clang::PCHContainerOperations *p) { delete p; });
   RunCompiler action;
-  clang::tooling::ToolInvocation tool(std::move(arguments), &action, &files, std::move(containers));
+  clang::tooling::ToolInvocation tool(std::move(arguments), &action, &files, containers());
   tool.DiagConsumer = reinterpret_cast<clang::DiagnosticConsumer *>(&printer);
   return tool.run() ? 0 : 1;
 }

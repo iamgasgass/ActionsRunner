@@ -95,7 +95,6 @@ class PCHContainerOperations {
 
 public:
   PCHContainerOperations();
-  ~PCHContainerOperations();
 };
 
 class CompilerInstance {
