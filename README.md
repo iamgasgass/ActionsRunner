@@ -221,7 +221,8 @@ interni e pacchetti Swift, locali o su GitHub (versione, branch o commit complet
 | Storyboard, app per Apple Watch | sì, dopo la preparazione su GitHub |
 | C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |
 | Pacchetti con framework già compilati (`binaryTarget`) | sì, scaricati e verificati con l'impronta di `Package.swift` |
-| Pacchetti con macro o plugin propri | no, la compilazione si ferma e lo spiega |
+| Plugin di build che controllano solo lo stile (SwiftLint, SwiftFormat) | si saltano: l'app è la stessa |
+| Pacchetti con macro proprie o plugin che creano codice | no, la compilazione si ferma e lo spiega |
 | Versione minima di iOS | 17.0 o successiva |
 
 iOS non permette di avviare programmi: gli script li esegue un interprete dentro all'app. Ciò che scrivono nel

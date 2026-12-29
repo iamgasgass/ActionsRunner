@@ -167,7 +167,7 @@ struct XcodeProjectReader {
     private func addProduct(_ id: String, to target: inout ProjectTarget) {
         guard let product = objects[id], let raw = product["productName"]?.string else { return }
         // I plugin di build compaiono come "plugin:Nome".
-        guard !raw.hasPrefix("plugin:") else { target.plugins.append(raw); return }
+        guard !raw.hasPrefix("plugin:") else { if !BuildPlugins.onlyChecks(raw) { target.plugins.append(raw) }; return }
         let package = product["package"]?.string.flatMap { objects[$0] }.flatMap(Self.packageName)
         let entry = ProjectTarget.Product(name: raw, package: package)
         if !target.products.contains(entry) { target.products.append(entry) }

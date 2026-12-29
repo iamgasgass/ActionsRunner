@@ -201,6 +201,18 @@ private let swiftFile = "public let x = 1\n"
         #expect(system.kind == .clang && system.sourceFiles.isEmpty && system.moduleMap == nil)
     }
 
+    /// SwiftLint controlla lo stile: senza, l'app è la stessa. Un plugin che crea codice invece serve.
+    @Test func stylePluginsAreSkipped() {
+        #expect(BuildPlugins.onlyChecks("SwiftLintBuildToolPlugin") && BuildPlugins.onlyChecks("plugin:SwiftLint") && BuildPlugins.onlyChecks("swift-format"))
+        #expect(!BuildPlugins.onlyChecks("SwiftGenPlugin") && !BuildPlugins.onlyChecks("OpenAPIGenerator") && !BuildPlugins.onlyChecks("plugin"))
+    }
+
+    @Test func packageWithOnlyStylePluginsBuilds() throws {
+        let text = #"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K", plugins: [.plugin(name: "SwiftLintBuildToolPlugin", package: "SwiftLintPlugins")]), .target(name: "G", plugins: [.plugin(name: "SwiftGenPlugin", package: "SwiftGenPlugin")])])"#
+        let manifest = try ManifestInterpreter(source: "// swift-tools-version: 5.9\nimport PackageDescription\n" + text).manifest()
+        #expect(manifest.target(named: "K")?.usesPlugins == false && manifest.target(named: "G")?.usesPlugins == true)
+    }
+
     @Test func rejectsUnsafeFlagsAndInteropAndBuildToolPlugins() {
         let unsafe = rejection(#"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K", swiftSettings: [.unsafeFlags(["-O"])])])"#,
                                files: ["Sources/K/k.swift": swiftFile], products: ["K"])
