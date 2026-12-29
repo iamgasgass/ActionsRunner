@@ -8,7 +8,8 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [.library(name: "OnDeviceKit", targets: ["OnDeviceKit"])],
     targets: [
-        .target(name: "OnDeviceKit"),
+        .target(name: "OnDeviceObjC"),
+        .target(name: "OnDeviceKit", dependencies: ["OnDeviceObjC"]),
         .testTarget(name: "OnDeviceKitTests", dependencies: ["OnDeviceKit"], exclude: ["Fixtures"]),
     ]
 )

@@ -210,7 +210,10 @@ interni e pacchetti Swift, locali o su GitHub (versione, branch o commit complet
 | Immagini (PNG, JPEG, PDF, SVG), colori, icone, colore d'accento, testi `.xcstrings` | sì |
 | Framework già compilati (`.xcframework`, `.framework`, `.a`), `OTHER_LDFLAGS` | sì, statici e dinamici |
 | Estensioni e widget | sì, compilati e inseriti nell'app |
-| Script di build, storyboard, Core Data, Metal, azioni di Comandi Rapidi, app per Apple Watch | sì, dopo la preparazione su GitHub |
+| Modelli Core Data (`.xcdatamodeld`), con le classi generate | sì |
+| Shader Metal | sì, tradotti da iOS per il dispositivo che compila; se non può salvarli, si preparano su GitHub |
+| Cataloghi, modelli Core Data e shader nei pacchetti Swift | sì |
+| Script di build, storyboard, Core ML, azioni di Comandi Rapidi, app per Apple Watch | sì, dopo la preparazione su GitHub |
 | C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |
 | Pacchetti con framework già compilati (`binaryTarget`) | sì, scaricati e verificati con l'impronta di `Package.swift` |
 | Pacchetti con macro o plugin propri | no, la compilazione si ferma e lo spiega |
@@ -220,8 +223,8 @@ Di `UIImage(named:)` vale sempre la variante chiara; `Image("nome")` e `UIImage.
 
 ### App complete: la preparazione su GitHub
 
-Alcune parti si creano solo su un Mac: ciò che producono gli script del progetto, le librerie in Rust o C++, gli
-storyboard, i modelli Core Data. Se al progetto ne servono, l'app le elenca e propone:
+Alcune parti si creano solo su un Mac: ciò che producono gli script del progetto, le librerie in Rust, gli
+storyboard, i modelli Core ML. Se al progetto ne servono, l'app le elenca e propone:
 
 - **Prepara con GitHub**: carica una copia nel branch `actionsrunner-frameworks`. Un Mac esegue i passaggi del
   workflow del progetto fino alla compilazione, saltando quelli che pubblicano, e al termine l'app importa il

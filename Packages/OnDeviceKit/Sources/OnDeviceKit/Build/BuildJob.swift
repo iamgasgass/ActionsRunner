@@ -75,7 +75,7 @@ struct BuildJob {
             // Con questa opzione il compilatore ricrea da zero tutti i moduli di sistema, minuti di lavoro. Serve solo a chi distingue
             // le estensioni nelle annotazioni di disponibilità: il collegamento la usa comunque.
             if isExtension, target.name == app.name, Self.sources(of: target, contain: "ApplicationExtension\\b") { module.options.flags.append("-application-extension") }
-            if !target.files.dataModels.isEmpty, let prepared = request.prepared, reference?.part.resources == current.resources { module.generated = prepared.derivedSources(for: target) }
+            if target.files.dataModels.contains(where: { !ResourceCompiler.supports($0) }), let prepared = request.prepared, reference?.part.resources == current.resources { module.generated = prepared.derivedSources(for: target) }
             module.binaries = try target.binaries.compactMap { request.project.locate($0, store: request.binaries) }.map { try ResolvedBinary($0, platform: request.platform) }
             module.linker = LinkerOptions(target.settings.words("OTHER_LDFLAGS"))
             if !module.linker.ignored.isEmpty { warn("\(target.name): opzioni del linker ignorate: \(module.linker.ignored.joined(separator: " ")).") }
@@ -140,7 +140,15 @@ struct BuildJob {
                 let url = try await artifacts.locate(item.target, package: item.package.directory) { report(.log("Scarico il framework \(item.target.name)…")) }
                 binaries[item.key] = try ResolvedBinary(url, platform: request.platform)
             }
-            packages = try PackageBuildPlan.make(imports: imports, products: native, packages: inputs, binaries: binaries, env: env.packageBuild, cacheRoot: folders.packageProducts)
+            let sdk = URL(fileURLWithPath: env.sdk), platform = request.platform, folder = folders.packageProducts
+            let convert: PackageBuildPlan.Convert = { target, package, key in
+                let output = try ResourceCompiler.compile(package: target.compiled, root: package, module: target.target.moduleName, hasSwift: target.kind == .swift,
+                                                          headers: FileTree.files(in: target.directory, root: package).map(\.1).filter(NativeLanguage.isHeader), sdk: sdk, platform: platform,
+                                                          into: folder.appendingPathComponent("resources-\(key)", isDirectory: true))
+                for warning in output.warnings { report(.warning("\(target.target.name): \(warning)")) }
+                return output
+            }
+            packages = try PackageBuildPlan.make(imports: imports, products: native, packages: inputs, binaries: binaries, env: env.packageBuild, cacheRoot: folders.packageProducts, convert: convert)
         }
         catch let error as MessageDescribing { throw OnDeviceError(LocalPackages.clean(error.messageText())) }
 
@@ -173,6 +181,7 @@ struct BuildJob {
         for index in modules.indices {
             modules[index].catalogs = modules[index].target.files.assetCatalogs.map { AssetCatalog($0, root: request.project.owner(of: $0)) }
         }
+        try compileModelsAndShaders()
         let all = modules.reversed().flatMap(\.catalogs)
         if all.isEmpty { return }
         var icons = modules.last?.catalogs.map(\.icons).reduce(into: [:]) { $0.merge($1) { first, _ in first } } ?? [:]
@@ -181,7 +190,9 @@ struct BuildJob {
             let wanted = Set(app.settings.words("ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES"))
             icons = icons.filter { wanted.contains($0.key) }
         }
+        let compiled = assets.files
         assets = try AssetRenderer(directory: work.appendingPathComponent("assets", isDirectory: true)).render(all, icon: icon, alternates: icons)
+        assets.files += compiled
         for warning in all.flatMap(\.warnings) + assets.warnings { warn(warning) }
         let accent = app.settings["ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME"]
         if all.contains(where: { $0.images.contains(where: \.hasDarkVariant) }), modules.contains(where: { Self.sources(of: $0.target, contain: #"UIImage\(named:"#) }) {
@@ -200,6 +211,32 @@ struct BuildJob {
             try source.write(to: file, atomically: true, encoding: .utf8)
             modules[index].generated.append(file)
         }
+    }
+
+    /// Modelli Core Data di ogni modulo e shader Metal, che finiscono tutti in un'unica libreria.
+    private mutating func compileModelsAndShaders() throws {
+        for index in modules.indices {
+            let target = modules[index].target, models = target.files.dataModels.filter { ResourceCompiler.supports($0) }
+            guard !models.isEmpty else { continue }
+            report(.log("Compilo i modelli Core Data di \(target.name)…"))
+            // I sorgenti preparati su GitHub, se ci sono, comprendono tutte le entità.
+            let output = try ResourceCompiler.compile(models: models, module: target.moduleName, sources: modules[index].generated.isEmpty && !target.files.swift.isEmpty,
+                                                      into: work.appendingPathComponent("generated/\(target.moduleName)", isDirectory: true))
+            assets.files += output.files
+            modules[index].generated += output.sources
+        }
+        let users = modules.filter { $0.target.files.uncompilable.contains { $0.pathExtension.lowercased() == "metal" } }
+        let shaders = users.flatMap(\.target.files.uncompilable).filter { $0.pathExtension.lowercased() == "metal" }
+        guard !shaders.isEmpty, MetalCompiler.isAvailable(for: request.platform) else { return }
+        report(.log("Compilo gli shader Metal (\(shaders.count) file)…"))
+        let library = work.appendingPathComponent(ResourceCompiler.libraryName)
+        do {
+            try MetalCompiler.compile(shaders, headers: users.flatMap(\.target.files.headers), sdk: URL(fileURLWithPath: env.sdk),
+                                      macros: MetalCompiler.macros(users.flatMap { $0.target.settings.words("MTL_PREPROCESSOR_DEFINITIONS") }),
+                                      fastMath: !users.contains { $0.target.settings["MTL_FAST_MATH"] == "NO" }, to: library)
+            assets.files.append((ResourceCompiler.libraryName, library))
+        } catch let error as MetalCompiler.Failure { throw failure(module: "Metal", code: 1, log: error.log, root: request.project.root) }
+        catch { warn("Shader Metal non inclusi: \(OnDeviceError.describe(error))") }
     }
 
     // MARK: Compilazione

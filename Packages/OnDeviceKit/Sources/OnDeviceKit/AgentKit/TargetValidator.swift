@@ -48,6 +48,8 @@ public struct ValidatedTarget: Equatable, Sendable {
     public let headers: [String]
     /// The files the target's `resources:` rules put in its resource bundle, sorted by destination.
     public var resources: [ResolvedResource] = []
+    /// Cataloghi, modelli Core Data e shader: vanno trasformati prima di finire nel bundle.
+    var compiled: [URL] = []
     var clang = ClangOptions()
     /// La mappa del modulo da creare; nil se il pacchetto ha la sua o non serve.
     var moduleMap: String?
@@ -75,8 +77,8 @@ public enum TargetValidator {
         let url = URL(fileURLWithPath: "/" + path)
         return NativeLanguage(url) != nil || NativeLanguage.isHeader(url)
     }
-    private static let resourceExtensions: Set<String> = ["xib", "storyboard", "metal"]
-    private static let resourceFolderSuffixes = [".xcassets", ".xcdatamodeld", ".xcdatamodel"]
+    private static let interfaceExtensions: Set<String> = ["xib", "storyboard"]
+    private static let compiledFolders: Set<String> = ["xcassets", "xcdatamodeld", "xcdatamodel"]
 
     /// Validates the closure of targets reachable from the library `products` of `manifest`, whose sources are under `root`.
     public static func validate(manifest: PackageManifest, root: URL, products: [String],
@@ -141,7 +143,8 @@ public enum TargetValidator {
         let directory = try sourceDirectory(of: target, root: root)
         let files = try listFiles(in: directory, target: target)
 
-        if files.contains(where: { isResource($0) }) { throw reject("contiene cataloghi di asset, storyboard o shader, non supportati nei pacchetti") }
+        if files.contains(where: isInterface) { throw reject("contiene storyboard o xib, non supportati nei pacchetti") }
+        let compiled = compiledItems(in: directory, target: target)
 
         let resources = try TargetResources.resolve(target: target, directory: directory, limits: limits)
 
@@ -152,12 +155,15 @@ public enum TargetValidator {
             // Un header isolato non conta: SwiftPM lo ignora.
             guard !native.contains(where: { NativeLanguage(URL(fileURLWithPath: "/" + $0)) != nil }) else { throw reject("mescola Swift e C, C++ o Objective-C nello stesso target") }
             let sources = swift.map { directory.appendingPathComponent($0) }
-            return ValidatedTarget(target: target, kind: .swift, directory: directory, sourceFiles: sources, includeDirectory: nil, headers: [],
-                                   resources: resources, inputs: sources)
+            var result = ValidatedTarget(target: target, kind: .swift, directory: directory, sourceFiles: sources, includeDirectory: nil, headers: [],
+                                         resources: resources, inputs: sources)
+            result.compiled = compiled
+            return result
         }
         var result = try headerOnlyShim(target, directory: directory, native: native, reject: reject)
             ?? clang(target, manifest: manifest, directory: directory, native: native, reject: reject)
         result.resources = resources
+        result.compiled = compiled
         return result
     }
 
@@ -322,9 +328,14 @@ public enum TargetValidator {
         }
     }
 
-    static func isResource(_ relative: String) -> Bool {
-        let components = relative.components(separatedBy: "/")
-        if components.dropLast().contains(where: { c in resourceFolderSuffixes.contains { c.hasSuffix($0) } }) { return true }
-        return resourceExtensions.contains((relative as NSString).pathExtension.lowercased())
+    /// Un file di un catalogo o di un modello, oppure uno shader: SwiftPM li riconosce anche senza regole.
+    static func isCompiled(_ relative: String) -> Bool {
+        relative.split(separator: "/").dropLast().contains { compiledFolders.contains(($0 as NSString).pathExtension.lowercased()) } || (relative as NSString).pathExtension.lowercased() == "metal"
+    }
+    static func isInterface(_ relative: String) -> Bool { interfaceExtensions.contains((relative as NSString).pathExtension.lowercased()) }
+
+    private static func compiledItems(in directory: URL, target: PackageManifest.Target) -> [URL] {
+        FileTree.items(in: directory, root: directory) { !covered($0, by: target.exclude) && !$0.hasSuffix(".docc") }
+            .filter { compiledFolders.contains($0.1.pathExtension.lowercased()) || $0.1.pathExtension.lowercased() == "metal" }.map(\.1).sorted { $0.path < $1.path }
     }
 }

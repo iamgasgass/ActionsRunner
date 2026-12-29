@@ -153,12 +153,15 @@ extension PackageBuildPlan {
     /// - products: prodotti da compilare anche se nessun file Swift li importa.
     /// - binaries: i framework dei `binaryTargets`, già sul disco.
     static func make(imports: Set<String>, products: Set<String> = [], packages: [PackageBuildInput], binaries: [BinaryTarget: ResolvedBinary], env: PackageBuildEnvironment,
-                     cacheRoot: URL, accessorSource: @escaping @Sendable (String) -> String = { ResourceAccessor.source(bundleName: $0) }) throws -> PackageBuildPlan {
+                     cacheRoot: URL, accessorSource: @escaping @Sendable (String) -> String = { ResourceAccessor.source(bundleName: $0) }, convert: Convert? = nil) throws -> PackageBuildPlan {
         guard let (closures, byID) = try plan(imports: imports, products: products, packages: packages) else { return PackageBuildPlan(steps: []) }
         let order = try topologicalOrder(packages: packages, closures: closures, byID: byID)
         return PackageBuildPlan(steps: try steps(for: order, closures: closures, byID: byID, binaries: binaries, env: env, cacheRoot: cacheRoot,
-                                                 accessorSource: accessorSource))
+                                                 accessorSource: accessorSource, convert: convert))
     }
+
+    /// Trasforma le risorse di un target del pacchetto in `package`. `key` cambia quando cambia il loro contenuto.
+    typealias Convert = (_ target: ValidatedTarget, _ package: URL, _ key: String) throws -> CompiledResources
 
     struct BinaryTarget: Hashable { let package: PackageIdentity; let name: String }
 
@@ -272,13 +275,13 @@ extension PackageBuildPlan {
 
     private static func steps(for order: [Node], closures: [PackageIdentity: Closure], byID: [PackageIdentity: PackageBuildInput],
                               binaries: [BinaryTarget: ResolvedBinary], env: PackageBuildEnvironment, cacheRoot: URL,
-                              accessorSource: (String) -> String) throws -> [PackageBuildStep] {
+                              accessorSource: (String) -> String, convert: Convert?) throws -> [PackageBuildStep] {
         var built: [Node: PackageBuildStep] = [:]
         var modules: [String: String] = [:]
         var steps: [PackageBuildStep] = []
         for node in order {
             guard let package = byID[node.package],
-                  let validated = closures[node.package]?.validated.targets.first(where: { $0.target.name == node.target }) else { continue }
+                  var validated = closures[node.package]?.validated.targets.first(where: { $0.target.name == node.target }) else { continue }
             let module = validated.target.moduleName
             if let owner = modules[module], owner != node.package.id {
                 throw PackageBuildPlanError.duplicateModule(module, [owner, node.package.id].sorted())
@@ -292,10 +295,23 @@ extension PackageBuildPlan {
             let dependencies = order.filter(needed.contains).compactMap { built[$0] }
             let settings = validated.target.settings.flags.flatMap { $0 }
             let swiftVersion = package.manifest.languageMode(for: validated.target)
+            var generated: [URL] = []
+            if !validated.compiled.isEmpty {
+                let inputs = validated.compiled.flatMap { ProjectPaths.isDirectory($0) ? FileTree.allFiles(in: $0).map(\.1) : [$0] } + validated.inputs.filter(NativeLanguage.isHeader)
+                let key = SourceDigest.compute(files: try inputs.map { (name: ProjectPaths.relative($0, to: package.directory), contents: try Data(contentsOf: $0)) },
+                                               salt: [node.package.id, node.target, env.compilerID, env.sdkVersion, env.triple])
+                do {
+                    guard let output = try convert?(validated, package.directory, key) else { throw OnDeviceError("contiene risorse che vanno compilate") }
+                    generated = output.sources
+                    let taken = Set(validated.resources.map { $0.destination.lowercased() })
+                    validated.resources += output.files.filter { !taken.contains($0.path.lowercased()) }.map { ResolvedResource(source: $0.url, destination: $0.path, isCopy: true) }
+                } catch { throw PackageBuildPlanError.rejected(TargetRejection(target: node.target, localized: OnDeviceError.describe(error))) }
+            }
             let bundle = try resourceBundle(of: validated, package: package, accessorSource: accessorSource)
             // I sorgenti contano sempre: quelli di un pacchetto locale cambiano senza che cambi la versione.
             let binary = binaries[BinaryTarget(package: node.package, name: node.target)]
             let sourceFiles = try validated.inputs.map { (name: ProjectPaths.relative($0, to: package.directory), contents: try Data(contentsOf: $0)) }
+                + generated.map { (name: "generato:" + $0.lastPathComponent, contents: try Data(contentsOf: $0)) }
             let key = SourceDigest.compute(files: try resourceDigestFiles(validated) + sourceFiles, salt: [
                 package.identity.id, package.tag.name, package.tag.commit ?? "-", validated.target.name,
                 String(describing: validated.kind), validated.headers.joined(separator: ","),
@@ -307,7 +323,7 @@ extension PackageBuildPlan {
             var step = PackageBuildStep(
                 package: package.manifest.name, identity: package.identity.id, tag: package.tag.name, module: module,
                 kind: validated.kind, key: key, directory: directory, packageRoot: package.directory,
-                sources: validated.sourceFiles + (validated.kind == .swift && bundle != nil ? [directory.appendingPathComponent(ResourceAccessor.fileName)] : []),
+                sources: validated.sourceFiles + (validated.kind == .swift ? generated : []) + (validated.kind == .swift && bundle != nil ? [directory.appendingPathComponent(ResourceAccessor.fileName)] : []),
                 includeDirectory: validated.includeDirectory, headers: validated.headers,
                 swiftVersion: swiftVersion, settings: settings,
                 importPaths: dependencies.filter { $0.kind == .swift }.map(\.directory.path),

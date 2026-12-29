@@ -8,7 +8,7 @@ public struct ProjectGap: Equatable, Sendable, Identifiable {
         case files
         /// Fasi di build che eseguono script o plugin.
         case scripts
-        /// Storyboard, modelli Core Data, shader Metal e simili.
+        /// Storyboard, modelli Core ML e simili.
         case resources
         /// Metadati delle azioni per Comandi Rapidi e Siri.
         case intents
@@ -186,7 +186,8 @@ extension AppProject {
             var part = fingerprint(item.target, item.modules)
             let resources = item.modules.flatMap(\.files.resources).map { (path: $0.destination, url: $0.url) }
             let compiled = try? GuestBundleLocalization.compile(assets: resources)
-            part.outputs = Set((compiled?.copied.map(\.path) ?? resources.map(\.path)) + (compiled?.outputs.map(\.path) ?? [])).sorted()
+            let shaders = item.modules.flatMap(\.files.uncompilable).contains { $0.pathExtension.lowercased() == "metal" && ResourceCompiler.supports($0) }
+            part.outputs = Set((compiled?.copied.map(\.path) ?? resources.map(\.path)) + (compiled?.outputs.map(\.path) ?? []) + (shaders ? [ResourceCompiler.libraryName] : [])).sorted()
             let source = item.target.settings["SRCROOT"].map { URL(fileURLWithPath: $0) } ?? root
             let info = try? InfoPlistBuilder(target: item.target, sourceRoot: source, root: root, overlay: overlay, executableName: item.target.productName, minOS: "17.0",
                                              sdkVersion: "0", platform: platform, hasStoryboard: { _ in true }).build(icon: [:], warn: { _ in })
@@ -224,8 +225,8 @@ extension ProjectTarget {
 }
 
 extension TargetFiles {
-    /// File che Xcode trasforma in risorse dell'app con strumenti che su iPhone non esistono. La schermata di avvio si sostituisce da sé.
+    /// File che Xcode trasforma in risorse dell'app e che qui non si sanno trasformare. La schermata di avvio si sostituisce da sé.
     var compiledByXcode: [URL] {
-        uncompilable + dataModels + interfaces.filter { !$0.lastPathComponent.lowercased().contains("launch") }
+        (uncompilable + dataModels).filter { !ResourceCompiler.supports($0) } + interfaces.filter { !$0.lastPathComponent.lowercased().contains("launch") }
     }
 }

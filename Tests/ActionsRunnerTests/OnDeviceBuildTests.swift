@@ -112,7 +112,9 @@ final class OnDeviceBuildTests: XCTestCase {
         // All'avvio l'app verifica le proprie risorse e scrive l'esito, che la CI legge.
         try write("App/App.swift", """
         import Algorithms
+        import CoreData
         import Locale
+        import Metal
         import Motore
         import Nucleo
         import SwiftUI
@@ -143,6 +145,24 @@ final class OnDeviceBuildTests: XCTestCase {
         }
 
         @MainActor enum Controllo {
+            /// Salva e rilegge un oggetto con le classi generate dal modello.
+            static func dati() -> String {
+                let archivio = NSPersistentContainer(name: "Archivio")
+                archivio.persistentStoreDescriptions.first?.url = URL.temporaryDirectory.appending(path: "\\(UUID()).sqlite")
+                var problema: String?
+                archivio.loadPersistentStores { problema = $1.map { "\\($0)" } }
+                if let problema { return problema }
+                let contesto = archivio.viewContext, autore = Autore(context: contesto), libro = Libro(context: contesto)
+                libro.titolo = "Uno"
+                autore.addToLibri(libro)
+                do {
+                    try contesto.save()
+                    contesto.reset()
+                    let letto = try contesto.fetch(Libro.fetchRequest()).first
+                    return "\\(letto?.titolo ?? "?") di \\(letto?.autore?.nome ?? "?")"
+                } catch { return "\\(error)" }
+            }
+
             static func esegui() {
                 var errori: [String] = []
                 func verifica(_ ok: Bool, _ nome: String) { if !ok { errori.append(nome) } }
@@ -165,6 +185,12 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(UIColor(resource: .sfondo).resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)) != UIColor.sfondo.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)), "colore scuro")
                 verifica(String(localized: "saluto") != "saluto", "testi")
                 verifica(testoRisorsa() == "dentro il pacchetto", "risorsa del pacchetto")
+                verifica(immagineDelPacchetto() == 15 && coloreDelPacchetto(), "catalogo del pacchetto")
+                verifica(dati() == "Uno di Anonimo", "Core Data: \\(dati())")
+                if Bundle.main.url(forResource: "default", withExtension: "metallib") != nil {
+                    let libreria = MTLCreateSystemDefaultDevice()?.makeDefaultLibrary()
+                    verifica(libreria.map { Set($0.functionNames) } == ["raddoppia_gpu", "somma_gpu"], "Metal: \\(libreria?.functionNames ?? [])")
+                }
                 verifica(Array([1, 2, 3].adjacentPairs()).count == 2, "algorithms")
                 verifica(Bundle.main.url(forResource: "dati", withExtension: "json") != nil, "dati")
                 let widget = Bundle.main.builtInPlugInsURL.flatMap { Bundle(url: $0.appending(path: "Widget.appex")) }
@@ -180,6 +206,22 @@ final class OnDeviceBuildTests: XCTestCase {
         #Preview { Text("ciao") }
         """)
         try write("App/dati.json", "{}")
+        try write("App/Archivio.xcdatamodeld/Archivio.xcdatamodel/contents", """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">
+            <entity name="Autore" representedClassName="Autore" syncable="YES" codeGenerationType="class">
+                <attribute name="nome" attributeType="String" defaultValueString="Anonimo"/>
+                <relationship name="libri" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Libro" inverseName="autore" inverseEntity="Libro"/>
+            </entity>
+            <entity name="Libro" representedClassName="Libro" syncable="YES" codeGenerationType="class">
+                <attribute name="titolo" optional="YES" attributeType="String"/>
+                <relationship name="autore" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Autore" inverseName="libri" inverseEntity="Autore"/>
+            </entity>
+        </model>
+        """)
+        try write("App/Shader/Comune.h", "#pragma once\n#include <metal_stdlib>\nusing namespace metal;\ninline float doppio(float x) { return x * 2; }\n")
+        try write("App/Shader/Uno.metal", "#include \"Comune.h\"\nkernel void raddoppia_gpu(device float *v [[buffer(0)]], uint i [[thread_position_in_grid]]) { v[i] = doppio(v[i]); }\n")
+        try write("App/Shader/Due.metal", "#include \"Comune.h\"\nkernel void somma_gpu(device float *v [[buffer(0)]], uint i [[thread_position_in_grid]]) { v[i] += doppio(1); }\n")
         try write("App/Localizable.xcstrings", """
         {"sourceLanguage": "it", "version": "1.0", "strings": {"saluto": {"localizations": {
           "it": {"stringUnit": {"state": "translated", "value": "Ciao"}}, "en": {"stringUnit": {"state": "translated", "value": "Hello"}}}}}}
@@ -319,9 +361,15 @@ final class OnDeviceBuildTests: XCTestCase {
         """)
         try write("Pacchetti/Locale/Sources/Locale/L.swift", """
         import Foundation
+        import UIKit
+        public func immagineDelPacchetto() -> CGFloat? { UIImage(named: "bollo", in: .module, with: nil)?.size.width }
+        public func coloreDelPacchetto() -> Bool { UIColor(resource: .tono).cgColor.components?.first == 1 }
         public func testoRisorsa() -> String? { Bundle.module.url(forResource: "testo", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } }
         """)
         try write("Pacchetti/Locale/Sources/Locale/testo.txt", "dentro il pacchetto")
+        try write("Pacchetti/Locale/Sources/Locale/M.xcassets/bollo.imageset/Contents.json", #"{"images": [{"idiom": "universal", "scale": "2x", "filename": "b.png"}]}"#)
+        try write("Pacchetti/Locale/Sources/Locale/M.xcassets/bollo.imageset/b.png", png(30, .red))
+        try write("Pacchetti/Locale/Sources/Locale/M.xcassets/Tono.colorset/Contents.json", #"{"colors": [{"idiom": "universal", "color": {"components": {"red": "1", "green": "0", "blue": "0", "alpha": "1"}}}]}"#)
 
         // Preparato dalla CI: un framework statico in C++, come quelli prodotti da Rust.
         let framework = try XCTUnwrap(ProcessInfo.processInfo.environment["ONDEVICE_FRAMEWORK"])
@@ -382,9 +430,10 @@ final class OnDeviceBuildTests: XCTestCase {
         try writeDemo()
         let output = try await build(.simulator, "Debug")
         XCTAssertEqual(output.bundleIdentifier, "it.prova.demo")
-        for name in ["AppIcon60x60@2x.png", "cuore@2x.png", "stella@3x.png", "Gruppo/quadro@2x.png", "it.lproj/Localizable.strings", "Locale_Locale.bundle/testo.txt"] {
+        for name in ["AppIcon60x60@2x.png", "cuore@2x.png", "stella@3x.png", "Gruppo/quadro@2x.png", "it.lproj/Localizable.strings", "Locale_Locale.bundle/testo.txt", "Locale_Locale.bundle/bollo@2x.png", "Archivio.momd/VersionInfo.plist"] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: output.app.appendingPathComponent(name).path), "manca \(name)")
         }
+        print("ONDEVICE shader inclusi: \(FileManager.default.fileExists(atPath: output.app.appendingPathComponent("default.metallib").path))")
         // Una seconda build con un solo file C cambiato non deve ritradurre nient'altro.
         try write("App/Nativo/somma.c", "#include \"somma.h\"\nint somma_c(int a, int b) { return a + b; }\n")
         let started = Date()

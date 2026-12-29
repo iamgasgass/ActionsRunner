@@ -3,6 +3,7 @@ import Foundation
 /// Il codice Swift che sostituisce ciò che `actool` genera (`ImageResource`, `ColorResource`) e la ricerca dei colori per nome.
 enum AssetSymbols {
     static let fileName = "GeneratedAssetSymbols.swift"
+    static let mainBundle = "Bundle.main"
 
     /// Nomi già presenti in `Color`/`UIColor`: Xcode non genera estensioni che li coprirebbero.
     private static let reserved: Set<String> = [
@@ -19,23 +20,24 @@ enum AssetSymbols {
 
     /// - own: cataloghi del modulo, per i simboli generati.
     /// - all: cataloghi di tutta l'app, per la ricerca per nome: nell'app finale il bundle è uno solo.
+    /// - bundle: l'espressione del bundle in cui finiscono le risorse.
     /// - accent: il colore d'accento globale. - isApp: il modulo contiene il punto di avvio dell'app.
-    static func source(own: [AssetCatalog], all: [AssetCatalog], symbolExtensions: Bool, accent: String? = nil, isApp: Bool = false) -> String? {
+    static func source(own: [AssetCatalog], all: [AssetCatalog], symbolExtensions: Bool, accent: String? = nil, isApp: Bool = false, bundle: String = mainBundle) -> String? {
         let images = own.flatMap(\.images).map(\.name), colors = own.flatMap(\.colors).map(\.name)
         let table = all.flatMap(\.colors), everyImage = all.flatMap(\.images)
         let templates = everyImage.filter(\.isTemplate).map(\.name), dark = everyImage.filter(\.hasDarkVariant).map(\.name)
         guard !(images.isEmpty && colors.isEmpty && table.isEmpty && templates.isEmpty && dark.isEmpty) else { return nil }
         var out = "import Foundation\nimport SwiftUI\nimport UIKit\nimport DeveloperToolsSupport\n\n"
         if !images.isEmpty {
-            out += "nonisolated extension DeveloperToolsSupport.ImageResource {\n" + members(images, suffix: "Image", type: "DeveloperToolsSupport.ImageResource") + "}\n\n"
+            out += "nonisolated extension DeveloperToolsSupport.ImageResource {\n" + members(images, suffix: "Image", type: "DeveloperToolsSupport.ImageResource", bundle: bundle) + "}\n\n"
             if symbolExtensions { out += extensions(images, suffix: "Image", swiftUI: nil, uiKit: "UIImage", dark: Set(dark)) }
         }
-        if !table.isEmpty { out += colorSupport(table) }
+        if !table.isEmpty { out += colorSupport(table, bundle: bundle) }
         if !colors.isEmpty {
-            out += "nonisolated extension ColorResource {\n" + members(colors, suffix: "Color", type: "ColorResource") + "}\n\n"
+            out += "nonisolated extension ColorResource {\n" + members(colors, suffix: "Color", type: "ColorResource", bundle: bundle) + "}\n\n"
             if symbolExtensions { out += extensions(colors, suffix: "Color", swiftUI: "SwiftUI.Color", uiKit: "UIColor") }
         }
-        if !templates.isEmpty || !dark.isEmpty { out += imageSupport(templates: templates, dark: dark) }
+        if !templates.isEmpty || !dark.isEmpty { out += imageSupport(templates: templates, dark: dark, bundle: bundle) }
         if let accent, table.contains(where: { $0.name == accent }) { out += accentSupport(accent, isApp: isApp) }
         return out
     }
@@ -44,10 +46,10 @@ enum AssetSymbols {
 
     private indirect enum Tree { case leaf(String), folder([String: Tree]) }
 
-    private static func members(_ names: [String], suffix: String, type: String) -> String {
+    private static func members(_ names: [String], suffix: String, type: String, bundle: String) -> String {
         var tree: [String: Tree] = [:]
         for name in Set(names).sorted() { insert(name, name.split(separator: "/").map(String.init)[...], suffix: suffix, into: &tree) }
-        return render(tree, indent: "    ", type: type)
+        return render(tree, indent: "    ", type: type, bundle: bundle)
     }
 
     private static func insert(_ name: String, _ path: ArraySlice<String>, suffix: String, into tree: inout [String: Tree]) {
@@ -66,11 +68,11 @@ enum AssetSymbols {
         tree[key] = .folder(children)
     }
 
-    private static func render(_ tree: [String: Tree], indent: String, type: String) -> String {
+    private static func render(_ tree: [String: Tree], indent: String, type: String, bundle: String) -> String {
         tree.sorted { $0.key < $1.key }.map { key, value in
             switch value {
-            case .leaf(let name): "\(indent)static let \(escaped(key)) = \(type)(name: \(literal(name)), bundle: Bundle.main)\n"
-            case .folder(let children): "\(indent)enum \(escaped(key)) {\n\(render(children, indent: indent + "    ", type: type))\(indent)}\n"
+            case .leaf(let name): "\(indent)static let \(escaped(key)) = \(type)(name: \(literal(name)), bundle: \(bundle))\n"
+            case .folder(let children): "\(indent)enum \(escaped(key)) {\n\(render(children, indent: indent + "    ", type: type, bundle: bundle))\(indent)}\n"
             }
         }.joined()
     }
@@ -121,7 +123,8 @@ enum AssetSymbols {
 
     // MARK: Colori e immagini "template"
 
-    private static func colorSupport(_ colors: [AssetCatalog.Color]) -> String {
+    private static func colorSupport(_ colors: [AssetCatalog.Color], bundle: String) -> String {
+        let isOwn = condition(bundle)
         var seen = Set<String>()
         let cases = colors.filter { seen.insert($0.name).inserted }.map { color in
             let dark = color.dark.map { ", dark: \(expression($0))" } ?? ""
@@ -156,7 +159,7 @@ enum AssetSymbols {
 
         nonisolated extension SwiftUI.Color {
             init(_ name: String, bundle: Bundle? = nil) {
-                if let color = GeneratedAssetColors.color(named: name) { self.init(uiColor: color) } else {
+                if \(isOwn)let color = GeneratedAssetColors.color(named: name) { self.init(uiColor: color) } else {
                     self.init(DeveloperToolsSupport.ColorResource(name: name, bundle: bundle ?? .main))
                 }
             }
@@ -166,7 +169,7 @@ enum AssetSymbols {
         nonisolated extension UIColor {
             @nonobjc convenience init?(named name: String) { self.init(named: name, in: nil, compatibleWith: nil) }
             @nonobjc convenience init?(named name: String, in bundle: Bundle?, compatibleWith traits: UITraitCollection?) {
-                guard let color = GeneratedAssetColors.color(named: name) else { return nil }
+                guard \(isOwn)let color = GeneratedAssetColors.color(named: name) else { return nil }
                 self.init { color.resolvedColor(with: $0) }
             }
             @nonobjc convenience init(resource: ColorResource) {
@@ -179,6 +182,9 @@ enum AssetSymbols {
         """
     }
 
+    /// In un pacchetto valgono solo le richieste per il suo bundle: le altre riguardano l'app.
+    private static func condition(_ bundle: String) -> String { bundle == mainBundle ? "" : "(bundle ?? .main) == \(bundle), " }
+
     private static func expression(_ value: AssetCatalog.Color.Value) -> String {
         switch value {
         case .system(let name): return "system(\(literal(name)))"
@@ -189,7 +195,8 @@ enum AssetSymbols {
     }
 
     /// Le immagini "template" e quelle con una variante per l'aspetto scuro, che `actool` registrerebbe nel catalogo.
-    private static func imageSupport(templates: [String], dark: [String]) -> String {
+    private static func imageSupport(templates: [String], dark: [String], bundle: String) -> String {
+        let isOwn = condition(bundle)
         func set(_ names: [String]) -> String { "[" + Set(names).sorted().map(literal).joined(separator: ", ") + "]" }
         return """
         nonisolated enum GeneratedAssetImages {
@@ -197,10 +204,10 @@ enum AssetSymbols {
             static let dark: Set<String> = \(set(dark))
             /// `ImageResource` non espone il nome.
             static let names: [DeveloperToolsSupport.ImageResource: String] = Dictionary(
-                templates.union(dark).map { (DeveloperToolsSupport.ImageResource(name: $0, bundle: Bundle.main), $0) }, uniquingKeysWith: { first, _ in first })
+                templates.union(dark).map { (DeveloperToolsSupport.ImageResource(name: $0, bundle: \(bundle)), $0) }, uniquingKeysWith: { first, _ in first })
 
             static func adaptive(_ name: String) -> UIImage? {
-                guard dark.contains(name), let light = UIImage(named: name), let night = UIImage(named: name + "\(AssetRenderer.darkSuffix)") else { return nil }
+                guard dark.contains(name), let light = UIImage(named: name, in: \(bundle), with: nil), let night = UIImage(named: name + "\(AssetRenderer.darkSuffix)", in: \(bundle), with: nil) else { return nil }
                 let asset = UIImageAsset()
                 asset.register(light, with: UITraitCollection(userInterfaceStyle: .light))
                 asset.register(night, with: UITraitCollection(userInterfaceStyle: .dark))
@@ -210,15 +217,15 @@ enum AssetSymbols {
 
         nonisolated extension SwiftUI.Image {
             init(_ name: String, bundle: Bundle? = nil) {
-                if let image = GeneratedAssetImages.adaptive(name) { self.init(uiImage: image) } else { self.init(name, bundle: bundle, label: Text(name)) }
-                if GeneratedAssetImages.templates.contains(name) { self = self.renderingMode(.template) }
+                if \(isOwn)let image = GeneratedAssetImages.adaptive(name) { self.init(uiImage: image) } else { self.init(name, bundle: bundle, label: Text(name)) }
+                if \(isOwn)GeneratedAssetImages.templates.contains(name) { self = self.renderingMode(.template) }
             }
             init(decorative name: String, bundle: Bundle? = nil) {
-                if let image = GeneratedAssetImages.adaptive(name) { self.init(uiImage: image) } else { self.init(name, bundle: bundle, label: Text(verbatim: "")) }
-                if GeneratedAssetImages.templates.contains(name) { self = self.renderingMode(.template) }
+                if \(isOwn)let image = GeneratedAssetImages.adaptive(name) { self.init(uiImage: image) } else { self.init(name, bundle: bundle, label: Text(verbatim: "")) }
+                if \(isOwn)GeneratedAssetImages.templates.contains(name) { self = self.renderingMode(.template) }
             }
             init(_ resource: DeveloperToolsSupport.ImageResource) {
-                if let name = GeneratedAssetImages.names[resource] { self.init(name) } else { self.init(uiImage: UIImage(resource: resource)) }
+                if let name = GeneratedAssetImages.names[resource] { self.init(name, bundle: \(bundle)) } else { self.init(uiImage: UIImage(resource: resource)) }
             }
         }
 

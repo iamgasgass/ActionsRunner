@@ -91,11 +91,11 @@ private let swiftFile = "public let x = 1\n"
         }
     }
 
-    @Test func rejectsAssetCatalogsStoryboardsAndShadersEvenWithoutARule() {
-        for file in ["Assets.xcassets/Contents.json", "Main.storyboard", "V.xib", "M.xcdatamodeld/x", "Shaders.metal"] {
+    @Test func rejectsStoryboardsEvenWithoutARule() {
+        for file in ["Main.storyboard", "V.xib"] {
             let implicit = rejection(#"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K")])"#,
                                      files: ["Sources/K/k.swift": swiftFile, "Sources/K/\(file)": "x"], products: ["K"])
-            #expect(implicit?.reason.contains("cataloghi") == true, "\(file)")
+            #expect(implicit?.reason.contains("storyboard") == true, "\(file)")
         }
     }
 
@@ -304,10 +304,10 @@ private func destinations(_ closure: ValidatedClosure) -> [String] { closure.tar
         #expect(destinations(closure) == ["en.lproj/Page.html", "fr.lproj/Deep.html"])
     }
 
-    @Test func xcassetsStillRejectedWithTodaysMessage() {
-        for file in ["Assets.xcassets/Contents.json", "Main.storyboard", "V.xib", "M.xcdatamodeld/x", "Shaders.metal"] {
+    @Test func storyboardsRejected() {
+        for file in ["Main.storyboard", "V.xib"] {
             let r = resourceRejection(#".process("Resources")"#, files: ["Sources/K/Resources/\(file)": "x"])
-            #expect(r?.reason == "contiene cataloghi di asset, storyboard o shader, non supportati nei pacchetti", "\(file): \(r?.reason ?? "")")
+            #expect(r?.reason == "contiene storyboard o xib, non supportati nei pacchetti", "\(file): \(r?.reason ?? "")")
         }
     }
 
