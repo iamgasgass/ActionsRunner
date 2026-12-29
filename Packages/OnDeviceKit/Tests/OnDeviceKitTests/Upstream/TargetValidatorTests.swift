@@ -307,7 +307,7 @@ private func destinations(_ closure: ValidatedClosure) -> [String] { closure.tar
     @Test func storyboardsRejected() {
         for file in ["Main.storyboard", "V.xib"] {
             let r = resourceRejection(#".process("Resources")"#, files: ["Sources/K/Resources/\(file)": "x"])
-            #expect(r?.reason == "contiene storyboard o xib, non supportati nei pacchetti", "\(file): \(r?.reason ?? "")")
+            #expect(r?.reason.contains("storyboard o xib") == true, "\(file): \(r?.reason ?? "")")
         }
     }
 

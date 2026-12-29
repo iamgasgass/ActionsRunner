@@ -241,6 +241,6 @@ extension ProjectTarget {
 extension TargetFiles {
     /// File che Xcode trasforma in risorse dell'app e che qui non si sanno trasformare. La schermata di avvio si sostituisce da sé.
     var compiledByXcode: [URL] {
-        (uncompilable + dataModels).filter { !ResourceCompiler.supports($0) } + interfaces.filter { !$0.lastPathComponent.lowercased().contains("launch") }
+        (uncompilable + dataModels).filter { !ResourceCompiler.supports($0) } + interfaces.filter { !$0.lastPathComponent.lowercased().contains("launch") && !ResourceCompiler.supports($0) }
     }
 }

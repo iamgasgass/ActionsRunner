@@ -297,8 +297,9 @@ extension NibBuilder {
         for (key, name) in [("minimumZoomScale", "UIMinimumZoomScale"), ("maximumZoomScale", "UIMaximumZoomScale")] { if let value = element.number(key), value != 1 { object[name] = .float(Float(value)) } }
         if let mode = try Self.lookup(element, "keyboardDismissMode", ["none": 0, "onDrag": 1, "interactive": 2, "onDragWithAccessory": 3, "interactiveWithAccessory": 4]), mode != 0 { object["UIKeyboardDismissMode"] = .integer(mode) }
         object["UIScrollViewContentInsetAdjustmentBehavior"] = .integer(try Self.lookup(element, "contentInsetAdjustmentBehavior", ["automatic": 0, "scrollableAxes": 1, "never": 2, "always": 3]) ?? 0)
-        guard element.child("contentInset") == nil, element.child("scrollIndicatorInsets") == nil, element.child("contentOffset") == nil else { throw InterfaceUnsupported(detail: "i margini del contenuto di \(element.name)") }
-        element.child("contentSize")?.ignoreAll()
+        guard element.child("scrollIndicatorInsets") == nil, element.child("contentOffset") == nil else { throw InterfaceUnsupported(detail: "i margini del contenuto di \(element.name)") }
+        // Interface Builder salta queste due misure.
+        for key in ["contentSize", "contentInset"] { element.child(key)?.ignoreAll() }
     }
 
     func collection(_ element: Element, _ object: NibObject) throws {
@@ -318,7 +319,8 @@ extension NibBuilder {
                 if let value = try Self.lookup(item, "scrollDirection", ["vertical": 0, "horizontal": 1]), value != 0 { layout["UIScrollDirection"] = .integer(value) }
                 if item.bool("automaticEstimatedItemSize") ?? false { let most = "1.7976931348623157e+308"; set(layout, "estimatedItemSize", .object(NibObject("NSValue", [("NS.special", .integer(2)), ("NS.sizeval", string("{\(most), \(most)}"))]))) }
                 if let value = size("estimatedItemSize"), value != [0, 0] { set(layout, "estimatedItemSize", self.value(size: value)) }
-                for key in ["sectionHeadersPinToVisibleBounds", "sectionFootersPinToVisibleBounds"] where item.bool(key) ?? false { throw InterfaceUnsupported(detail: "le intestazioni fisse di una griglia") }
+                // Interface Builder non conosce questi attributi e li salta.
+                item.ignore("sectionHeadersPinToVisibleBounds", "sectionFootersPinToVisibleBounds")
             case "collectionViewLayout": layout = NibObject("UICollectionViewLayout")
             default: throw InterfaceUnsupported(detail: "la disposizione \(item.name)")
             }
@@ -328,7 +330,7 @@ extension NibBuilder {
             object["UICollectionLayout"] = .object(layout)
         }
         if element.bool("allowsSelection") == false { object["UIAllowsSelection"] = .bool(false) }
-        if element.bool("allowsMultipleSelection") ?? false { object["UIAllowsMultipleSelection"] = .bool(true) }
+        element.ignore("allowsMultipleSelection")
         object["UIAllowsUserInitiatedMultipleSelection"] = .bool(true)
         object["UICollectionViewPrefetchingEnabled"] = .bool(element.bool("prefetchingEnabled") ?? true)
         if let view = element.child("backgroundView") { object["UIBackgroundView"] = .object(try self.view(view)) }

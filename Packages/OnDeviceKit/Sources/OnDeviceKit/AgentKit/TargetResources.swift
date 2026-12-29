@@ -60,7 +60,6 @@ enum TargetResources {
                 let origin = relative.joined(separator: "/")
                 if TargetValidator.covered(origin, by: target.exclude) { continue }
                 if TargetValidator.isCompiled(origin) { continue }
-                if TargetValidator.isInterface(origin) { throw reject("contiene storyboard o xib, non supportati nei pacchetti") }
                 guard isAllowed(relative) else {
                     throw reject("la risorsa \(origin) è di un tipo non supportato (vanno bene png, jpg, json, txt, strings, stringsdict, xcstrings, mp3, ttf, pdf e simili, o qualsiasi file in una cartella .lproj)")
                 }

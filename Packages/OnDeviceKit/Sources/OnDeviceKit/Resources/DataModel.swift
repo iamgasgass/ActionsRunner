@@ -124,17 +124,17 @@ struct DataModel {
             guard Self.isIdentifier(type) else { throw OnDeviceError("\(self.name): \(type) non è un nome di classe valido.") }
             if kind == "class" {
                 let parent = entity["parentEntity"].flatMap { classes[$0] } ?? "NSManagedObject"
-                out += "@objc(\(type))\npublic class \(type): \(parent) {\n\n}\n\n"
+                out += "public typealias \(type)CoreDataClassSet = NSSet\n\n@objc(\(type))\npublic class \(type): \(parent) {\n\n}\n\n"
             }
-            out += "extension \(type) {\n\n    @nonobjc public class func fetchRequest() -> NSFetchRequest<\(type)> {\n        return NSFetchRequest<\(type)>(entityName: \"\(name)\")\n    }\n\n"
+            out += "public typealias \(type)CoreDataPropertiesSet = NSSet\n\nextension \(type) {\n\n    @nonobjc public class func fetchRequest() -> NSFetchRequest<\(type)> {\n        return NSFetchRequest<\(type)>(entityName: \"\(name)\")\n    }\n\n"
             for item in entity.children {
                 guard let property = item["name"] else { continue }
                 switch item.name {
-                case "attribute": out += "    @NSManaged public var \(Self.escaped(property)): \(Self.swiftType(item))\n"
+                case "attribute": out += "    @NSManaged nonisolated public var \(Self.escaped(property)): \(Self.swiftType(item))\n"
                 case "relationship":
                     let target = item.isTrue("toMany") ? (item.isTrue("ordered") ? "NSOrderedSet" : "NSSet") : classes[item["destinationEntity"] ?? ""] ?? "NSManagedObject"
-                    out += "    @NSManaged public var \(Self.escaped(property)): \(target)?\n"
-                case "fetchedProperty": out += "    @NSManaged public var \(Self.escaped(property)): [\(item.all("fetchRequest").first?["entity"].flatMap { classes[$0] } ?? "NSManagedObject")]?\n"
+                    out += "    @NSManaged nonisolated public var \(Self.escaped(property)): \(target)?\n"
+                case "fetchedProperty": out += "    @NSManaged nonisolated public var \(Self.escaped(property)): [\(item.all("fetchRequest").first?["entity"].flatMap { classes[$0] } ?? "NSManagedObject")]?\n"
                 default: break
                 }
             }
@@ -145,7 +145,7 @@ struct DataModel {
             // Una classe figlia eredita la conformità.
             if entity["parentEntity"].flatMap({ parent in entities.first { $0["name"] == parent } }).flatMap(Self.className) == nil { out += "extension \(type): Identifiable {\n\n}\n\n" }
         }
-        return out.isEmpty ? nil : "import Foundation\nimport CoreData\n\n" + out
+        return out.isEmpty ? nil : "public import Foundation\npublic import CoreData\n\n" + out
     }
 
     private func accessors(for item: Element, of type: String, element: String) -> String {
@@ -160,7 +160,7 @@ struct DataModel {
         let collection = ordered ? "NSOrderedSet" : "NSSet"
         lines += [("add\(key)Object:", "addTo\(key)(_ value: \(element))"), ("remove\(key)Object:", "removeFrom\(key)(_ value: \(element))"),
                   ("add\(key):", "addTo\(key)(_ values: \(collection))"), ("remove\(key):", "removeFrom\(key)(_ values: \(collection))")]
-        return "// MARK: Generated accessors for \(property)\nextension \(type) {\n\n" + lines.map { "    @objc(\($0.selector))\n    @NSManaged public func \($0.signature)\n\n" }.joined() + "}\n\n"
+        return "// MARK: Generated accessors for \(property)\nextension \(type) {\n\n" + lines.map { "    @objc(\($0.selector))\n    @NSManaged nonisolated public func \($0.signature)\n\n" }.joined() + "}\n\n"
     }
 
     private static func swiftType(_ attribute: Element) -> String {

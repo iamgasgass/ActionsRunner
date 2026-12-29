@@ -15,6 +15,7 @@ enum ResourceCompiler {
         switch url.pathExtension.lowercased() {
         case "xcdatamodeld", "xcdatamodel": DataModelWriter.supports(url)
         case let type where CoreMLCompiler.extensions.contains(type): CoreMLCompiler.isAvailable
+        case let type where InterfaceFiles.extensions.contains(type): InterfaceFiles.problem(url) == nil
         case "metal": MetalCompiler.isAvailable(for: platform)
         default: false
         }
@@ -40,7 +41,7 @@ enum ResourceCompiler {
     }
 
     /// Le risorse di un target di un pacchetto, conservate in `folder`: il nome della cartella cambia con il contenuto.
-    static func compile(package items: [URL], root: URL, module: String, hasSwift: Bool, headers: [URL], sdk: URL?, platform: BuildPlatform, into folder: URL) throws -> CompiledResources {
+    static func compile(package items: [URL], root: URL, module: String, hasSwift: Bool, headers: [URL], sdk: URL?, minOS: String, platform: BuildPlatform, into folder: URL) throws -> CompiledResources {
         func all(_ extensions: Set<String>) -> [URL] { items.filter { extensions.contains($0.pathExtension.lowercased()) } }
         var result = try compile(models: all(["xcdatamodeld", "xcdatamodel"]), module: module, into: folder)
         let catalogs = all(["xcassets"]).map { AssetCatalog($0, root: root) }, shaders = all(["metal"])
@@ -52,6 +53,7 @@ enum ResourceCompiler {
                 result.sources.append(try write(text, as: AssetSymbols.fileName, in: folder))
             }
         }
+        result.files += try InterfaceFiles.compile(all(InterfaceFiles.extensions), module: module, minOS: minOS, into: folder.appendingPathComponent("interfaces", isDirectory: true))
         let models = all(CoreMLCompiler.extensions)
         if !models.isEmpty {
             let output = try CoreMLCompiler.compile(models, sources: hasSwift, bundle: "Bundle.module", into: folder.appendingPathComponent("ml", isDirectory: true))

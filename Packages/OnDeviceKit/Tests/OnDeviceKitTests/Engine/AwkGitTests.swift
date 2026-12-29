@@ -37,15 +37,15 @@ import Testing
         "awk 'END { print NR, $0 }' d.txt", "awk 'BEGIN { x[\"a\"] = 1; x[\"b\"]; for (k in x) n++; print n, (\"a\" in x), (\"c\" in x), length(x); delete x[\"a\"]; print length(x) }'",
         #"awk '{ gsub(/[0-9]+/, "<&>"); sub(/a/, "\\&"); print }' d.txt"#, #"awk 'BEGIN { s = "uno due tre"; n = split(s, p, " "); print n, p[1], p[3]; print substr(s, 5, 3), substr(s, 9), index(s, "due"), toupper(s), length(s) }'"#,
         #"awk 'BEGIN { printf "%5d|%-5s|%05.2f|%x|%c|%s|%%|%.2s\n", 42, "ab", 3.14159, 255, 65, 1/4, "xyz" }'"#, "awk 'BEGIN { print 1/3, 100000 * 10, 1e6, 0.1 + 0.2, 2 ^ 10, 7 % 3, -2 ^ 2, 1 - 1, 1 \" \" -1 }'",
-        "awk 'BEGIN { print (3 > 2 ? \"si\" : \"no\"), (\"10\" < \"9\"), (10 < 9), !0, !\"a\", 1 == 1.0, \"a\" \"b\" == \"ab\" }'", "awk '$1 == 10 { print \"ok\" } $1 > $2 { print \"maggiore\", NR }' d.txt",
+        "awk 'BEGIN { print (3 > 2 ? \"si\" : \"no\"), (\"10\" < \"9\"), (10 < 9), !0, !\"a\", (1 == 1.0), (\"a\" \"b\" == \"ab\") }'", "awk '$1 == 10 { print \"ok\" } $1 > $2 { print \"maggiore\", NR }' d.txt",
         "awk -v n=5 -v 't=a\\tb' 'BEGIN { print n + 1, t }'", "awk 'BEGIN { i = 0; do { i++; if (i == 3) continue; if (i > 5) break; printf \"%d \", i } while (1); print \"\"; for (;;) { if (++j > 3) break }; print j; while (j-- > 0) k += j; print k }'",
         "awk 'function f(a, b) { a[\"x\"] = 9; b = 3; return b * 2 }\nBEGIN { print f(t), t[\"x\"], b }'", "awk 'function fatt(n) { return n <= 1 ? 1 : n * fatt(n - 1) } BEGIN { print fatt(10) }'",
         "awk 'BEGIN { while ((getline riga < \"d.txt\") > 0) n++; close(\"d.txt\"); print n; getline riga < \"d.txt\"; print riga }'", "awk 'match($0, /[0-9]+\\.[0-9]+/) { print RSTART, RLENGTH, substr($0, RSTART, RLENGTH) }' d.txt",
         "awk 'BEGIN { RS = \"\" } { print NR \": \" $1 }' d.txt", "awk 'BEGIN { FS = \",\"; OFS = \"-\" } { $1 = $1 } 1' d.txt", "awk 'BEGIN { exit 3 } END { print \"fine\" }'", "awk '!v[$1]++ { c++ } END { print c }' d.txt",
         "echo '1.2.3' | awk -F. -v OFS=. '{ $NF = $NF + 1; print }'", "awk 'NR == 2 || NR == 4 { print NR; if (NR == 2) print \"due\"; else print \"quattro\" }' d.txt", "awk '{ print > \"fuori.txt\" } END { close(\"fuori.txt\") }' d.txt; cat fuori.txt",
         "awk '{ $3 = \"\"; print; NF = 2; print $0 }' d.txt", "awk 'BEGIN { a = \"x\"; b = a++ ; print a, b; c = d = 4; print c + d; print length(), 1,2; x = 5; x ^= 2; x %= 7; print x }'", "awk '$0 ~ \"^riga\" && $2 !~ /due/ { print FILENAME, FNR }' d.txt",
-        "awk 'BEGIN { print length(\"abc\") length(\"de\"); print 1 + 2 \" \" 3; print \"a\" > \"/dev/stdout\"; print -1 \" \" -1; print 1==1 }'", "awk '{ n = $1 + 0; s += n } END { print s, int(3.9), int(-3.9), sqrt(16) }' d.txt",
-        "awk 'BEGIN { m[1, 2] = 3; for (k in m) { split(k, p, SUBSEP); print p[1], p[2] }; if ((1, 2) in m) print \"c\" }'", "awk '/^[[:space:]]+[a-z]+:/ { sub(/^[ \\t]+/, \"\"); print }' d.txt", "awk 'BEGIN{print substr(\"ciao\",2)}{next}END{print ENVIRON[\"HOME\"]!=\"\"}' d.txt",
+        "awk 'BEGIN { print length(\"abc\") length(\"de\"); print 1 + 2 \" \" 3; print \"a\" > \"/dev/stdout\"; print -1 \" \" -1; print (1==1) }'", "awk '{ n = $1 + 0; s += n } END { print s, int(3.9), int(-3.9), sqrt(16) }' d.txt",
+        "awk 'BEGIN { m[1, 2] = 3; for (k in m) { split(k, p, SUBSEP); print p[1], p[2] }; if ((1, 2) in m) print \"c\" }'", "awk '/^[[:space:]]+[a-z]+:/ { sub(/^[ \\t]+/, \"\"); print }' d.txt", "awk 'BEGIN{print substr(\"ciao\",2)}{next}END{print (ENVIRON[\"HOME\"]!=\"\")}' d.txt",
     ]
 
     @Test(arguments: programs) func matchesAwk(_ script: String) throws {

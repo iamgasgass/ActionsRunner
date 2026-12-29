@@ -150,10 +150,10 @@ struct BuildJob {
                 let url = try await artifacts.locate(item.target, package: item.package.directory) { report(.log("Scarico il framework \(item.target.name)…")) }
                 binaries[item.key] = try ResolvedBinary(url, platform: request.platform)
             }
-            let sdk = URL(fileURLWithPath: env.sdk), platform = request.platform, folder = folders.packageProducts
+            let sdk = URL(fileURLWithPath: env.sdk), platform = request.platform, folder = folders.packageProducts, minOS = env.minOS
             let convert: PackageBuildPlan.Convert = { target, package, key in
                 let output = try ResourceCompiler.compile(package: target.compiled, root: package, module: target.target.moduleName, hasSwift: target.kind == .swift,
-                                                          headers: FileTree.files(in: target.directory, root: package).map(\.1).filter(NativeLanguage.isHeader), sdk: sdk, platform: platform,
+                                                          headers: FileTree.files(in: target.directory, root: package).map(\.1).filter(NativeLanguage.isHeader), sdk: sdk, minOS: minOS, platform: platform,
                                                           into: folder.appendingPathComponent("resources-\(key)", isDirectory: true))
                 for warning in output.warnings { report(.warning("\(target.target.name): \(warning)")) }
                 return output
@@ -234,6 +234,13 @@ struct BuildJob {
                                                       into: work.appendingPathComponent("generated/\(target.moduleName)", isDirectory: true))
             assets.files += output.files
             modules[index].generated += output.sources
+        }
+        for target in modules.map(\.target) where !target.files.interfaces.isEmpty {
+            // Le altre arrivano da ciò che è stato preparato su GitHub.
+            let interfaces = target.files.interfaces.filter { ResourceCompiler.supports($0) }
+            guard !interfaces.isEmpty else { continue }
+            report(.log("Compilo le interfacce di \(target.name) (\(interfaces.count) file)…"))
+            assets.files += try InterfaceFiles.compile(interfaces, module: target.moduleName, minOS: env.minOS, into: work.appendingPathComponent("generated/\(target.moduleName)-interfaces", isDirectory: true))
         }
         for index in modules.indices {
             let target = modules[index].target, models = target.files.uncompilable.filter { CoreMLCompiler.extensions.contains($0.pathExtension.lowercased()) }
@@ -456,8 +463,9 @@ struct BuildJob {
 
     /// Compone la cartella dell'app o dell'estensione.
     func bundle() throws -> Bundle {
-        let executableName = app.productName, reference = reference
+        let executableName = app.productName, reference = reference, own = assets.files.map(\.path)
         func hasStoryboard(_ name: String) -> Bool {
+            if own.contains(where: { $0.split(separator: "/").contains { $0 == "\(name).storyboardc" || $0 == "\(name).nib" } }) { return true }
             guard let root = reference?.root else { return false }
             return FileTree.allFiles(in: root).contains { path, _ in path.split(separator: "/").contains { $0 == "\(name).storyboardc" || $0 == "\(name).nib" } }
         }

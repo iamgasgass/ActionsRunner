@@ -75,6 +75,9 @@ struct InterfaceCompiler {
         return data
     }
 
+    /// Una cartella `.storyboardc`: un file per ogni schermata, aperto solo quando serve.
+    func storyboard() throws -> [(name: String, data: Data)] { throw InterfaceUnsupported(detail: "gli storyboard") }
+
     /// Ciò che serve solo a disegnare in Interface Builder.
     private static let designOnly: Set<String> = ["ambiguous", "misplaced", "verifyAmbiguity", "fixedFrame", "sceneMemberID", "customModuleProvider", "userLabel", "horizontalHuggingPriority", "verticalHuggingPriority", "placeholderIntrinsicWidth", "placeholderIntrinsicHeight", "id"]
 

@@ -125,7 +125,8 @@ extension NibBuilder {
             case "action":
                 let made = NibObject("UIRuntimeEventConnection", [("UILabel", string(item["selector"] ?? "")), ("UISource", .object(source)), ("UIDestination", .object(target))])
                 if let mask = try Self.lookup(item, "eventType", Self.events) { made["UIEventMask"] = .integer(mask) }
-                links[2].append((item["selector"] ?? "", made))
+                // Le azioni senza evento, quelle dei gesti e delle voci delle barre, vengono prima.
+                links[2].append(((made["UIEventMask"] == nil ? "0" : "1") + (item["selector"] ?? ""), made))
             default: throw InterfaceUnsupported(detail: "il collegamento \(item.name)")
             }
         }

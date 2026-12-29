@@ -1,9 +1,10 @@
 import Foundation
 
 /// Un elemento o un attributo di un'interfaccia che qui non si sa tradurre.
-struct InterfaceUnsupported: Error, CustomStringConvertible {
+struct InterfaceUnsupported: LocalizedError, CustomStringConvertible {
     let detail: String
-    var description: String { detail }
+    var description: String { "non so tradurre " + detail }
+    var errorDescription: String? { description }
 }
 
 /// Costruisce un file `.nib`: gli oggetti di primo livello, i loro collegamenti e i valori da impostare al caricamento.

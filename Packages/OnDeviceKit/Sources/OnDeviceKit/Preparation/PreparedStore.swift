@@ -101,10 +101,13 @@ struct ReferenceApp {
         let present = Set(FileTree.allFiles(in: bundle).map { $0.0.lowercased() }), outputs = Set(part.outputs)
         // Un modello Core Data creato qui vale per intero: un suo file di allora lo contraddirebbe.
         let models = Set(present.compactMap { path in path.split(separator: "/").first.map(String.init) }.filter { $0.hasSuffix(".momd") })
+        // Lo stesso vale per uno storyboard: è una cartella intera.
+        func storyboard(_ path: String) -> Substring? { path.lowercased().range(of: ".storyboardc/").map { path.lowercased()[..<$0.lowerBound] } }
+        let storyboards = Set(present.compactMap(storyboard))
         var added: [String] = [], skippedIntents = false, usedOldResources = false
         for (path, url) in FileTree.allFiles(in: root) {
             let parts = path.split(separator: "/").map(String.init), name = parts[parts.count - 1]
-            guard !Self.ignored.contains(parts[0]), path != executable, !present.contains(path.lowercased()), !outputs.contains(path), !models.contains(parts[0].lowercased()) else { continue }
+            guard !Self.ignored.contains(parts[0]), path != executable, !present.contains(path.lowercased()), !outputs.contains(path), !models.contains(parts[0].lowercased()), !(storyboard(path).map(storyboards.contains) ?? false) else { continue }
             if parts.count > 1 {
                 switch parts[0] {
                 case "PlugIns", "Extensions": if ownExtensions.contains(parts[1]) || (parts[1].hasSuffix(".appex") && !allExtensions.contains(parts[1])) { continue }

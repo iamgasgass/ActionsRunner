@@ -77,8 +77,7 @@ public enum TargetValidator {
         let url = URL(fileURLWithPath: "/" + path)
         return NativeLanguage(url) != nil || NativeLanguage.isHeader(url)
     }
-    private static let interfaceExtensions: Set<String> = ["xib", "storyboard"]
-    private static let compiledFiles: Set<String> = ["metal", "mlmodel"]
+    private static let compiledFiles: Set<String> = ["metal", "mlmodel", "xib", "storyboard"]
     private static let compiledFolders: Set<String> = ["xcassets", "xcdatamodeld", "xcdatamodel", "mlpackage"]
 
     /// Validates the closure of targets reachable from the library `products` of `manifest`, whose sources are under `root`.
@@ -144,7 +143,9 @@ public enum TargetValidator {
         let directory = try sourceDirectory(of: target, root: root)
         let files = try listFiles(in: directory, target: target)
 
-        if files.contains(where: isInterface) { throw reject("contiene storyboard o xib, non supportati nei pacchetti") }
+        for file in files where isInterface(file) {
+            if let problem = InterfaceFiles.problem(directory.appendingPathComponent(file)) { throw reject("contiene storyboard o xib che non si possono compilare sul dispositivo: \((file as NSString).lastPathComponent) (\(problem))") }
+        }
         let compiled = compiledItems(in: directory, target: target)
 
         let resources = try TargetResources.resolve(target: target, directory: directory, limits: limits)
@@ -334,7 +335,7 @@ public enum TargetValidator {
     static func isCompiled(_ relative: String) -> Bool {
         relative.split(separator: "/").dropLast().contains { compiledFolders.contains(($0 as NSString).pathExtension.lowercased()) } || compiledFiles.contains((relative as NSString).pathExtension.lowercased())
     }
-    static func isInterface(_ relative: String) -> Bool { interfaceExtensions.contains((relative as NSString).pathExtension.lowercased()) }
+    static func isInterface(_ relative: String) -> Bool { InterfaceFiles.extensions.contains((relative as NSString).pathExtension.lowercased()) }
 
     private static func compiledItems(in directory: URL, target: PackageManifest.Target) -> [URL] {
         FileTree.items(in: directory, root: directory) { !covered($0, by: target.exclude) && !$0.hasSuffix(".docc") }
