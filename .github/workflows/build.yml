@@ -2,7 +2,7 @@ name: Build iOS App
 
 on:
   push:
-    branches: [main, master, wright]
+    branches: [main, master]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:

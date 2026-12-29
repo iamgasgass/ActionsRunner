@@ -1,0 +1,26 @@
+name: Prova
+on: {push: {branches: [wright]}}
+permissions: {contents: read}
+concurrency: {group: prova, cancel-in-progress: true}
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  ONDEVICE_CACHE: ${{ github.workspace }}/.ondevice-cache
+jobs:
+  misura:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        with: {path: "${{ env.ONDEVICE_CACHE }}", key: "toolchainkit-iossim-${{ hashFiles('OnDevice/deps.json') }}"}
+      - run: |
+          command -v zstd > /dev/null || brew install zstd
+          OnDevice/prepare.sh ios iossim > /dev/null
+          SDK=$(xcrun --sdk iphonesimulator --show-sdk-path); X=OnDevice/build/ToolchainKit.xcframework/ios-arm64-simulator
+          clang -target arm64-apple-ios17.0-simulator -isysroot $SDK -I $X/Headers OnDevice/prova/tool.c $X/libToolchainKit.a -lc++ -Wl,-dead_strip -L$SDK/usr/lib/swift -L$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/iphonesimulator -Wl,-rpath,/usr/lib/swift -o "$RUNNER_TEMP/tool" 2>&1 | grep -v "was built for" | tail -5
+          ls -la "$RUNNER_TEMP/tool"
+      - run: |
+          export DEVICE=$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys
+          print(max((r, d["udid"]) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone"))[1])')
+          xcrun simctl boot $DEVICE; xcrun simctl bootstatus $DEVICE > /dev/null
+          python3 -I OnDevice/prova/misura.py
