@@ -56,6 +56,12 @@ final class ShellInput {
     private var position = 0
     init(_ data: Data = Data()) { bytes = [UInt8](data) }
     func readAll() -> Data { defer { position = bytes.count }; return Data(bytes[position...]) }
+    func read(until separator: UInt8) -> String? {
+        guard position < bytes.count else { return nil }
+        let end = bytes[position...].firstIndex(of: separator), text = bytes[position ..< (end ?? bytes.count)]
+        position = end.map { $0 + 1 } ?? bytes.count
+        return String(decoding: text, as: UTF8.self)
+    }
     func readLine() -> (text: String, complete: Bool)? {
         guard position < bytes.count else { return nil }
         let end = bytes[position...].firstIndex(of: 10), line = bytes[position ..< (end ?? bytes.count)]
@@ -91,6 +97,10 @@ final class ShellInterpreter {
     let files: ShellFiles
     /// Il nome dello script, come `$0`.
     var name = "script"
+    /// zsh non divide in parole le variabili e conta gli elenchi da 1.
+    var isZsh = false
+    /// Le variabili che sono elenchi: solo per zsh, dove `$nome` vale tutti gli elementi.
+    private var arrays = Set<String>()
 
     init(files: ShellFiles, folder: URL, environment: [String: String]) {
         self.files = files; self.folder = folder
@@ -103,6 +113,7 @@ final class ShellInterpreter {
         let copy = ShellInterpreter(files: files, folder: folder, environment: [:])
         (copy.variables, copy.exported, copy.functions, copy.arguments, copy.readOnly, copy.name) = (variables, exported, functions, arguments, readOnly, name)
         (copy.exitsOnError, copy.refusesUnset, copy.watchesPipes, copy.tolerance, copy.status, copy.level) = (exitsOnError, refusesUnset, watchesPipes, tolerance, status, level + 1)
+        (copy.isZsh, copy.arrays) = (isZsh, arrays)
         return copy
     }
 
@@ -148,7 +159,9 @@ final class ShellInterpreter {
             var input = streams.input, codes: [Int32] = []
             for (index, node) in nodes.enumerated() {
                 let isLast = index == nodes.count - 1, output = isLast ? streams.output : ShellOutput()
-                codes.append(try child().inside(node, ShellStreams(input: input, output: output, error: streams.error)))
+                let inner = ShellStreams(input: input, output: output, error: streams.error)
+                // In zsh l'ultimo comando può cambiare le variabili dello script.
+                codes.append(try isZsh && isLast ? tolerating { try execute(node, inner) } : child().inside(node, inner))
                 input = ShellInput(output.data)
             }
             let code = watchesPipes ? codes.last { $0 != 0 } ?? 0 : codes.last ?? 0
@@ -272,7 +285,7 @@ final class ShellInterpreter {
             exported.insert(item.name)
         }
         defer { if !saved.isEmpty { exported = before; for (name, value) in saved { variables[name] = value } } }
-        if let function = functions[first] { return try call(function, rest, inner) }
+        if let function = functions[first] { return try call(function, rest, inner, name: first) }
         return try builtin(first, rest, inner)
     }
 
@@ -281,14 +294,16 @@ final class ShellInterpreter {
         return text[..<equal].allSatisfy { $0 == "_" || $0.isLetter || $0.isNumber }
     }
 
-    private func call(_ function: ShellNode, _ rest: [String], _ streams: ShellStreams) throws -> Int32 {
-        let old = arguments
+    private func call(_ function: ShellNode, _ rest: [String], _ streams: ShellStreams, name: String) throws -> Int32 {
+        let old = arguments, oldName = self.name
         arguments = rest
+        if isZsh { self.name = name }
         locals.append([:])
         level += 1
         defer {
             level -= 1
             arguments = old
+            self.name = oldName
             for (name, value) in locals.removeLast() { variables[name] = value }
         }
         do { return try execute(function, streams) } catch Flow.returned(let code) { return code }
@@ -307,10 +322,14 @@ final class ShellInterpreter {
     }
 
     private func assign(_ item: ShellAssignment, _ streams: ShellStreams) throws {
+        if isZsh {
+            guard !["path", "PATH", "fpath", "argv", "status"].contains(item.name) || item.list == nil && item.name == "PATH" else { throw ShellUnsupported(detail: "la variabile \(item.name) di zsh") }
+            if item.list != nil { arrays.insert(item.name) } else if item.index == nil, !item.appends { arrays.remove(item.name) } else if arrays.contains(item.name), item.index == nil { throw ShellUnsupported(detail: "+= di zsh su un elenco") }
+        }
         if let list = item.list { try set(item.name, (item.appends ? variables[item.name] ?? [] : []) + (try list.flatMap { try fields($0, streams) })); return }
         let text = try string(item.value, streams)
         var values = variables[item.name] ?? []
-        let index = try item.index.map { Int(try arithmetic(try string($0, streams), streams)) } ?? 0
+        let index = try item.index.map { Int(try arithmetic(try string($0, streams), streams)) - (isZsh ? 1 : 0) } ?? 0
         guard index >= 0, index <= values.count else { throw ShellUnsupported(detail: "un elenco con posizioni vuote") }
         let result = (item.appends && index < values.count ? values[index] : "") + text
         if index < values.count { values[index] = result } else { values.append(result) }
@@ -326,7 +345,11 @@ final class ShellInterpreter {
         var result: [String] = []
         for word in Self.alternatives(word) {
             for field in try split(word, streams) {
+                // Il comando `[` non è un modello.
+                if isZsh, field.text == "[" { result.append("["); continue }
+                if isZsh, field.isPattern, field.pattern.contains("**") { throw ShellUnsupported(detail: "i nomi di file con ** di zsh") }
                 let found = field.isPattern ? files.glob(field.pattern, in: folder) : []
+                if isZsh, field.isPattern, found.isEmpty { streams.error.write("\(name): no matches found: \(field.text)\n"); throw Flow.exit(1) }
                 result += found.isEmpty ? [field.text] : found
             }
         }
@@ -380,6 +403,7 @@ final class ShellInterpreter {
             }
             finish()
         }
+        if isZsh { try checkZsh(word) }
         for (index, part) in word.parts.enumerated() {
             switch part {
             case .text(var text, let quoted):
@@ -392,11 +416,30 @@ final class ShellInterpreter {
                 }
             case .parameter(let parameter) where Self.isList(part):
                 for (index, value) in try list(parameter, streams).enumerated() { if index > 0, let field = current { done.append(field); current = nil }; addSplit(value) }
+            case .parameter(let parameter) where isZsh:
+                if parameter.index == nil, !parameter.isLength, parameter.operation.isEmpty, arrays.contains(parameter.name) { addList((variables[parameter.name] ?? []).filter { !$0.isEmpty }) } else {
+                    let text = try text(of: part, streams)
+                    if !text.isEmpty { add(text, quoted: true) }
+                }
             default: addSplit(try text(of: part, streams))
             }
         }
         if let current { done.append(current) }
         return done
+    }
+
+    /// Scritture che zsh legge a modo suo.
+    private func checkZsh(_ word: ShellWord) throws {
+        if case .text(let text, false)? = word.parts.first, text.hasPrefix("="), text.count > 1 { throw ShellUnsupported(detail: "\(text) di zsh") }
+        func check(_ parts: [ShellWord.Part]) throws {
+            for (index, part) in parts.enumerated() {
+                if case .quoted(let inner) = part { try check(inner) }
+                guard case .parameter(let item) = part, item.index == nil else { continue }
+                if ["status", "argv", "pipestatus", "path", "ZSH_VERSION", "BASH_SOURCE"].contains(item.name) { throw ShellUnsupported(detail: "la variabile \(item.name) di zsh") }
+                if index + 1 < parts.count, case .text(let text, _) = parts[index + 1], text.hasPrefix("[") || text.hasPrefix(":") && text.dropFirst().first.map { "htreaAlu".contains($0) } ?? false { throw ShellUnsupported(detail: "$\(item.name)\(text) di zsh") }
+            }
+        }
+        try check(word.parts)
     }
 
     private static func isList(_ part: ShellWord.Part) -> Bool {
@@ -423,6 +466,7 @@ final class ShellInterpreter {
     /// Il testo di una parola senza dividerla, come nelle assegnazioni.
     func string(_ word: ShellWord, _ streams: ShellStreams) throws -> String {
         var out = ""
+        if isZsh { try checkZsh(word) }
         for (index, part) in word.parts.enumerated() {
             if index == 0, case .text(let text, false) = part, text == "~" || text.hasPrefix("~/") { out += (value("HOME") ?? "~") + text.dropFirst(); continue }
             if case .quoted(let inner) = part { for part in inner { out += try text(of: part, streams) } } else { out += try text(of: part, streams) }
@@ -472,9 +516,14 @@ final class ShellInterpreter {
                 switch index {
                 case .all, .joined: if item.isLength { return String(values.count) }; found = values.isEmpty ? nil : values.joined(separator: " ")
                 case .at(let word):
-                    let position = Int(try arithmetic(try string(word, streams), streams)), real = position < 0 ? values.count + position : position
+                    let position = Int(try arithmetic(try string(word, streams), streams)), real = position < 0 ? values.count + position : isZsh ? position - 1 : position
                     found = values.indices.contains(real) ? values[real] : nil
                 }
+            } else if isZsh, arrays.contains(item.name) {
+                let values = variables[item.name] ?? []
+                if item.isLength { return String(values.count) }
+                guard item.operation.isEmpty else { throw ShellUnsupported(detail: "${\(item.name)\(item.operation)…} di zsh su un elenco") }
+                found = values.joined(separator: " ")
             } else { found = variables[item.name]?.first }
         }
         if item.isLength { return String((item.name == "@" || item.name == "*" ? arguments.count : found?.count) ?? 0) }
@@ -524,6 +573,22 @@ final class ShellInterpreter {
                 if item.operation != "//" || rest == text.endIndex { break }
             }
             return out + text[rest...]
+        case ":" where isZsh && item.argument.bare?.first?.isLetter ?? false:
+            var out = text
+            for letter in ([item.argument] + (item.second.map { [$0] } ?? [])).flatMap({ ($0.bare ?? "?").components(separatedBy: ":") }) {
+                let path = out as NSString
+                switch letter {
+                case "h": out = path.contains("/") ? path.deletingLastPathComponent : "."
+                case "t": out = path.lastPathComponent
+                case "r": out = path.deletingPathExtension
+                case "e": out = path.pathExtension
+                case "a", "A": out = url(out).path
+                case "l": out = out.lowercased()
+                case "u": out = out.uppercased()
+                default: throw ShellUnsupported(detail: "${\(item.name):\(letter)} di zsh")
+                }
+            }
+            return out
         case ":":
             var start = Int(try arithmetic(try string(item.argument, streams), streams))
             if start < 0 { start = max(0, text.count + start) }
@@ -574,6 +639,7 @@ final class ShellInterpreter {
                 guard let regex = try? NSRegularExpression(pattern: try ShellRegex.extended(try string(right, streams))) else { throw ShellUnsupported(detail: "un'espressione regolare") }
                 let match = regex.firstMatch(in: left, range: NSRange(left.startIndex..., in: left))
                 variables["BASH_REMATCH"] = match.map { match in (0 ..< match.numberOfRanges).map { Range(match.range(at: $0), in: left).map { String(left[$0]) } ?? "" } }
+                if isZsh { let found = variables.removeValue(forKey: "BASH_REMATCH"); if let found { variables["MATCH"] = [found[0]]; variables["match"] = Array(found.dropFirst()); arrays.insert("match") } }
                 return match != nil
             case "<": return left < (try string(right, streams))
             case ">": return left > (try string(right, streams))
@@ -638,7 +704,7 @@ final class ShellInterpreter {
     // MARK: Comandi interni
 
     static let builtins: Set<String> = [":", "true", "false", "echo", "printf", "cd", "pwd", "export", "unset", "readonly", "local", "declare", "typeset", "shift", "set", "exit", "return", "break", "continue", "test", "[",
-                                        "read", "source", ".", "command", "which", "type", "hash", "exec", "env", "sh", "bash", "/bin/sh", "/bin/bash", "/usr/bin/env", "/usr/bin/xcrun", "sleep", "umask", "shopt", "eval", "xcrun"]
+                                        "read", "source", ".", "command", "which", "type", "hash", "exec", "env", "sh", "bash", "/bin/sh", "/bin/bash", "/usr/bin/env", "/usr/bin/xcrun", "sleep", "umask", "shopt", "eval", "xcrun", "zsh", "/bin/zsh", "setopt"]
 
     private func builtin(_ name: String, _ rest: [String], _ streams: ShellStreams) throws -> Int32 {
         func count() throws -> Int { guard let first = rest.first else { return 1 }; guard let number = Int(first), number > 0 else { throw ShellUnsupported(detail: name) }; return number }
@@ -646,8 +712,8 @@ final class ShellInterpreter {
         case ":", "true", "umask", "hash", "sleep": return 0
         case "false": return 1
         case "echo":
-            var words = rest[...], newline = true, escapes = false
-            while let first = words.first, first == "-n" || first == "-e" || first == "-ne" || first == "-en" || first == "-E" { if first.contains("n") { newline = false }; if first.contains("e") { escapes = true }; words.removeFirst() }
+            var words = rest[...], newline = true, escapes = isZsh
+            while let first = words.first, first == "-n" || first == "-e" || first == "-ne" || first == "-en" || first == "-E" { if first.contains("n") { newline = false }; if first.contains("e") { escapes = true }; if first == "-E" { escapes = false }; words.removeFirst() }
             let text = words.joined(separator: " ")
             streams.output.write((escapes ? ShellTools.unescape(text) : text) + (newline ? "\n" : ""))
             return 0
@@ -729,9 +795,18 @@ final class ShellInterpreter {
             guard rest.contains("--show-sdk-path"), let sdk = value("SDKROOT") else { throw ShellUnsupported(detail: "xcrun \(rest.first { !$0.hasPrefix("-") } ?? "")") }
             streams.output.write(sdk + "\n")
             return 0
-        case "sh", "bash", "/bin/sh", "/bin/bash":
+        case "setopt":
+            guard isZsh else { throw ShellUnsupported(detail: "setopt") }
+            let known = ["errexit": "-e", "nounset": "-u"]
+            for word in rest {
+                let option = word.lowercased().replacingOccurrences(of: "_", with: "")
+                if option == "pipefail" { watchesPipes = true } else if let flag = known[option] { try set(options: [flag]) } else { throw ShellUnsupported(detail: "setopt \(word)") }
+            }
+            return 0
+        case "sh", "bash", "/bin/sh", "/bin/bash", "zsh", "/bin/zsh":
             var words = rest[...]
             let shell = child()
+            (shell.isZsh, shell.arrays) = (name.hasSuffix("zsh"), [])
             // Uno script figlio vede solo le variabili esportate.
             shell.variables = Dictionary(uniqueKeysWithValues: environment.map { ($0, [$1]) })
             (shell.functions, shell.exitsOnError, shell.refusesUnset, shell.watchesPipes, shell.tolerance) = ([:], false, false, false, 0)
@@ -782,6 +857,7 @@ final class ShellInterpreter {
         if isCommand, !text.hasPrefix("#!"), data.prefix(4096).contains(0) { throw ShellUnsupported(detail: "il programma \((path as NSString).lastPathComponent)") }
         variables = Dictionary(uniqueKeysWithValues: environment.map { ($0, [$1]) })
         variables["PWD"] = [folder.path]
+        if text.hasPrefix("#!") { isZsh = text.prefix { $0 != "\n" }.contains("zsh"); arrays = [] }
         if isCommand { (functions, exitsOnError, refusesUnset, watchesPipes, tolerance) = ([:], false, false, false, 0) }
         name = path
         for option in text.hasPrefix("#!") ? text.prefix(while: { $0 != "\n" }).split(separator: " ").dropFirst().map(String.init).filter({ $0.hasPrefix("-") }) : [] { try set(options: [option]) }
@@ -790,7 +866,7 @@ final class ShellInterpreter {
 
     static func isShell(_ text: String) -> Bool {
         let line = text.prefix { $0 != "\n" }
-        return ["/sh", "/bash", " sh", " bash"].contains { line.contains($0) }
+        return ["/sh", "/bash", "/zsh", " sh", " bash", " zsh"].contains { line.contains($0) }
     }
 
     private func set(options: [String]) throws {

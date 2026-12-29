@@ -73,9 +73,9 @@ import Testing
     }
 
     @Test func undoesAScriptItCannotFinish() async throws {
-        let temp = try Self.project("\(Self.before)\n", "echo x > \"$CODESIGNING_FOLDER_PATH/mezzo.txt\"\ngit rev-parse HEAD", file: "Commit"), setup = try BuildTests.Setup(temp)
+        let temp = try Self.project("\(Self.before)\n", "echo x > \"$CODESIGNING_FOLDER_PATH/mezzo.txt\"\ngit fetch origin", file: "Commit"), setup = try BuildTests.Setup(temp)
         let store = PreparedStore(folder: setup.engine.root.appendingPathComponent("preparati")), output = try await setup.build(prepared: store)
-        #expect(setup.events.warnings.count == 1 && setup.events.warnings[0].contains("\"Commit\" non eseguito: qui non so eseguire il comando git"))
+        #expect(setup.events.warnings.count == 1 && setup.events.warnings[0].contains("\"Commit\" non eseguito: qui non so eseguire git fetch"))
         #expect(!FileManager.default.fileExists(atPath: output.app.appendingPathComponent("mezzo.txt").path))
         // Da adesso l'app propone di prepararlo.
         #expect(try temp.load().gaps(for: "App", binaries: nil, prepared: store).map(\.names) == [["Commit"]])

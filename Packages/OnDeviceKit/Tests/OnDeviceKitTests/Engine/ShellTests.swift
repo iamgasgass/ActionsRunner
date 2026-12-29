@@ -103,6 +103,21 @@ import Testing
     }
     #endif
 
+    #if os(macOS) || os(Linux)
+    /// Dove zsh si comporta in modo diverso dalle altre shell.
+    static let zshScripts = [
+        #"v="a  b c"; for i in $v; do echo "<$i>"; done; e=; echo $e x; for i in $(echo uno due); do echo "<$i>"; done; p="*.txt"; echo $p *.txt"#,
+        #"a=(uno "due tre" quattro); echo ${a[1]} ${a[-1]} ${#a} ${#a[@]}; for i in $a; do echo "[$i]"; done; echo "$a"; a[2]=x; a+=(y); echo ${a[@]}; b=ciao; echo ${#b}"#,
+        #"f=/a/b/c.tar.gz; echo ${f:h} ${f:t} ${f:t:r} ${f:e} ${f:h:h}; echo 'x\ty'; n=0; cat a.txt | while read l; do n=$((n+1)); done; echo $n"#,
+        #"setopt pipefail; false | true; echo $?; f() { echo $0; }; f; [[ abc1 =~ '([a-z]+)([0-9])' ]] && echo $MATCH ${match[1]}; echo niente*; echo mai"#,
+        #"set -e; x=${y:-z}; if [ "$x" = z ]; then echo ok; fi; case $x in z) echo z;; esac; echo ${x:0:1}; false; echo mai"#,
+    ]
+    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/bin/zsh")), arguments: zshScripts) func matchesZsh(_ script: String) throws {
+        let quoted = "zsh -c '" + script.replacingOccurrences(of: "'", with: "'\\''") + "'", (mine, error) = try Self.mine(quoted), real = try Self.real(quoted)
+        #expect(mine == real, "\(error)")
+    }
+    #endif
+
     /// Le modifiche restano nella cartella a parte: `mine` controlla che i file del progetto siano intatti.
     @Test func removesOnlyFromTheCopy() throws {
         let result = try Self.mine("mkdir x; cp a.txt x; rm x/a.txt a.txt; rm -r dir/sotto; rmdir x; ls; ls dir; [ -f a.txt ] || echo tolto; echo nuovo > a.txt; cat a.txt").0
@@ -111,8 +126,8 @@ import Testing
     }
 
     @Test func refusesWhatItDoesNotKnow() throws {
-        for script in ["git rev-parse HEAD", "echo a & echo b", "awk '{print}' a.txt", "python3 x.py", "swiftgen", "which swiftgen", "cp --strano a b", "cat <(ls)", "xcrun simctl list", "ls ${!x}", "select x in a; do :; done",
-                       "while true; do :; done", "sed --strano x", "a=1; a[9]=2", "touch /Users/x", "zsh -c 'echo a'"] {
+        for script in ["git clone x", "echo a & echo b", "awk '{ print | \"sort\" }' a.txt", "awk 'BEGIN { system(\"ls\") }'", "python3 x.py", "swiftgen", "which swiftgen", "cp --strano a b", "cat <(ls)", "xcrun simctl list", "ls ${!x}", "select x in a; do :; done",
+                       "while true; do :; done", "sed --strano x", "a=1; a[9]=2", "touch /Users/x", "zsh -c 'echo ${(U)a}'", "zsh -c 'a=(1 2); echo $a[1]'", "zsh -c 'print a'", "zsh -c 'ls **/*.swift'"] {
             #expect(throws: ShellUnsupported.self, "\(script)") { try Self.mine(script) }
         }
     }

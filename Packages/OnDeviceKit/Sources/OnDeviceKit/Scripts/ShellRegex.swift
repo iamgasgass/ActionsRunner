@@ -8,6 +8,33 @@ enum ShellRegex {
         return regex
     }
 
+    /// In awk `\\` e `\n` valgono anche tra parentesi quadre.
+    static func awk(_ pattern: String) throws -> NSRegularExpression {
+        var out = "", rest = Array(pattern)[...]
+        while let c = rest.popFirst() {
+            switch c {
+            case "\\":
+                guard let next = rest.popFirst() else { throw ShellUnsupported(detail: "l'espressione regolare \(pattern)") }
+                out += "ntrfv".contains(next) ? "\\\(next)" : NSRegularExpression.escapedPattern(for: String(next))
+            case "[":
+                var inner = "["
+                var isFirst = true
+                if rest.first == "^" { inner += "^"; rest.removeFirst() }
+                while let c = rest.popFirst() {
+                    if c == "]", !isFirst { break }
+                    isFirst = false
+                    if c == "\\", let next = rest.popFirst() { inner += "\\\(next)" } else if c == "[", rest.first == ":", let end = rest.firstIndex(of: "]") { inner += "[\(String(rest[rest.startIndex ..< end]))]"; rest = rest[(end + 1)...] } else if "[]&".contains(c) { inner += "\\\(c)" } else { inner.append(c) }
+                }
+                out += inner + "]"
+            case "{" where !(rest.first?.isNumber ?? false), "}" where !out.contains("{"): out += "\\\(c)"
+            case ".": out += "(?s:.)"
+            default: out.append(c)
+            }
+        }
+        guard let regex = try? NSRegularExpression(pattern: out) else { throw ShellUnsupported(detail: "l'espressione regolare \(pattern)") }
+        return regex
+    }
+
     static func extended(_ pattern: String) throws -> String {
         var out = "", rest = Array(pattern)[...]
         while let c = rest.popFirst() {

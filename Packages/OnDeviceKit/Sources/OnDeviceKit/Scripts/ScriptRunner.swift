@@ -17,9 +17,11 @@ struct BuildScript: Equatable, Sendable {
     /// Identifica lo script per ricordare se qui si riesce a eseguirlo.
     var id: String { SourceDigest.compute(files: [], salt: [name, shell, text ?? ""]) }
 
+    var isZsh: Bool { ["/bin/zsh", "/usr/bin/env zsh", "zsh"].contains(shell) }
+
     /// Il programma, se la shell e la sintassi sono tra quelle che si sanno eseguire.
     func parse() throws -> ShellNode {
-        guard ["/bin/sh", "/bin/bash", "/usr/bin/env bash", "/usr/bin/env sh", "sh", "bash"].contains(shell) else { throw ShellUnsupported(detail: shell) }
+        guard ["/bin/sh", "/bin/bash", "/usr/bin/env bash", "/usr/bin/env sh", "sh", "bash"].contains(shell) || isZsh else { throw ShellUnsupported(detail: shell) }
         guard let text else { throw ShellUnsupported(detail: "un file che non trovo") }
         return try ShellParser.parse(text)
     }
@@ -28,7 +30,7 @@ struct BuildScript: Equatable, Sendable {
 /// Esegue gli script di un progetto durante una compilazione.
 final class ScriptRunner {
     /// Da aumentare quando l'interprete impara altro: ciò che prima non riusciva va riprovato.
-    static let version = 1
+    static let version = 2
 
     private let request: BuildRequest
     private let report: ProjectBuilder.Report
@@ -124,6 +126,7 @@ final class ScriptRunner {
             files.skipped = []
             let environment = try environment(script, target: target, products: products), program = try script.parse()
             let shell = ShellInterpreter(files: files, folder: URL(fileURLWithPath: environment["SRCROOT"] ?? request.project.root.path), environment: environment)
+            shell.isZsh = script.isZsh
             let code = try shell.run(program, streams: ShellStreams(input: ShellInput(), output: output, error: output))
             log()
             guard code == 0 else { try undo(); miss(script, "è finito con l'errore \(code), vedi il log"); return false }
