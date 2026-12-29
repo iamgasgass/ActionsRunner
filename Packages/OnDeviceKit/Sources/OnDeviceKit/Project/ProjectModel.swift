@@ -65,7 +65,12 @@ public struct AppProject: Sendable {
 }
 
 public struct ProjectTarget: Sendable, Identifiable {
-    public enum Kind: Equatable, Sendable { case app, library, appExtension, other }
+    public enum Kind: Equatable, Sendable {
+        case app, library, appExtension
+        /// Non produce niente: raccoglie script da eseguire prima di chi ne dipende.
+        case aggregate
+        case other
+    }
 
     /// Un file da copiare nell'app e il suo percorso relativo nel bundle.
     struct Resource: Equatable, Sendable { let destination: String; let url: URL }
@@ -198,6 +203,13 @@ struct TargetFiles: Sendable {
     private mutating func addResource(_ url: URL, as destination: String) {
         guard !resources.contains(where: { $0.destination == destination && $0.url == url }) else { return }
         resources.append(.init(destination: destination, url: url))
+    }
+
+    /// Un file messo in una cartella precisa dell'app da una fase "Copy Files".
+    mutating func copy(_ url: URL, into folder: String, root: URL) {
+        let name = folder.isEmpty ? url.lastPathComponent : "\(folder)/\(url.lastPathComponent)"
+        guard ProjectPaths.isInside(url, root: root), !Self.binary.contains(url.pathExtension.lowercased()) else { return }
+        if ProjectPaths.isDirectory(url) { addFolder(url, as: name, root: root) } else { addResource(url, as: name) }
     }
 
     mutating func addPublicHeader(_ url: URL) { append(url, to: \.publicHeaders) }

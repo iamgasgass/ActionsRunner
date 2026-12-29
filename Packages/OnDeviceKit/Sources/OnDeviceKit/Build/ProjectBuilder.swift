@@ -178,7 +178,7 @@ public struct ProjectBuilder: Sendable {
         let used = try ([app] + request.project.extensions(of: app).filter(\.canBeCompiledHere)).flatMap { try request.project.libraries(for: $0) + [$0] }.reduce(into: [ProjectTarget]()) { list, next in if !list.contains(where: { $0.name == next.name }) { list.append(next) } }
         scripts.skipFinalScripts(of: used.filter { $0.kind == .library })
         request.original = request.project
-        request.project = try scripts.beforeCompile(used)
+        request.project = try scripts.beforeCompile(request.project.aggregates(of: used) + used)
         app = request.project.targets.first { $0.name == app.name } ?? app
         defer { scripts.remember() }
         let tools = try ToolRunner(toolchain: toolchain, logs: logs)

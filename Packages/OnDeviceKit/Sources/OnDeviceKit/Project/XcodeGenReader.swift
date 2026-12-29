@@ -29,6 +29,13 @@ struct XcodeGenReader {
             guard Self.isForIOS(target) else { continue }
             result.targets.append(try read(target, name: name))
         }
+        for (name, raw) in (spec["aggregateTargets"]?.dictionary ?? [:]).sorted(by: { $0.key < $1.key }) {
+            var target = ProjectTarget(name: name, kind: .aggregate)
+            target.settings = settings(of: raw, name: name)
+            target.dependencies = raw["targets"]?.strings ?? []
+            target.scripts = (raw["buildScripts"]?.array ?? []).map { script($0, isAfterCompile: false) }
+            result.targets.append(target)
+        }
         return result
     }
 
@@ -147,23 +154,26 @@ struct XcodeGenReader {
         for source in sources { addSource(source, to: &result, infoPlist: result.settings["INFOPLIST_FILE"]) }
         for dependency in target["dependencies"]?.array ?? [] { add(dependency, to: &result) }
         for key in ["preBuildScripts", "prebuildScripts", "postCompileScripts", "postBuildScripts", "postbuildScripts"] {
-            for script in target[key]?.array ?? [] {
-                // Con `path` lo script sta in un file, che XcodeGen copia nel progetto.
-                let file = script["path"]?.string.map { base.appendingPathComponent($0) }.flatMap { ProjectPaths.isInside($0, root: root) ? try? String(contentsOf: $0, encoding: .utf8) : nil }
-                result.scripts.append(BuildScript(name: script["name"]?.string ?? "Run Script", shell: script["shell"]?.string ?? "/bin/sh", text: script["script"]?.string ?? file, inputs: script["inputFiles"]?.strings ?? [],
-                                                  outputs: script["outputFiles"]?.strings ?? [], inputLists: script["inputFileLists"]?.strings ?? [], outputLists: script["outputFileLists"]?.strings ?? [],
-                                                  isAfterCompile: key.hasPrefix("post"), onlyInstalling: script["runOnlyWhenInstalling"]?.bool ?? false))
-            }
+            result.scripts += (target[key]?.array ?? []).map { script($0, isAfterCompile: key.hasPrefix("post")) }
         }
         for plugin in target["buildToolPlugins"]?.array ?? [] { result.plugins.append(plugin["plugin"]?.string ?? "plugin") }
         return result
+    }
+
+    private func script(_ script: Node, isAfterCompile: Bool) -> BuildScript {
+        // Con `path` lo script sta in un file, che XcodeGen copia nel progetto.
+        let file = script["path"]?.string.map { base.appendingPathComponent($0) }.flatMap { ProjectPaths.isInside($0, root: root) ? try? String(contentsOf: $0, encoding: .utf8) : nil }
+        return BuildScript(name: script["name"]?.string ?? "Run Script", shell: script["shell"]?.string ?? "/bin/sh", text: script["script"]?.string ?? file, inputs: script["inputFiles"]?.strings ?? [],
+                           outputs: script["outputFiles"]?.strings ?? [], inputLists: script["inputFileLists"]?.strings ?? [], outputLists: script["outputFileLists"]?.strings ?? [],
+                           isAfterCompile: isAfterCompile, onlyInstalling: script["runOnlyWhenInstalling"]?.bool ?? false)
     }
 
     private func addSource(_ source: Node, to target: inout ProjectTarget, infoPlist: String?) {
         guard let path = source.string ?? source["path"]?.string else { return }
         let url = base.appendingPathComponent(path).standardizedFileURL
         let phase = source["buildPhase"]?.string
-        guard phase != "none", source["buildPhase"]?.dictionary == nil, ProjectPaths.isInside(url, root: root) else { return }
+        let copy = source["buildPhase"]?["copyFiles"]
+        guard phase != "none", source["buildPhase"]?.dictionary == nil || ["wrapper", "resources"].contains(copy?["destination"]?.string), ProjectPaths.isInside(url, root: root) else { return }
         let exists = FileManager.default.fileExists(atPath: url.path), prepared = ProjectPaths.prepared(url, root: root, overlay: overlay)
         if exists { addSource(source, at: url, root: root, to: &target, infoPlist: infoPlist) }
         if let prepared, let overlay, !exists || ProjectPaths.isDirectory(url) { addSource(source, at: prepared, root: overlay, to: &target, infoPlist: infoPlist) }
@@ -179,6 +189,7 @@ struct XcodeGenReader {
         let visibility = source["headerVisibility"]?.string
         func add(_ item: URL) {
             guard phase != "headers" || TargetFiles.role(of: item) == .header else { return }
+            if let copy = source["buildPhase"]?["copyFiles"] { target.files.copy(item, into: target.settings.expand(copy["subpath"]?.string ?? ""), root: root); return }
             target.files.add(item, root: root, forceResource: isResource)
             if !flags.isEmpty, TargetFiles.role(of: item) == .native { target.files.flags[item.standardizedFileURL] = flags }
             if ["public", "private"].contains(visibility), TargetFiles.role(of: item) == .header { target.files.addPublicHeader(item) }

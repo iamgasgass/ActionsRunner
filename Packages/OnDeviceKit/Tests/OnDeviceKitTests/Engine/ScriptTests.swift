@@ -29,15 +29,17 @@ import Testing
         try TempProject([
             "project.yml": """
             {"name": "Prova", "targets": {
-              "App": {"type": "application", "platform": "iOS", "sources": ["App/App.swift", "App/Testo.swift", "App/inutile.txt", "App/Generati/Versione.swift", {"path": "App/Web", "type": "folder"}, {"path": "App/Generati/Facoltativo.swift", "optional": true}, {"path": "App/Mai.swift", "optional": true}],
+              "App": {"type": "application", "platform": "iOS", "sources": ["App/App.swift", "App/Testo.swift", "App/inutile.txt", "App/Generati/Versione.swift", {"path": "App/Web", "type": "folder"}, {"path": "App/Generati/Facoltativo.swift", "optional": true}, {"path": "App/Mai.swift", "optional": true},
+                {"path": "LICENSE", "buildPhase": {"copyFiles": {"destination": "resources", "subpath": "Note/Legali"}}}],
                 "settings": {"PRODUCT_BUNDLE_IDENTIFIER": "it.prova.app", "INFOPLIST_FILE": "App/Info.plist", "MARKETING_VERSION": "2.5"},
                 "preBuildScripts": [{"name": "Genera", "script": \(json(pre)), "outputFiles": ["$(SRCROOT)/App/Generati/Versione.swift"]}],
                 "postBuildScripts": [{"name": "\(file)", "script": \(json(post))}, {"name": "Archivio", "script": "exit 1", "runOnlyWhenInstalling": true},
                   {"name": "SwiftLint", "script": "if which swiftlint; then swiftlint; else echo manca; fi"}],
-                "dependencies": [{"target": "Widget"}]},
-              "Widget": {"type": "app-extension", "platform": "iOS", "sources": ["Widget"], "settings": {"PRODUCT_BUNDLE_IDENTIFIER": "it.prova.app.widget", "GENERATE_INFOPLIST_FILE": true}}}}
+                "dependencies": [{"target": "Widget"}, {"target": "Raccolta"}]},
+              "Widget": {"type": "app-extension", "platform": "iOS", "sources": ["Widget"], "settings": {"PRODUCT_BUNDLE_IDENTIFIER": "it.prova.app.widget", "GENERATE_INFOPLIST_FILE": true}}},
+             "aggregateTargets": {"Raccolta": {"buildScripts": [{"name": "Numero", "script": "echo 3.1 > VERSION"}]}}}
             """,
-            "App/App.swift": "@main struct App {}", "App/Testo.swift": "let testo = \"VECCHIO\"", "App/inutile.txt": "x", "App/Web/index.html": "ciao", "VERSION": "3.1\n", "LICENSE": "libera\n",
+            "App/App.swift": "@main struct App {}", "App/Testo.swift": "let testo = \"VECCHIO\"", "App/inutile.txt": "x", "App/Web/index.html": "ciao", "VERSION": "0\n", "LICENSE": "libera\n",
             "App/Info.plist": String(decoding: try PropertyListSerialization.data(fromPropertyList: ["Chiave": "vecchia"], format: .xml, options: 0), as: UTF8.self), "Widget/W.swift": "@main struct W {}",
         ])
     }
@@ -58,7 +60,7 @@ import Testing
         #expect(try text("Testo.swift") == "let testo = \"NUOVO\"\n")
 
         let files = Set(FileTree.allFiles(in: output.app).map(\.0))
-        #expect(files.isSuperset(of: ["Web/index.html", "Web/dati.json", "presto.txt", "Licenza.txt", "PlugIns/Widget.appex/Info.plist"]) && !files.contains("inutile.txt"))
+        #expect(files.isSuperset(of: ["Web/index.html", "Web/dati.json", "presto.txt", "Licenza.txt", "Note/Legali/LICENSE", "PlugIns/Widget.appex/Info.plist"]) && !files.contains("inutile.txt"))
         let info = try #require(try PropertyListSerialization.propertyList(from: Data(contentsOf: output.app.appendingPathComponent("Info.plist")), format: nil) as? [String: Any])
         #expect(info["Chiave"] as? String == "3.1" && info["Aggiunta"] as? String == "si" && output.version == "2.5 (77)")
         // Il progetto dell'utente è rimasto com'era.
@@ -92,13 +94,17 @@ import Testing
         { objects = {
           P = {isa = PBXProject; targets = (T); mainGroup = G; };
           G = {isa = PBXGroup; children = (); sourceTree = "<group>"; };
-          T = {isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application"; buildPhases = (S1, C, S2); };
+          T = {isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application"; buildPhases = (S1, C, F, S2); };
+          F = {isa = PBXCopyFilesBuildPhase; dstPath = "Dati/$(TARGET_NAME)"; dstSubfolderSpec = 7; files = (B); };
+          B = {isa = PBXBuildFile; fileRef = R; };
+          R = {isa = PBXFileReference; path = nota.txt; sourceTree = "<group>"; };
           S1 = {isa = PBXShellScriptBuildPhase; name = Prima; shellPath = /bin/sh; shellScript = "echo \\"a\\"\\nexit 0\\n"; inputPaths = ("$(SRCROOT)/x"); outputPaths = (); };
           C = {isa = PBXSourcesBuildPhase; files = (); };
           S2 = {isa = PBXShellScriptBuildPhase; shellPath = /bin/bash; shellScript = "true"; runOnlyForDeploymentPostprocessing = 1; };
         }; rootObject = P; }
-        """])
-        let scripts = try #require(try temp.load().targets.first).scripts
+        """, "nota.txt": "x"])
+        let app = try #require(try temp.load().targets.first), scripts = app.scripts
+        #expect(app.files.resources.map(\.destination) == ["Dati/App/nota.txt"])
         #expect(scripts == [BuildScript(name: "Prima", text: "echo \"a\"\nexit 0\n", inputs: ["$(SRCROOT)/x"]), BuildScript(name: "Run Script", shell: "/bin/bash", text: "true", isAfterCompile: true, onlyInstalling: true)])
     }
 }

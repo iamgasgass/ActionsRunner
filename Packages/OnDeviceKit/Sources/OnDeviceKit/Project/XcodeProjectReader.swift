@@ -37,7 +37,7 @@ struct XcodeProjectReader {
         result.packages = packages()
         result.name = projectName
         for id in project["targets"]?.strings ?? [] {
-            guard let target = objects[id], target["isa"]?.string == "PBXNativeTarget" else { continue }
+            guard let target = objects[id], ["PBXNativeTarget", "PBXAggregateTarget"].contains(target["isa"]?.string) else { continue }
             result.targets.append(read(target, id: id))
         }
         return result
@@ -47,7 +47,7 @@ struct XcodeProjectReader {
 
     private func read(_ target: Node, id: String) -> ProjectTarget {
         let name = target["name"]?.string ?? "App"
-        var result = ProjectTarget(name: name, kind: Self.kind(target["productType"]?.string))
+        var result = ProjectTarget(name: name, kind: target["isa"]?.string == "PBXAggregateTarget" ? .aggregate : Self.kind(target["productType"]?.string))
         result.isExtensionKit = target["productType"]?.string == "com.apple.product-type.extensionkit-extension"
         result.settings = settings(of: target, name: name)
         for file in [project, target].compactMap({ chosenConfiguration(of: $0)?["baseConfigurationReference"]?.string.flatMap { url(of: $0) } }) {
@@ -61,6 +61,10 @@ struct XcodeProjectReader {
             case "PBXSourcesBuildPhase": isCompiled = true; refs.forEach { add($0, to: &result, asResource: false) }
             case "PBXResourcesBuildPhase": refs.forEach { add($0, to: &result, asResource: true) }
             case "PBXHeadersBuildPhase": refs.forEach { addHeader($0, to: &result) }
+            case "PBXCopyFilesBuildPhase":
+                // Nella cartella dell'app (1) o tra le risorse (7), che su iOS è la stessa. Framework ed estensioni si inseriscono da sé.
+                guard ["1", "7"].contains(phase["dstSubfolderSpec"]?.string), !(phase["runOnlyForDeploymentPostprocessing"]?.bool ?? false) else { break }
+                for ref in refs { copy(ref, into: result.settings.expand(phase["dstPath"]?.string ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/")), of: &result) }
             case "PBXFrameworksBuildPhase": refs.forEach { link($0, to: &result) }
             case "PBXShellScriptBuildPhase":
                 result.scripts.append(BuildScript(name: phase["name"]?.string ?? "Run Script", shell: phase["shellPath"]?.string ?? "/bin/sh", text: phase["shellScript"]?.string ?? "", inputs: phase["inputPaths"]?.strings ?? [],
@@ -107,6 +111,13 @@ struct XcodeProjectReader {
                 if !asResource, let flags = buildFile["settings"]?["COMPILER_FLAGS"]?.string { target.files.flags[url.standardizedFileURL] = BuildSettings.split(flags) }
             }
         }
+    }
+
+    private func copy(_ buildFile: Node, into folder: String, of target: inout ProjectTarget) {
+        guard appliesToIOS(buildFile), let url = buildFile["fileRef"]?.string.flatMap({ url(of: $0) }), ProjectPaths.isInside(url, root: root) else { return }
+        if FileManager.default.fileExists(atPath: url.path) { target.files.copy(url, into: folder, root: root) } else if let overlay, let prepared = ProjectPaths.prepared(url, root: root, overlay: overlay) {
+            target.files.copy(prepared, into: folder, root: overlay)
+        } else { target.missing.append(url) }
     }
 
     private func addHeader(_ buildFile: Node, to target: inout ProjectTarget) {
