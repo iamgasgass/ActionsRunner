@@ -132,6 +132,17 @@ final class ShellInterpreter {
 
     // MARK: Programmi
 
+    /// Le cartelle del PATH, poi quella dei programmi installati con pip.
+    var searchPath: [URL] {
+        let packages = PythonTool.packages(files)
+        return (value("PATH") ?? "").split(separator: ":").map { url(String($0)) } + [packages, packages.appendingPathComponent("utente")].map { $0.appendingPathComponent("bin") }
+    }
+    /// Un programma del progetto o installato con pip, cercato come fa la shell.
+    private func search(_ name: String) -> URL? {
+        guard !name.contains("/"), !name.isEmpty else { return nil }
+        return searchPath.lazy.map { $0.appendingPathComponent(name) }.first { self.files.isExecutable($0) && !self.files.isFolder($0) }
+    }
+
     /// Quante shell ci sono sopra: un programma può avviarne altre.
     var depth: Int { level }
     func nest(_ level: Int) { self.level = level }
@@ -845,6 +856,7 @@ final class ShellInterpreter {
         if name.contains("/") { return files.isExecutable(url(name)) || ShellTools.isKnown(name) ? name : nil }
         if functions[name] != nil || (Self.builtins.contains(name) && name != "xcrun") { return name }
         if ShellTools.isKnown(name) { return "/usr/bin/\(name)" }
+        if let found = search(name) { return found.path }
         // Senza un controllo di stile l'app è la stessa. Per gli altri, dire che mancano cambierebbe il risultato.
         guard ShellTools.isHarmless(name) else { throw ShellUnsupported(detail: "il comando \(name)") }
         return nil
@@ -855,6 +867,7 @@ final class ShellInterpreter {
         // Uno script del progetto, riconosciuto dalla prima riga.
         if name.contains("/"), files.read(url(name)) != nil { return try child().script(name, rest, streams, isCommand: true) }
         if name.contains("/"), !files.exists(url(name)) { streams.error.write("\(self.name): \(name): No such file or directory\n"); return 127 }
+        if let found = search(name) { return try child().script(found.path, rest, streams, isCommand: true) }
         // Uno strumento che si installa a parte, o uno di Apple: non si può sapere che cosa avrebbe fatto.
         throw ShellUnsupported(detail: "il comando \((name as NSString).lastPathComponent)")
     }
@@ -862,7 +875,13 @@ final class ShellInterpreter {
     private func script(_ path: String, _ rest: [String], _ streams: ShellStreams, isCommand: Bool = false) throws -> Int32 {
         guard let data = files.read(url(path)) else { streams.error.write("\(name): \(path): No such file or directory\n"); return 127 }
         let text = String(decoding: data, as: UTF8.self)
-        if text.hasPrefix("#!"), text.prefix(while: { $0 != "\n" }).contains("python") { return try PythonTool.run([path] + rest, self, streams) }
+        // Se il percorso di Python è lungo, pip passa da sh: `#!/bin/sh`, poi una riga `'''exec' …` che per Python è un testo.
+        if text.hasPrefix("#!"), text.prefix(while: { $0 != "\n" }).contains("python") || text.hasPrefix("#!/bin/sh\n'''exec'") {
+            let venv = PythonTool.environment(of: url(path), files)
+            // Al posto di `python3` in un ambiente virtuale c'è un file con questa sola riga.
+            if text.hasPrefix("#!odk-python") { return try PythonTool.run(rest, self, streams, venv: venv) }
+            return try venv.map { try PythonTool.run([path] + rest, self, streams, venv: $0) } ?? PythonTool.run([path] + rest, self, streams)
+        }
         if text.hasPrefix("#!"), !Self.isShell(text) { throw ShellUnsupported(detail: "uno script in un altro linguaggio (\((path as NSString).lastPathComponent))") }
         if isCommand, !text.hasPrefix("#!"), data.prefix(4096).contains(0) { throw ShellUnsupported(detail: "il programma \((path as NSString).lastPathComponent)") }
         variables = Dictionary(uniqueKeysWithValues: environment.map { ($0, [$1]) })

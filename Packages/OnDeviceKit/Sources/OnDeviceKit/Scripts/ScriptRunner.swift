@@ -34,7 +34,7 @@ struct BuildScript: Equatable, Sendable {
 /// Esegue gli script di un progetto durante una compilazione.
 final class ScriptRunner {
     /// Da aumentare quando l'interprete impara altro: ciò che prima non riusciva va riprovato.
-    static let version = 3
+    static let version = 4
 
     private let request: BuildRequest
     private let report: ProjectBuilder.Report
@@ -51,6 +51,7 @@ final class ScriptRunner {
         folder = work.appendingPathComponent("scripts", isDirectory: true)
         try? fm.removeItem(at: folder)
         files = ShellFiles(root: request.project.root, shadow: folder.appendingPathComponent("files", isDirectory: true), overlay: request.project.overlay, writable: [], temporary: folder.appendingPathComponent("tmp", isDirectory: true))
+        files.pythonSteps = request.project.workflow?.pythonPackages(in: request.project.root) ?? []
         for name in ["files", "tmp"] { try fm.createDirectory(at: folder.appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true) }
     }
 

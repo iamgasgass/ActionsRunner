@@ -216,7 +216,8 @@ interni e pacchetti Swift, locali o su GitHub (versione, branch o commit complet
 | Modelli Core ML (`.mlmodel`, `.mlpackage`), con la classe generata | sì |
 | Azioni di Comandi Rapidi e App Shortcuts | sì; se una usa qualcosa che il motore non sa descrivere, l'app lo dice e propone GitHub |
 | Script di build (sh e bash) | sì, con i comandi più usati (`cp`, `sed`, `grep`, `find`, `PlistBuddy`, `plutil`, `awk`, `git` in lettura, …); se uno usa altro, l'app lo dice e propone GitHub |
-| Script e comandi `python3` | sì, con Python 3.14 e la sua libreria standard inclusi nell'app; senza connessioni a Internet, pacchetti di `pip` e moduli che avviano processi (`multiprocessing`) |
+| Script e comandi `python3` | sì, con Python 3.14 e la sua libreria standard inclusi nell'app, connessioni a Internet (`https`) e `multiprocessing` |
+| Pacchetti di Python (`pip install`, `requirements.txt`, `python3 -m venv`, quelli installati dal workflow) | sì, se sono scritti tutti in Python; quelli con codice nativo (`numpy`, `Pillow`) no: iOS non carica librerie non firmate con l'app |
 | Interfacce `.xib` | sì, per gli elementi più usati; se una ha qualcosa che il motore non sa tradurre, l'app lo dice e propone GitHub |
 | Storyboard, app per Apple Watch | sì, dopo la preparazione su GitHub |
 | C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |

@@ -17,6 +17,8 @@ final class ShellFiles {
     var undefined = Set<String>()
     /// Comandi che non cambiano l'app, saltati.
     var skipped = Set<String>()
+    /// I comandi con cui il workflow installa pacchetti di Python.
+    var pythonSteps: [String] = []
     private let fm = FileManager.default
 
     init(root: URL, shadow: URL, overlay: URL? = nil, writable: [URL], temporary: URL) { self.root = root; self.shadow = shadow; self.overlay = overlay; self.writable = writable; self.temporary = temporary }

@@ -10,21 +10,55 @@ enum PythonTool {
         return path.lastPathComponent.range(of: #"\Apython(3(\.\d+)?)?\z"#, options: .regularExpression) != nil
     }
 
+    static func isPip(_ name: String) -> Bool { name.range(of: #"\A(/usr(/local)?/bin/|/opt/homebrew/bin/)?pip(3(\.\d+)?)?\z"#, options: .regularExpression) != nil }
+
+    /// I pacchetti installati durante questa compilazione.
+    static func packages(_ files: ShellFiles) -> URL { files.temporaryFolder.appendingPathComponent("python-pacchetti", isDirectory: true) }
+
+    /// L'ambiente virtuale a cui appartiene un programma nella sua cartella `bin`.
+    static func environment(of program: URL, _ files: ShellFiles) -> URL? {
+        let folder = program.deletingLastPathComponent().deletingLastPathComponent()
+        return files.exists(folder.appendingPathComponent("pyvenv.cfg")) ? folder : nil
+    }
+
+    static func pip(_ arguments: [String], _ shell: ShellInterpreter, _ streams: ShellStreams) throws -> Int32 { try run(["-m", "pip"] + arguments, shell, streams) }
+    static func run(_ arguments: [String], _ shell: ShellInterpreter, _ streams: ShellStreams) throws -> Int32 {
+        // Con `source .venv/bin/activate` l'ambiente è il primo del PATH.
+        try run(arguments, shell, streams, venv: shell.searchPath.lazy.compactMap { environment(of: $0.appendingPathComponent("python3"), shell.files) }.first)
+    }
+
+    static func run(_ arguments: [String], _ shell: ShellInterpreter, _ streams: ShellStreams, venv: URL?) throws -> Int32 {
+        do { return try execute(arguments, shell, streams, venv: venv) } catch let error as MissingModule {
+            // Il workflow del progetto può installare dei pacchetti prima di compilare: qui si fa solo se servono.
+            let steps = shell.files.pythonSteps
+            shell.files.pythonSteps = []
+            guard !shell.files.isDirect, !steps.isEmpty else { throw ShellUnsupported(detail: "il modulo Python \(error.name), che va installato con pip") }
+            for step in steps { _ = try shell.child(["/bin/sh", "-c", step], ShellStreams(input: ShellInput(), output: streams.output, error: streams.error)) }
+            do { return try execute(arguments, shell, streams, venv: venv) } catch let error as MissingModule { throw ShellUnsupported(detail: "il modulo Python \(error.name), che va installato con pip") }
+        }
+    }
+
+    private struct MissingModule: Error { let name: String }
+
     /// Ciò che serve a rispondere a Python mentre gira.
     private final class Session {
         let files: ShellFiles
-        let maps: (_ text: String) -> String
         let level: Int
-        var problem: String?
-        init(files: ShellFiles, level: Int, maps: @escaping (String) -> String) { self.files = files; self.level = level; self.maps = maps }
+        var problem: String?, missing: String?
+        init(files: ShellFiles, level: Int) { self.files = files; self.level = level }
 
         func answer(_ request: [String: Any]) -> [String: Any] {
+            // Mentre pip lavora, un compilatore che manca è normale: il pacchetto ripiega su Python.
+            let isInstalling = request["installing"] as? Bool == true
             func refuse(_ detail: String) -> [String: Any] { problem = problem ?? detail; return ["unsupported": detail] }
             switch request["kind"] as? String {
             case "unsupported": return refuse("\(request["name"] as? String ?? "un comando") in un programma Python")
+            case "module":
+                missing = missing ?? request["name"] as? String ?? ""
+                return ["unsupported": "modulo"]
             case "which":
-                let output = ShellOutput(), name = request["name"] as? String ?? "", shell = ShellInterpreter(files: files, folder: files.root, environment: [:])
-                do { return try shell.child(["which", name], ShellStreams(input: ShellInput(), output: output, error: ShellOutput())) == 0 ? ["path": String(decoding: output.data, as: UTF8.self).trimmingCharacters(in: .newlines)] : [:] } catch { return refuse(Self.detail(error)) }
+                let output = ShellOutput(), name = request["name"] as? String ?? "", shell = ShellInterpreter(files: files, folder: files.root, environment: ["PATH": request["path"] as? String ?? ""])
+                do { return try shell.child(["which", name], ShellStreams(input: ShellInput(), output: output, error: ShellOutput())) == 0 ? ["path": String(decoding: output.data, as: UTF8.self).trimmingCharacters(in: .newlines)] : [:] } catch { return isInstalling ? [:] : refuse(Self.detail(error)) }
             case "run":
                 guard let words = request["words"] as? [String], let first = words.first else { return refuse("un comando vuoto") }
                 let environment = request["environment"] as? [String: String] ?? [:], output = ShellOutput(), error = request["merged"] as? Bool == true ? output : ShellOutput()
@@ -35,14 +69,14 @@ enum PythonTool {
                     let code = try request["shell"] as? Bool == true ? shell.child(["/bin/sh", "-c", first] + ["sh"] + words.dropFirst(), streams) : shell.child(words, streams)
                     if code == 127, request["shell"] as? Bool != true, first.contains("/"), !files.exists(URL(fileURLWithPath: first, relativeTo: shell.folder)) { return ["missing": first] }
                     return ["code": Int(code), "output": output.data.base64EncodedString(), "error": error === output ? "" : error.data.base64EncodedString()]
-                } catch { return refuse(Self.detail(error)) }
+                } catch { return isInstalling ? ["missing": first] : refuse(Self.detail(error)) }
             default: return refuse("una richiesta di Python")
             }
         }
         private static func detail(_ error: Error) -> String { (error as? ShellUnsupported)?.detail ?? OnDeviceError.describe(error) }
     }
 
-    static func run(_ arguments: [String], _ shell: ShellInterpreter, _ streams: ShellStreams) throws -> Int32 {
+    private static func execute(_ arguments: [String], _ shell: ShellInterpreter, _ streams: ShellStreams, venv: URL?) throws -> Int32 {
         guard PythonRuntime.isAvailable else { throw ShellUnsupported(detail: "il comando python3") }
         // MARK: Opzioni
         var words = arguments[...], kind = "input", name = "-", text = ""
@@ -61,7 +95,7 @@ enum PythonTool {
             if word == "-W" || word == "-X" { words = words.dropFirst(); continue }
             guard word.dropFirst().allSatisfy({ "uBIEsSObP".contains($0) }) || word.hasPrefix("-W") || word.hasPrefix("-X") else { throw ShellUnsupported(detail: "python3 \(word)") }
         }
-        guard kind != "module" || !["pip", "venv", "ensurepip"].contains(name) else { throw ShellUnsupported(detail: "python3 -m \(name)") }
+        let functions = try PythonRuntime.functions()
 
         // MARK: Copia del progetto
         let fm = FileManager.default, base = shell.files.temporaryFolder.appendingPathComponent("python-\(UUID().uuidString)", isDirectory: true)
@@ -88,11 +122,15 @@ enum PythonTool {
         // Da uno script si riceve il programma stesso, che si consuma per intero.
         try Data(inside(String(decoding: streams.input.remaining, as: UTF8.self)).utf8).write(to: input)
         for file in Set([output, errors]) { try Data().write(to: file) }
-        let content: [String: Any] = ["folder": inside(shell.folder.path), "environment": environment, "kind": kind, "name": kind == "file" ? inside(name) : name, "arguments": words.map(inside), "text": inside(text), "input": input.path, "output": output.path, "error": errors.path]
+        // Un programma non ha motivo di leggere il resto dei dati dell'app.
+        let own = [base, copy, shell.files.temporaryFolder, functions.support] + shell.files.writable, allowed = own.map(\.path) + functions.own + [environment["SDKROOT"] ?? base.path]
+        try fm.createDirectory(at: functions.support, withIntermediateDirectories: true)
+        var content: [String: Any] = ["folder": inside(shell.folder.path), "environment": environment, "kind": kind, "name": kind == "file" ? inside(name) : name, "arguments": words.map(inside), "text": inside(text), "input": input.path, "output": output.path, "error": errors.path,
+                                      "home": NSHomeDirectory(), "allowed": allowed, "prefix": packages(shell.files).path, "support": functions.support.path, "shared": shell.files.temporaryFolder.path]
+        if let venv { content["venv"] = inside(venv.path) }
         try JSONSerialization.data(withJSONObject: content).write(to: request)
 
-        let session = Session(files: isDirect ? shell.files : ShellFiles(copyOf: shell.files, at: copy), level: shell.depth, maps: { $0 })
-        let functions = try PythonRuntime.functions(), box = Unmanaged.passRetained(session)
+        let session = Session(files: isDirect ? shell.files : ShellFiles(copyOf: shell.files, at: copy), level: shell.depth), box = Unmanaged.passRetained(session)
         defer { box.release() }
         func call() -> Int32 {
             functions.run(functions.standard, request.path, { context, text in
@@ -105,10 +143,16 @@ enum PythonTool {
         let code: Int32
         if isDirect { code = call() } else { code = try PythonThread.run(call, interrupt: functions.interrupt) }
 
+        if let name = session.missing { throw MissingModule(name: name) }
         for (file, stream) in [(output, streams.output)] + (errors == output ? [] : [(errors, streams.error)]) { stream.write(outside((try? Data(contentsOf: file)) ?? Data())) }
         if let position = (try? String(contentsOf: URL(fileURLWithPath: input.path + ".letto"), encoding: .utf8)).flatMap({ Int($0) }), position > 0 { _ = streams.input.readAll() }
         if let problem = session.problem { throw ShellUnsupported(detail: problem) }
         guard code >= 0 else { throw ShellUnsupported(detail: "python3, che non parte") }
+        if !isDirect, code != 0, kind == "module", name == "pip", words.contains("install") {
+            let lines = String(decoding: ((try? Data(contentsOf: errors)) ?? Data()) + ((try? Data(contentsOf: output)) ?? Data()), as: UTF8.self).split(separator: "\n")
+            let reason = lines.last { $0.hasPrefix("ERROR:") }.map { ": " + $0.dropFirst(6).trimmingCharacters(in: .whitespaces) } ?? ""
+            throw ShellUnsupported(detail: "pip \(words.joined(separator: " "))\(reason). Su iOS si installano solo pacchetti scritti tutti in Python")
+        }
         if !isDirect { try shell.files.absorb(copy, before: before, transform: outside) }
         return code
     }
@@ -116,22 +160,40 @@ enum PythonTool {
 
 /// Il thread di Python: ha bisogno di più spazio di quelli normali, ed è uno solo.
 private enum PythonThread {
-    private static let turn = NSLock()
+    private final class State: @unchecked Sendable { var code: Int32 = -1 }
+    private static let turn = NSCondition()
+    nonisolated(unsafe) private static var isBusy = false
 
     static func run(_ work: @escaping () -> Int32, interrupt: () -> Void) throws -> Int32 {
         turn.lock()
-        defer { turn.unlock() }
-        let done = DispatchSemaphore(value: 0), result = Result()
-        let thread = Thread { result.code = work(); done.signal() }
+        // Una compilazione annullata può aver lasciato un programma che sta ancora finendo.
+        let limit = Date().addingTimeInterval(20)
+        while isBusy { if Task.isCancelled { turn.unlock(); throw CancellationError() }; guard turn.wait(until: min(limit, Date().addingTimeInterval(0.25))) || Date() < limit else { turn.unlock(); throw ShellUnsupported(detail: "python3 finché non riapri l'app: un programma di prima non si è fermato") } }
+        isBusy = true
+        turn.unlock()
+        let done = DispatchSemaphore(value: 0), result = State()
+        let thread = Thread {
+            result.code = work()
+            turn.lock()
+            isBusy = false
+            turn.broadcast()
+            turn.unlock()
+            done.signal()
+        }
         thread.stackSize = 32 << 20
         thread.name = "python"
         thread.start()
-        var isStopped = false
-        while done.wait(timeout: .now() + 0.25) == .timedOut { if Task.isCancelled { isStopped = true; interrupt() } }
-        if isStopped { throw CancellationError() }
+        var stopped: Date?
+        while done.wait(timeout: .now() + 0.25) == .timedOut {
+            guard Task.isCancelled else { continue }
+            interrupt()
+            // Chi aspetta la rete può non accorgersene subito: non si fa aspettare chi ha premuto Interrompi.
+            if let stopped, Date().timeIntervalSince(stopped) > 5 { throw CancellationError() }
+            stopped = stopped ?? Date()
+        }
+        if stopped != nil { throw CancellationError() }
         return result.code
     }
-    private final class Result: @unchecked Sendable { var code: Int32 = -1 }
 }
 
 extension ShellFiles {

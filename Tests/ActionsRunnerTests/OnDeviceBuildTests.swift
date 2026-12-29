@@ -70,7 +70,9 @@ final class OnDeviceBuildTests: XCTestCase {
                   set -e
                   mkdir -p Generati
                   echo "enum Versione { nonisolated static let testo = \\"$CONFIGURATION\\" }" > Generati/Versione.swift
-                  python3 Strumenti/genera.py App/dati.json Generati/Python.swift
+                  python3 -m venv .venv
+                  .venv/bin/python3 -m pip install -q six==1.16.0
+                  .venv/bin/python3 Strumenti/genera.py App/dati.json Generati/Python.swift
             postBuildScripts:
               - name: Numero
                 script: |
@@ -243,13 +245,17 @@ final class OnDeviceBuildTests: XCTestCase {
         try write("App/dati.json", "{}")
         try write("Strumenti/raddoppia.py", "def doppio(x): return x * 2\n")
         try write("Strumenti/genera.py", """
-        import json, subprocess, sys
+        import json, multiprocessing, six, subprocess, sys, urllib.request
         from raddoppia import doppio
-        assert json.load(open(sys.argv[1])) == {}
-        righe = subprocess.run("printf 'a\\\\nb\\\\n' | grep -c .", shell=True, capture_output=True, text=True, check=True).stdout.strip()
-        with open(sys.argv[2], "w") as file:
-            file.write(f'enum DaPython {{ nonisolated static let valori = {[doppio(x) for x in (1, 2, 3)]}, righe = "{righe}" }}\\n')
-        print("creato", sys.argv[2])
+        if __name__ == "__main__":
+            assert json.load(open(sys.argv[1])) == {} and six.PY3
+            assert urllib.request.urlopen("https://pypi.org/simple/six/", timeout=60).status == 200
+            with multiprocessing.Pool(2) as processi:
+                valori = processi.map(doppio, (1, 2, 3))
+            righe = subprocess.run("printf 'a\\\\nb\\\\n' | grep -c .", shell=True, capture_output=True, text=True, check=True).stdout.strip()
+            with open(sys.argv[2], "w") as file:
+                file.write(f'enum DaPython {{ nonisolated static let valori = {valori}, righe = "{righe}" }}\\n')
+            print("creato", sys.argv[2])
         """)
         try write("App/Scheda.xib", """
         <?xml version="1.0" encoding="UTF-8"?>

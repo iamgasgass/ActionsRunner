@@ -12,14 +12,24 @@ class Stopped(BaseException):
 
 
 def host(**request):
-    answer = json.loads(_odk_host.call(json.dumps(request)))
+    answer = json.loads(_odk_host.call(json.dumps(dict(request, installing=in_pip()))))
     if "unsupported" in answer:
         raise Stopped(answer["unsupported"])
     return answer
 
 
+INSTALLING = False
+
+
+def in_pip():
+    """Vero in pip e in ciò che avvia: lì un compilatore che manca è normale, e il pacchetto ripiega su Python."""
+    return INSTALLING or "PIP_BUILD_TRACKER" in os.environ
+
+
 def unsupported(name):
     def call(*_, **__):
+        if in_pip():
+            raise OSError(78, "Function not implemented", name)
         host(kind="unsupported", name=name)
     return call
 
@@ -195,44 +205,151 @@ def patch_subprocess():
 
 
 def patch_modules():
-    """Ciò che sul Mac c'è e qui no: chi lo usa riceve una spiegazione, chi lo importa soltanto non se ne accorge."""
+    """Sostituisce i moduli che su iOS non ci sono, e ritocca quelli che contano su un altro processo."""
     import importlib.abc, importlib.machinery, types
-    proxy = types.ModuleType("_scproxy")
-    proxy._get_proxy_settings = proxy._get_proxies = lambda: {}
-    sys.modules["_scproxy"] = proxy
+    import _odk_pacchetti as packages, _odk_processi as processes
+    fakes = dict(processes.MODULES, _scproxy=dict(_get_proxy_settings=dict, _get_proxies=dict))
+
+    class Fake(importlib.abc.Loader):
+        def __init__(self, content):
+            self.content = content
+
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            module.__dict__.update(self.content)
+
+    class After(importlib.abc.Loader):
+        """Il caricatore normale, con qualcosa da fare subito dopo."""
+        def __init__(self, loader, fix):
+            self.loader, self.fix = loader, fix
+
+        def __getattr__(self, name):
+            return getattr(self.loader, name)
+
+        def create_module(self, spec):
+            return self.loader.create_module(spec)
+
+        def exec_module(self, module):
+            module.__spec__.loader = module.__loader__ = self.loader
+            self.loader.exec_module(module)
+            self.fix(module)
 
     class Finder(importlib.abc.MetaPathFinder):
         def find_spec(self, name, path, target=None):
-            if name != "urllib.request" or path is None:
-                return None
-            sys.meta_path.remove(self)
-            spec = importlib.machinery.PathFinder.find_spec(name, path)
-            execute_module = spec.loader.exec_module
-
-            def exec_module(module):
-                # Il caricatore è lo stesso per tutta la cartella: da qui in poi torna quello di prima.
-                del spec.loader.exec_module
-                execute_module(module)
-                original = module.OpenerDirector.open
-
-                def open_address(self, address, *a, **k):
-                    text = address if isinstance(address, str) else address.full_url
-                    if not text.startswith(("file:", "data:")):
-                        host(kind="unsupported", name="una connessione a Internet")
-                    return original(self, address, *a, **k)
-
-                module.OpenerDirector.open = open_address
-
-            spec.loader.exec_module = exec_module
-            return spec
+            content = fakes.get(name) or packages.fake(name)
+            if content is not None:
+                return importlib.machinery.ModuleSpec(name, Fake(content))
+            fix = processes.AFTER.get(name) or packages.after(name)
+            if fix is not None:
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if spec is not None and spec.loader is not None:
+                    spec.loader = After(spec.loader, fix)
+                return spec
+            if name == "pip" and importlib.machinery.PathFinder.find_spec(name, path) is None:
+                packages.prepare_pip(REQUEST)
+            return None
 
     sys.meta_path.insert(0, Finder())
+
+
+def patch_signals():
+    """I segnali sono di tutta l'app: un programma può scegliere che cosa farne, ma senza toccarli davvero."""
+    import signal, time
+    import _odk_processi as processes
+    handlers = {}
+
+    def set_handler(number, handler):
+        old = handlers.get(number, signal.default_int_handler if number == signal.SIGINT else signal.SIG_DFL)
+        handlers[number] = handler
+        return old
+
+    signal.signal = set_handler
+    signal.getsignal = lambda number: handlers.get(number, signal.default_int_handler if number == signal.SIGINT else signal.SIG_DFL)
+    signal.set_wakeup_fd = lambda fd, **_: -1
+    signal.siginterrupt = lambda *_: None
+    for name in ("alarm", "setitimer", "pause", "sigwait", "pthread_kill"):
+        setattr(signal, name, unsupported("signal." + name))
+
+    def send(number):
+        handler = signal.getsignal(number)
+        if callable(handler):
+            handler(number, sys._getframe(1))
+        elif handler == signal.SIG_DFL and number not in (0, signal.SIGCHLD, signal.SIGWINCH, signal.SIGURG, signal.SIGCONT, signal.SIGPIPE):
+            raise SystemExit(128 + number)
+
+    def kill(pid, number):
+        if pid in (os.getpid(), 0):
+            return send(number)
+        for thread in processes.runners:
+            if thread.name == f"processo-{pid}" and thread.is_alive():
+                if number:
+                    processes._odk_host.stop(pid)
+                return
+        raise ProcessLookupError(3, "No such process")
+
+    signal.raise_signal = send
+    os.kill, os.killpg = kill, unsupported("os.killpg")
+    time.sleep = processes.sleep
+
+
+class Quit(BaseException):
+    """`os._exit`: finisce subito, ma senza chiudere l'app."""
+
+
+def protect(request):
+    """Un programma del progetto non ha motivo di leggere i dati di quest'app, soprattutto se può usare Internet."""
+    real = os.path.realpath
+    home = real(request["home"]) + "/"
+    allowed = tuple(real(p) + "/" for p in request["allowed"])
+
+    def check(path):
+        if isinstance(path, (str, bytes, os.PathLike)):
+            full = real(os.fsdecode(path)) + "/"
+            if full.startswith(home) and not full.startswith(allowed) and not any(a.startswith(full) for a in allowed):
+                raise PermissionError(1, "Operation not permitted", os.fsdecode(path))
+
+    one = {"open", "os.listdir", "os.scandir", "os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.truncate", "os.utime", "shutil.rmtree"}
+    two = {"os.rename", "os.link", "os.symlink"}
+
+    def hook(event, arguments):
+        if event in one:
+            check(arguments[0])
+        elif event in two:
+            check(arguments[0])
+            check(arguments[1])
+
+    sys.addaudithook(hook)
 
 
 def patch_system(request):
     patch_modules()
     patch_subprocess()
-    import shutil
+    patch_signals()
+    import shutil, threading
+    import _odk_processi as processes
+
+    def leave(code=0):
+        global QUIT
+        QUIT = code & 255
+        if threading.current_thread() is not threading.main_thread():
+            processes._odk_host.stop(request.get("pid", 0))
+            raise SystemExit
+
+        # Nessun `except` o `finally` del programma deve poter continuare: la prima riga di ognuno solleva di nuovo.
+        def again(code, line):
+            if code is not start.__code__ and code is not leave.__code__:
+                raise Quit
+
+        watch = sys.monitoring
+        watch.use_tool_id(4, "uscita")
+        watch.register_callback(4, watch.events.LINE, again)
+        watch.set_events(4, watch.events.LINE)
+        raise Quit
+
+    os._exit = leave
+    os.abort = lambda: leave(134)
 
     def system(command):
         code, output, error = execute(command, True, b"", None, None, MERGED)
@@ -262,7 +379,7 @@ def patch_system(request):
 
     def which(command, mode=os.F_OK | os.X_OK, path=None):
         found = original(command, mode, path)
-        return found if found or os.path.dirname(command) else host(kind="which", name=command).get("path")
+        return found if found or os.path.dirname(command) else host(kind="which", name=command, path=os.environ.get("PATH", "")).get("path")
 
     shutil.which = which
 
@@ -289,58 +406,106 @@ def exit_code(value):
     return 1
 
 
+REQUEST = {}
+QUIT = None
+
+
+def run(request, main):
+    """Il programma chiesto. Restituisce il suo codice di uscita."""
+    import _odk_pacchetti as packages
+    kind, name, arguments = request["kind"], request["name"], request["arguments"]
+    if kind == "process":
+        import _odk_processi as processes
+        return processes.child(request)
+    if kind == "module":
+        if name == "ensurepip":
+            return 0
+        sys.argv = [name, *arguments]
+        if name == "venv":
+            return packages.make_venv(arguments)
+        import runpy
+        sys.path.insert(0, os.getcwd())
+        if name.split(".")[0] == "pip":
+            packages.prepare_pip(request)
+        runpy._run_module_as_main(name)
+        return 0
+    if kind == "file":
+        sys.argv = [name, *arguments]
+        target = os.path.join(name, "__main__.py") if os.path.isdir(name) else name
+        sys.path.insert(0, name if os.path.isdir(name) else os.path.dirname(os.path.realpath(name)))
+        main.__file__ = target
+        with open(target, "rb") as file:
+            source = file.read()
+        name = target
+    else:
+        sys.argv = ["-c" if kind == "text" else "-", *arguments]
+        source = request["text"] if kind == "text" else sys.stdin.buffer.read()
+        name = "<string>" if kind == "text" else "<stdin>"
+        sys.path.insert(0, "")
+    exec(compile(source, name, "exec", dont_inherit=True), main.__dict__)
+    return 0
+
+
+def finish():
+    """Ciò che Python fa alla fine di un programma, qui prima che l'interprete si chiuda."""
+    import atexit, threading
+    import _odk_processi as processes
+    for step in (threading._shutdown, atexit._run_exitfuncs, flush):
+        try:
+            step()
+        except BaseException:
+            pass
+    processes.close_all()
+    processes._odk_host.finish()
+    for thread in threading.enumerate():
+        if thread is not threading.current_thread():
+            thread.join(0.2)
+
+
 def start(path):
-    global MERGED
+    global MERGED, REQUEST
     with open(path, encoding="utf-8") as file:
-        request = json.load(file)
-    old = os.getcwd()
-    os.chdir(request["folder"])
+        request = REQUEST = json.load(file)
+    old, is_process = os.getcwd(), request["kind"] == "process"
+    if not is_process:
+        os.chdir(request["folder"])
     # Le variabili valgono solo per questo programma: quelle vere sono di tutta l'app.
     os.putenv = os.unsetenv = lambda *_: None
     os.environ._data.clear()
     os.environ._data.update({os.fsencode(k): os.fsencode(v) for k, v in request["environment"].items()})
-    buffering = 1
     MERGED = request["output"] == request["error"]
     sys.stdin = sys.__stdin__ = open(request["input"], encoding="utf-8", errors="surrogateescape")
-    fd = os.open(request["output"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
-    sys.stdout = sys.__stdout__ = open(fd, "w", encoding="utf-8")
-    sys.stderr = sys.__stderr__ = open(os.open(request["error"], os.O_WRONLY | os.O_APPEND | os.O_CREAT), "w", buffering=buffering, encoding="utf-8", errors="backslashreplace")
-    patch_system(request)
-    # Gli script chiedono se sono su un Mac: per loro la risposta è sì.
+    sys.stdout = sys.__stdout__ = open(os.open(request["output"], os.O_WRONLY | os.O_APPEND | os.O_CREAT), "w", encoding="utf-8")
+    sys.stderr = sys.__stderr__ = open(os.open(request["error"], os.O_WRONLY | os.O_APPEND | os.O_CREAT), "w", buffering=1, encoding="utf-8", errors="backslashreplace")
+    # Gli script chiedono se sono su un Mac: per loro la risposta è sì. subprocess invece deve sapere che è iOS.
+    import subprocess, threading
     sys.platform = "darwin"
+    threading.stack_size(16 << 20)
+    patch_system(request)
     import platform
     platform.system = lambda: "Darwin"
     sys.dont_write_bytecode = True
-    sys.path[:0] = [p for p in request["environment"].get("PYTHONPATH", "").split(":") if p]
+    import _odk_pacchetti as packages
+    packages.use_prefix(request)
+    folders = [p for p in request["environment"].get("PYTHONPATH", "").split(":") if p]
+    sys.path[:0] = folders
+    protect(request)
+    if folders:
+        try:
+            import sitecustomize
+        except ImportError:
+            pass
     import types
     main = types.ModuleType("__main__")
     main.__builtins__ = builtins
     sys.modules["__main__"] = main
-    kind, name, arguments = request["kind"], request["name"], request["arguments"]
-    code = 0
     try:
-        if kind == "module":
-            import runpy
-            sys.argv = [name, *arguments]
-            sys.path.insert(0, os.getcwd())
-            runpy._run_module_as_main(name)
-        else:
-            if kind == "file":
-                sys.argv = [name, *arguments]
-                target = os.path.join(name, "__main__.py") if os.path.isdir(name) else name
-                sys.path.insert(0, name if os.path.isdir(name) else os.path.dirname(os.path.realpath(name)))
-                main.__file__ = target
-                with open(target, "rb") as file:
-                    source = file.read()
-                name = target
-            else:
-                sys.argv = ["-c" if kind == "text" else "-", *arguments]
-                source = request["text"] if kind == "text" else sys.stdin.buffer.read()
-                name = "<string>" if kind == "text" else "<stdin>"
-                sys.path.insert(0, "")
-            exec(compile(source, name, "exec", dont_inherit=True), main.__dict__)
+        code = run(request, main)
     except SystemExit as error:
         code = exit_code(error.code)
+    except Quit:
+        sys.monitoring.set_events(4, 0)
+        code = QUIT
     except Stopped:
         code = 126
     except ModuleNotFoundError as error:
@@ -348,25 +513,33 @@ def start(path):
         show(error)
         code = 1
         # Con pip sul Mac potrebbe esserci: non si può sapere che cosa avrebbe fatto lo script.
-        try:
-            host(kind="unsupported", name=f"il modulo {error.name}")
-        except Stopped:
-            pass
+        if not in_pip() and not is_process:
+            try:
+                host(kind="module", name=(error.name or "").split(".")[0])
+            except Stopped:
+                pass
     except BaseException as error:
         flush()
         show(error)
         code = 1
-    try:
-        import threading
-        threading._shutdown()
-    except BaseException:
-        pass
-    flush()
-    # Se il programma ha letto l'input, chi l'ha avviato non lo ritrova.
-    try:
-        with open(request["input"] + ".letto", "w") as file:
-            file.write(str(sys.__stdin__.buffer.raw.tell()))
-    except Exception:
-        pass
-    os.chdir(old)
+    # Chi viene fermato proprio qui deve comunque chiudere i processi che ha avviato.
+    for _ in range(8):
+        try:
+            if QUIT is None:
+                finish()
+            else:
+                import _odk_processi as processes
+                processes.close_all(True)
+            break
+        except BaseException:
+            pass
+    code = code if QUIT is None else QUIT
+    if not is_process:
+        # Se il programma ha letto l'input, chi l'ha avviato non lo ritrova.
+        try:
+            with open(request["input"] + ".letto", "w") as file:
+                file.write(str(sys.__stdin__.buffer.raw.tell()))
+        except Exception:
+            pass
+        os.chdir(old)
     return code

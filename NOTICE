@@ -33,6 +33,12 @@ LLVM Exceptions
 Python 3.14 (CPython) — Python Software Foundation License Version 2
   https://www.python.org — Copyright (c) 2001 Python Software Foundation. All Rights Reserved.
   Non è nel repository: OnDevice/python/build.sh lo scarica e lo compila. La licenza completa è in python.zip, nell'app.
+  L'archivio contiene anche pip 26.3 (licenza MIT, https://pip.pypa.io) e l'elenco di autorità di certificazione di certifi
+  (Mozilla Public License 2.0, https://github.com/certifi/python-certifi), con le loro licenze.
+
+OpenSSL 3.5 — Apache License 2.0
+  https://www.openssl.org — Copyright (c) 1998-2025 The OpenSSL Project Authors. All Rights Reserved.
+  Compilato da OnDevice/python/build.sh e incluso nella libreria di Python.
 
 Parti di Apple
   I plugin delle macro, il compiler runtime e gli header della libreria standard C++ (libc++, progetto LLVM) inclusi nell'app provengono dall'Xcode usato per compilarla; l'SDK di iOS non

@@ -6,6 +6,10 @@
     "url": "https://www.python.org/ftp/python/3.14.11/Python-3.14.11.tar.xz",
     "sha256": "700b6544c39dab58dcde2d9358e77a3408995aa1bf9fa6eb51105432fe4e6335"
   },
+  "openssl": {
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.5/openssl-3.5.5.tar.gz",
+    "sha256": "b28c91532a8b65a1f983b4c28b7488174e4a01008e29ce8e69bd789f28bc2a89"
+  },
   "baseURL": "https://github.com/blackpaw-studio/appwright/releases/download/deps-2b184e628505/",
   "assets": {
     "ios": {

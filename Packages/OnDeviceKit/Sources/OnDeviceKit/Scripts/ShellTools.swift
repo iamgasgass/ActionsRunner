@@ -17,6 +17,7 @@ enum ShellTools {
 
     private static func tool(_ name: String) -> Tool? {
         if PythonTool.isPython(name) { return PythonRuntime.isAvailable ? PythonTool.run : nil }
+        if PythonTool.isPip(name) { return PythonRuntime.isAvailable ? PythonTool.pip : nil }
         guard name.contains("/") else { return tools[name] }
         let path = name as NSString
         return folders.contains(path.deletingLastPathComponent) ? tools[path.lastPathComponent] : nil

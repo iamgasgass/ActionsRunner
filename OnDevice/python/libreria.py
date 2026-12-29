@@ -1,8 +1,8 @@
 """Crea l'archivio con i moduli di Python, già tradotti: così un programma parte subito.
 
-uso: libreria.py <cartella Lib> <avvio.py> <archivio.zip>
+uso: libreria.py <cartella Lib> <cartella con avvio.py> <archivio.zip>
 """
-import marshal, os, sys, zipfile, importlib.util
+import io, marshal, os, sys, zipfile, importlib.util
 
 library, start, output = sys.argv[1:]
 # Interfacce grafiche, prove e strumenti per installare pacchetti: qui non servono.
@@ -31,5 +31,13 @@ with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as arch
             add(relative + "c", compiled(path, "python/" + relative))
     with open(os.path.join(library, "..", "LICENSE"), "rb") as file:
         add("LICENSE", file.read())
-    add("_odk_avvio.pyc", compiled(start, "_odk_avvio.py"))
+    for name in ("avvio", "pacchetti", "processi"):
+        add(f"_odk_{name}.pyc", compiled(os.path.join(start, name + ".py"), f"_odk_{name}.py"))
+    # pip viaggia intero dentro ai sorgenti di Python, con l'elenco delle autorità di certificazione.
+    bundled = os.path.join(library, "ensurepip", "_bundled")
+    with open(os.path.join(bundled, next(f for f in os.listdir(bundled) if f.startswith("pip-"))), "rb") as file:
+        wheel = file.read()
+    add("pip.whl", wheel)
+    with zipfile.ZipFile(io.BytesIO(wheel)) as inner:
+        add("cacert.pem", inner.read("pip/_vendor/certifi/cacert.pem"))
 print(os.path.getsize(output))

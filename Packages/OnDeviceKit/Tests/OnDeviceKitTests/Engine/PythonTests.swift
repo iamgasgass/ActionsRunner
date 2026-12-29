@@ -7,7 +7,7 @@ import Testing
     init() {
         let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ONDEVICE_PYTHON"] ?? "/")
         let library = ["libodkpython.dylib", "libodkpython.so"].map { folder.appendingPathComponent($0) }.first { FileManager.default.fileExists(atPath: $0.path) }
-        PythonRuntime.use(library: library ?? folder, standard: folder.appendingPathComponent("python.zip"))
+        PythonRuntime.use(library: library ?? folder, standard: folder.appendingPathComponent("python.zip"), support: FileManager.default.temporaryDirectory.appendingPathComponent("odk-python"))
     }
 
     static let files = [
@@ -39,11 +39,19 @@ import Testing
         "VALORE=$(python3 -c 'print(\"v\")'); echo \"[$VALORE]\"", "python3 -c 'def f(n): return f(n + 1)\nf(0)' 2>&1 | tail -1",
     ]
 
-    private func mine(_ script: String, _ temp: TempProject) throws -> (output: String, code: Int32) {
+    /// Come si raggiunge la rete su questo computer, se passa da un proxy.
+    private static let network: [String: String] = {
+        var all = ProcessInfo.processInfo.environment.filter { ["SSL_CERT_FILE", "https_proxy", "HTTPS_PROXY"].contains($0.key) }
+        all["PIP_CERT"] = all["SSL_CERT_FILE"]
+        return all
+    }()
+
+    private func mine(_ script: String, _ temp: TempProject, steps: [String] = []) throws -> (output: String, code: Int32) {
         let root = temp.root.appendingPathComponent("p", isDirectory: true), work = temp.root.appendingPathComponent("lavoro", isDirectory: true)
         for name in ["ombra", "tmp"] { try FileManager.default.createDirectory(at: work.appendingPathComponent(name), withIntermediateDirectories: true) }
         let files = ShellFiles(root: root, shadow: work.appendingPathComponent("ombra"), writable: [], temporary: work.appendingPathComponent("tmp")), output = ShellOutput()
-        let shell = ShellInterpreter(files: files, folder: root, environment: ["PATH": "/usr/bin:/bin", "HOME": "/", "TMPDIR": "/tmp/"])
+        let shell = ShellInterpreter(files: files, folder: root, environment: ["PATH": "/usr/bin:/bin", "HOME": "/", "TMPDIR": "/tmp/"].merging(Self.network) { $1 })
+        files.pythonSteps = steps
         let code = try shell.run(try ShellParser.parse(script), streams: ShellStreams(input: ShellInput(), output: output, error: ShellOutput()))
         return (String(decoding: output.data, as: UTF8.self), code)
     }
@@ -67,6 +75,70 @@ import Testing
 
     @Test func refusesWhatIOSCannotDo() throws {
         let temp = try TempProject(["p/a.txt": ""])
-        for script in ["python3 -c 'import os; os.fork()'", "python3 -c 'import subprocess\ntry: subprocess.run([\"sconosciuto\"])\nexcept Exception: pass'", "python3 -m pip install x", "python3 -c 'import yaml'", "python3 -c 'import urllib.request\ntry: urllib.request.urlopen(\"https://example.com\")\nexcept Exception: pass'"] { #expect(throws: ShellUnsupported.self, "\(script)") { try mine(script, temp) } }
+        for script in ["python3 -c 'import os; os.fork()'", "python3 -c 'import subprocess\ntry: subprocess.run([\"sconosciuto\"])\nexcept Exception: pass'", "python3 -m pip install x", "python3 -c 'import pacchetto_che_non_esiste'", "python3 -c 'import multiprocessing as m; m.get_context(\"fork\").Process(target=print).start()'"] { #expect(throws: ShellUnsupported.self, "\(script)") { try mine(script, temp) } }
+    }
+
+    // MARK: Processi, rete e pacchetti
+
+    private static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/Python")
+
+    /// Gli stessi programmi con i processi veri, nel modo in cui li avvia il Mac.
+    @Test(arguments: ["pool", "processi", "condivisi"]) func processesMatchPython(_ name: String) throws {
+        let source = try String(contentsOf: Self.fixtures.appendingPathComponent(name + ".py"), encoding: .utf8), temp = try TempProject(["p/\(name).py": source]), process = Process(), pipe = Pipe()
+        let ours = try mine("python3 \(name).py", temp)
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        // I test girano con alcuni segnali bloccati, che chi viene avviato eredita: senza sbloccarli terminate() non avrebbe effetto.
+        let unblock = "import os, signal, sys; signal.pthread_sigmask(signal.SIG_SETMASK, []); os.execv(sys.executable, [sys.executable, sys.argv[1]])"
+        process.arguments = ["python3", "-c", unblock, Self.fixtures.appendingPathComponent(name + ".py").path]
+        process.environment = ProcessInfo.processInfo.environment.merging(["PYTHONDONTWRITEBYTECODE": "1"]) { $1 }
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let theirs = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        #expect(ours.output == theirs && ours.code == process.terminationStatus, "nostro: \(ours)\nvero: \(theirs)")
+    }
+
+    @Test func aProgramCannotCloseOrInspectTheApp() throws {
+        let temp = try TempProject(["p/a.txt": ""])
+        #expect(try mine("python3 -c 'import os\ntry: os._exit(3)\nexcept BaseException: print(1)\nfinally: print(2)'; echo $?", temp).output == "3\n")
+        #expect(try mine("python3 -c 'import os, signal; signal.signal(15, lambda *a: print(\"preso\")); os.kill(os.getpid(), 15); os.kill(os.getpid(), 9)'; echo $?", temp).output == "preso\n137\n")
+        let secret = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".odk-prova-\(UUID().uuidString)")
+        try Data("segreto".utf8).write(to: secret)
+        defer { try? FileManager.default.removeItem(at: secret) }
+        #expect(try mine("python3 -c 'try: print(open(\"\(secret.path)\").read())\nexcept PermissionError: print(\"no\")'", temp).output == "no\n")
+        #expect(try mine("python3 -c 'import os, ssl; os.environ.pop(\"SSL_CERT_FILE\", 0); print(ssl.create_default_context().cert_store_stats()[\"x509_ca\"] > 100)'", temp).output == "True\n")
+    }
+
+    /// Chi preme Interrompi non aspetta un programma che non finisce.
+    @Test func stopsPrograms() async throws {
+        for body in ["while True: pass", "import time; time.sleep(100)", "import multiprocessing as m, time\nif __name__ == \"__main__\":\n    p = m.Process(target=time.sleep, args=(100,)); p.start(); p.join()"] {
+            let temp = try TempProject(["p/x.py": body]), start = Date()
+            let task = Task.detached { try self.mine("python3 x.py", temp) }
+            try await Task.sleep(for: .seconds(1))
+            task.cancel()
+            _ = await task.result
+            #expect(Date().timeIntervalSince(start) < 9, "\(body)")
+        }
+        #expect(try mine("python3 -c 'print(1)'", try TempProject(["p/a": ""])).output == "1\n")
+    }
+
+    static let installs: [(script: String, output: String)] = [
+        ("python3 -c 'import urllib.request as u; r = u.urlopen(\"https://pypi.org/simple/six/\", timeout=30); print(r.status, b\"six-1.16\" in r.read())'", "200 True\n"),
+        ("pip3 install -q jinja2 'pyyaml==6.0.2' >/dev/null && python3 -c 'import jinja2, yaml; print(jinja2.Template(\"{{ a }}!\").render(a=1), yaml.safe_load(\"b: [1, 2]\"))'", "1! {'b': [1, 2]}\n"),
+        ("echo 'six==1.16.0' > r.txt; python3 -m pip install --user -q -r r.txt >/dev/null; python3 -c 'import six; print(six.__version__)'", "1.16.0\n"),
+        ("python3 -m venv .venv && source .venv/bin/activate && pip install -q pygments==2.18.0 >/dev/null; pygmentize -V | cut -d, -f1; deactivate; .venv/bin/python -c 'import pygments, sys; print(pygments.__version__, sys.prefix != sys.base_prefix)'; .venv/bin/pygmentize -V | cut -d, -f1", "Pygments version 2.18.0\n2.18.0 True\nPygments version 2.18.0\n"),
+        ("python3 -c 'import subprocess, sys; subprocess.check_call([sys.executable, \"-m\", \"pip\", \"install\", \"-q\", \"six==1.16.0\"], stdout=subprocess.DEVNULL)'; python3 -c 'import six; print(six.PY3)'", "True\n"),
+    ]
+    @Test(arguments: installs.indices) func installsPackages(_ index: Int) throws {
+        let temp = try TempProject(["p/a.txt": ""]), item = Self.installs[index], ours = try mine(item.script, temp)
+        #expect(ours.output == item.output && ours.code == 0, "\(ours)")
+    }
+
+    @Test func workflowPackagesAreInstalledWhenNeeded() throws {
+        let temp = try TempProject(["p/a.txt": ""])
+        #expect(try mine("python3 -c 'import six; print(\"ok\")'", temp, steps: ["pip install -q six==1.16.0"]).output.hasSuffix("ok\n"))
+        // Un pacchetto con codice nativo si dichiara: iOS non potrebbe caricarlo.
+        #expect(throws: ShellUnsupported.self) { try mine("pip install -q ujson==5.10.0", temp) }
     }
 }

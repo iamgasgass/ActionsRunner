@@ -94,6 +94,18 @@ public struct BuildWorkflow: Equatable, Sendable {
         return result
     }
 
+    /// I comandi `pip install` dei passaggi che precedono la compilazione, con la cartella in cui si eseguono.
+    func pythonPackages(in root: URL) -> [String] {
+        steps.prefix(buildStep + 1).flatMap { step -> [String] in
+            let folder = [step["working-directory"], job["defaults"]?["run"]?["working-directory"], defaults?["run"]?["working-directory"]].lazy.compactMap { $0?.string }.first ?? "."
+            let lines = (step["run"]?.string ?? "").replacingOccurrences(of: #"\\\r?\n"#, with: " ", options: .regularExpression).split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            return lines.filter { !$0.contains("${{") && $0.range(of: #"\A(sudo\s+)?(python3?(\.\d+)?\s+-m\s+)?pip3?\s+install\s"#, options: .regularExpression) != nil }.map { line in
+                let command = line.hasPrefix("sudo ") ? String(line.dropFirst(5)) : line
+                return "cd '\(root.appendingPathComponent(folder).standardizedFileURL.path.replacingOccurrences(of: "'", with: "'\\''"))' && \(command)"
+            }
+        }
+    }
+
     /// L'etichetta del Mac di GitHub usato dai workflow del progetto.
     static func runner(in root: URL, parse: (String) throws -> Node) -> String? {
         let folder = root.appendingPathComponent(".github/workflows")
