@@ -328,6 +328,8 @@ struct ShellParser {
             }
             nodes.append(try chain())
             if try isSymbol(["&"]) { throw ShellUnsupported(detail: "un comando in secondo piano (&)") }
+            // `case … esac }`: dopo un costrutto la parola che chiude può seguire subito.
+            if let word = try keyword(), ends.contains(word) { continue }
             guard try isSymbol(["\n", ";", ";;", ")"]) || { if case .end = try peek() { true } else { false } }() else { throw ShellUnsupported(detail: "un errore di sintassi") }
         }
     }

@@ -90,6 +90,7 @@ import Testing
         "x=\"a \\\n b\"; echo $x # commento\necho uno \\\n  due\nif true\nthen echo si\nfi\ntrue &&\n  echo dopo\necho a#b '#c'",
         #"command -v cat >/dev/null && echo c; f() { :; }; type f > /dev/null && echo fun; eval 'q=3; echo $q'; unset q; echo [$q]; trap_=1; echo ${trap_}; readonly r=2; echo $r"#,
         #"x=5; [ $x -ge 5 ] && [ $x -le 5 ] && echo c; a="1.10.2"; IFS=. read -r M m p <<< "$a"; echo $M $m $((p+1)); s="  x "; echo "${s// /}"; e='a*b'; echo "${e%\*b}" "${e#a"*"}"; t="ab"; echo ${t}c$t"#,
+        #"f() { case $1 in a) echo A;; *) if true; then echo B; fi esac }; f a; f b; if (exit 1) then echo no; else { echo si; } fi"#,
         #"echo prima; exit 5; echo mai"#,
         #"(exit 3); echo $?; { false; }; echo $?; x() { exit 2; }; (x); echo $?; x; echo mai"#,
         #"n=0; cat a.txt | while read l; do n=$((n+1)); done; echo $n; while read l; do n=$((n+1)); done < a.txt; echo $n"#,
