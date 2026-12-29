@@ -784,7 +784,7 @@ final class ShellInterpreter {
         variables["PWD"] = [folder.path]
         if isCommand { (functions, exitsOnError, refusesUnset, watchesPipes, tolerance) = ([:], false, false, false, 0) }
         name = path
-        for option in text.hasPrefix("#!") ? text.prefix { $0 != "\n" }.split(separator: " ").dropFirst().map(String.init).filter({ $0.hasPrefix("-") }) : [] { try set(options: [option]) }
+        for option in text.hasPrefix("#!") ? text.prefix(while: { $0 != "\n" }).split(separator: " ").dropFirst().map(String.init).filter({ $0.hasPrefix("-") }) : [] { try set(options: [option]) }
         return try run(try ShellParser.parse(text), arguments: rest, streams: streams)
     }
 

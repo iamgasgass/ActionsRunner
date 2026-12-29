@@ -232,7 +232,10 @@ extension DataModel {
             if let least = item["minValueString"] { rule("SELF >= %@", try number(least), NSValidationNumberTooSmallError) }
             if let most = item["maxValueString"] { rule("SELF <= %@", try number(most), NSValidationNumberTooLargeError) }
         }
-        if !rules.isEmpty { attribute.setValidationPredicates(rules.map(\.0), withValidationWarnings: rules.map(\.1)) }
+        if !rules.isEmpty {
+            // Core Data accetta anche i codici di errore, come quelli scritti da Xcode; in Swift il metodo dichiara soltanto testi.
+            attribute.perform(#selector(NSPropertyDescription.setValidationPredicates(_:withValidationWarnings:)), with: rules.map(\.0) as NSArray, with: rules.map { NSNumber(value: $0.1) } as NSArray)
+        }
         return attribute
     }
 }
