@@ -28,6 +28,8 @@ jobs:
           swift build --package-path Packages/OnDeviceKit --build-tests
           ulimit -c 0
           ONDEVICE_RUST_PHONE="$RUNNER_TEMP/telefono" swift test --package-path Packages/OnDeviceKit --skip-build --filter RustPhoneTests || code=$?
+          # Anche ottimizzato, come nell'app: il compilatore di Swift allora cambia molto.
+          [ "${code:-0}" != 0 ] || ONDEVICE_RUST_PHONE="$RUNNER_TEMP/telefono" swift test -c release -Xswiftc -enable-testing --package-path Packages/OnDeviceKit --filter RustPhoneTests || code=$?
           if [ "${code:-0}" != 0 ]; then
             sleep 5
             for file in ~/Library/Logs/DiagnosticReports/*.ips; do [ -f "$file" ] || continue; echo "=== $file"; head -c 60000 "$file"; done

@@ -158,4 +158,11 @@ import Testing
         #expect(now == ["HOME": "/app", "TMPDIR": "/tmp/app", "LC_HOME_PATH": "/lc", "CFFIXED_USER_HOME": "/app", "PATH": "/usr/bin", "CARGO": "c"])
         #expect(ProcessTable.variables([:], over: own) == own)
     }
+
+    /// Chiamati per nome, rustc li avvierebbe con `fork`.
+    @Test func rustcCallsTheLinkerByPath() {
+        #expect(RustToolchain.adapted(["rustc", "-C", "strip=debuginfo", "a.rs"]) == ["rustc", "-Clinker=/usr/bin/cc", "-C", "strip=none", "a.rs"])
+        #expect(RustToolchain.adapted(["rustc", "-Clinker=clang", "-Copt-level=3", "-C", "linker=/mio/ld", "--codegen=strip=symbols"]) == ["rustc", "-Clinker=/usr/bin/cc", "-Clinker=/usr/bin/clang", "-Copt-level=3", "-C", "linker=/mio/ld", "--codegen=strip=none"])
+        #expect(RustToolchain.adapted(["rustc", "strip=x", "-C"]) == ["rustc", "-Clinker=/usr/bin/cc", "strip=x", "-C"] && RustToolchain.adapted([]).isEmpty)
+    }
 }

@@ -80,9 +80,28 @@ final class RustToolchain: @unchecked Sendable {
         _ = write(turns.file, new, new.count)
     }
 
+    /// rustc cambia `PATH` a chi collega e a chi toglie i simboli. Se poi li chiama solo per nome, la libreria standard di Rust li avvia con `fork`, che qui
+    /// non c'è: con il percorso intero no. I simboli li toglie il motore, quando crea l'IPA.
+    static func adapted(_ words: [String]) -> [String] {
+        func option(_ text: String) -> String {
+            if text.hasPrefix("strip=") { return "strip=none" }
+            let name = String(text.dropFirst("linker=".count))
+            return text.hasPrefix("linker=") && CompilerCommands.names.contains(name) ? "linker=/usr/bin/" + name : text
+        }
+        guard let first = words.first else { return words }
+        var result = [first, "-Clinker=/usr/bin/cc"], isOption = false
+        for word in words.dropFirst() {
+            let short = ["-C", "--codegen="].first { word.hasPrefix($0) && word.count > $0.count }
+            result.append(isOption ? option(word) : short.map { $0 + option(String(word.dropFirst($0.count))) } ?? word)
+            isOption = !isOption && (word == "-C" || word == "--codegen")
+        }
+        return result
+    }
+
     static func compile(_ rustc: ProcessTable.Program, root: URL) -> ProcessTable.Program {
         .init(startsOthers: true) { launch, isCancelled in
             var launch = launch
+            launch.arguments = adapted(launch.arguments)
             if !launch.arguments.contains(where: { $0.hasPrefix("--sysroot") }) { launch.arguments.insert("--sysroot=" + root.path, at: min(1, launch.arguments.count)) }
             if turns.file >= 0 {
                 refillTurns()
