@@ -1,6 +1,6 @@
 name: rustc per iOS
 
-# Compila rustc per iPhone. Dura a lungo, quindi parte solo quando cambia qualcosa qui; il risultato resta nella cache, da cui lo prende la build dell'app.
+# Compila rustc per iPhone, come libreria da caricare nell'app. Dura a lungo, quindi parte solo quando cambia qualcosa qui; il risultato resta nella cache, da cui lo prende la build dell'app.
 on:
   push:
     branches: [wright]
