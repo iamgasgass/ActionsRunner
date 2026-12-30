@@ -126,7 +126,7 @@ extension AppProject {
             guard locate(binary, store: binaries) == nil else { return false }
             // Ciò che si crea qui non manca, a meno che non sia già andata male.
             guard canCreate, RustRuntime.isAvailable, let recipe = BinaryRecipe.find(for: binary.name, in: root), RecipeRunner.canRun(recipe) else { return true }
-            return failed.contains(RecipeRunner.key(recipe))
+            return failed.contains(RecipeRunner.key(recipe, in: root))
         }.map(\.url)
         return (libraries + modules.flatMap(\.missing)).map { ProjectPaths.relative($0, to: root) }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }

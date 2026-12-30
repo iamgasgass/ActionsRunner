@@ -55,4 +55,21 @@ import Testing
         #expect(try run("lipo Motore.xcframework/ios-arm64/libmotore.a -thin x86_64 -output x.a", in: temp).code == 1)
         #expect(try run("lipo Motore.xcframework/ios-arm64/libmotore.a -verify_arch arm64", in: temp).code == 0)
     }
+
+    /// Il framework si ricrea quando cambia il codice da cui nasce, non quando cambia il resto dell'app.
+    @Test func noticesWhenTheRecipeChanged() throws {
+        let temp = try TempProject(["core/Cargo.toml": "[package]", "core/src/lib.rs": "a", "core/include/n.h": "h", "App/A.swift": "1", "core/target/x.a": "1",
+                                    "crea.sh": "cargo build\nxcodebuild -create-xcframework -output Nucleo.xcframework"])
+        let recipe = try #require(BinaryRecipe.find(for: "Nucleo.xcframework", in: temp.root))
+        func now() -> String { RecipeRunner.fingerprint(recipe, in: temp.root) }
+        var last = now()
+        try temp.write("App/A.swift", "2"); try temp.write("core/target/x.a", "2"); try temp.write("core/Nucleo.xcframework/Info.plist", "2")
+        #expect(now() == last)
+        for path in ["core/src/lib.rs", "core/include/n.h", "crea.sh"] {
+            try temp.write(path, "cambiato")
+            #expect(now() != last, "\(path)")
+            last = now()
+        }
+        #expect(RecipeRunner.key(recipe, in: temp.root).contains(last))
+    }
 }

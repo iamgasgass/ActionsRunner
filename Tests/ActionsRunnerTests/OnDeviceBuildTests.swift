@@ -640,7 +640,7 @@ final class OnDeviceBuildTests: XCTestCase {
         """#)
     }
 
-    private func build(_ platform: BuildPlatform, _ configuration: String, project: URL? = nil, target: String = "Demo", prepared: PreparedStore? = nil) async throws -> BuildOutput {
+    private func build(_ platform: BuildPlatform, _ configuration: String, project: URL? = nil, target: String = "Demo", prepared: PreparedStore? = nil, binaries: BinaryStore? = nil) async throws -> BuildOutput {
         let toolchain = try XCTUnwrap(ToolchainBridge.toolchain)
         let layout = try OnDeviceTestSupport.layout()
         let loader = ProjectLoader(root: project ?? work.appendingPathComponent("repo"), prepared: prepared) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
@@ -655,7 +655,7 @@ final class OnDeviceBuildTests: XCTestCase {
             }
         }
         let output = try await builder.build(BuildRequest(project: try loader.load(configuration: configuration), target: target, configuration: configuration,
-                                                          platform: platform, workID: "\(platform)", output: work.appendingPathComponent("out-\(platform)"), prepared: prepared))
+                                                          platform: platform, workID: "\(platform)", output: work.appendingPathComponent("out-\(platform)"), binaries: binaries, prepared: prepared))
         print("ONDEVICE \(platform) finito in \(Date().timeIntervalSince(started))s")
         if project != nil || ["it.prova.demo", "it.prova.ponte"].contains(output.bundleIdentifier), let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
             let target = URL(fileURLWithPath: folder).appendingPathComponent(output.bundleIdentifier == "it.prova.ponte" ? "ponte.ipa" : "\(platform).ipa")
@@ -756,6 +756,72 @@ final class OnDeviceBuildTests: XCTestCase {
         """)
         _ = try await build(.device, "Release")
         _ = try await build(.simulator, "Debug")
+    }
+
+    /// Un framework che il progetto ricava da Rust con il suo script: cargo, rustc, il compilatore C e il linker lavorano tutti dentro all'app.
+    func testBuildsARustFramework() async throws {
+        _ = try OnDeviceTestSupport.layout()
+        guard Bundle.main.url(forResource: "rust.tar", withExtension: "gz") != nil else { throw XCTSkip("il compilatore di Rust non è in questa app") }
+        _ = await OnDeviceEngine.shared
+        XCTAssertTrue(RustRuntime.isAvailable)
+        try write("project.yml", """
+        name: Ruggine
+        targets:
+          Demo:
+            type: application
+            platform: iOS
+            sources: [App]
+            dependencies: [{framework: Nucleo.xcframework, embed: false}]
+            settings: {PRODUCT_BUNDLE_IDENTIFIER: it.prova.ruggine}
+        """)
+        try write("App/Main.swift", """
+        import Nucleo
+        import SwiftUI
+        @main struct A: App { var body: some Scene { WindowGroup { Text("\\(risposta(1)) \\(String(cString: nome()))") } } }
+        """)
+        try write("crea.sh", """
+        #!/bin/bash
+        set -euo pipefail
+        cd "$(dirname "$0")/core"
+        for target in aarch64-apple-ios aarch64-apple-ios-sim; do rustup target add "$target"; cargo build --release --target "$target"; done
+        xcodebuild -create-xcframework -library target/aarch64-apple-ios/release/libnucleo.a -headers include -library target/aarch64-apple-ios-sim/release/libnucleo.a -headers include -output ../Nucleo.xcframework
+        """)
+        try write("core/Cargo.toml", """
+        [package]
+        name = "nucleo"
+        version = "0.1.0"
+        edition = "2021"
+        [lib]
+        crate-type = ["staticlib"]
+        [dependencies]
+        serde = { version = "1", features = ["derive"] }
+        serde_json = "1"
+        [build-dependencies]
+        cc = "1"
+        """)
+        try write("core/build.rs", "fn main() { cc::Build::new().file(\"src/due.c\").compile(\"due\"); println!(\"cargo:rustc-env=NOME=da {}\", std::env::var(\"TARGET\").unwrap()); }")
+        try write("core/src/due.c", "int due(int n) { return n * 2; }\n")
+        try write("core/src/lib.rs", """
+        #[derive(serde::Serialize, serde::Deserialize)] struct Dato { valore: i32 }
+        extern "C" { fn due(n: i32) -> i32; }
+        #[no_mangle] pub extern "C" fn risposta(n: i32) -> i32 {
+            let testo = serde_json::to_string(&Dato { valore: n + 20 }).unwrap();
+            unsafe { due(serde_json::from_str::<Dato>(&testo).unwrap().valore) }
+        }
+        #[no_mangle] pub extern "C" fn nome() -> *const std::ffi::c_char { concat!(env!("NOME"), "\\0").as_ptr().cast() }
+        """)
+        try write("core/include/nucleo.h", "int risposta(int n);\nconst char *nome(void);\n")
+        try write("core/include/module.modulemap", "module Nucleo { header \"nucleo.h\" }\n")
+        let store = BinaryStore(folder: work.appendingPathComponent("framework"))
+        _ = try await build(.device, "Release", binaries: store)
+        XCTAssertNotNil(store.url("Nucleo.xcframework"))
+        // Con gli stessi sorgenti non si ricompila; cambiandoli sì.
+        let first = store.installed.first?.date
+        _ = try await build(.device, "Release", binaries: store)
+        XCTAssertEqual(store.installed.first?.date, first)
+        try write("core/src/due.c", "int due(int n) { return n * 2 + 1; }\n")
+        _ = try await build(.device, "Release", binaries: store)
+        XCTAssertNotEqual(store.installed.first?.date, first)
     }
 
     /// Un progetto vero, indicato dall'esterno, con ciò che è stato preparato per lui (gli zip creati dal workflow di preparazione).

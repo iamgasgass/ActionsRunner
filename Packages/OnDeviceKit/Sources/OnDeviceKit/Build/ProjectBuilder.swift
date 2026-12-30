@@ -204,12 +204,16 @@ public struct ProjectBuilder: Sendable {
         return try job.package(extensions)
     }
 
-    /// Crea i framework che il progetto ricava da codice Rust e che non ci sono ancora.
+    /// Crea i framework che il progetto ricava da codice Rust: quelli che mancano, e quelli creati qui da sorgenti che poi sono cambiati.
     private func buildRecipes(_ request: BuildRequest, app: ProjectTarget, work: URL, logs: URL) throws {
-        guard let store = request.binaries else { return }
-        let used = try ([app] + request.project.extensions(of: app).filter(\.canBeCompiledHere)).flatMap { try request.project.libraries(for: $0) + [$0] }
-        for missing in request.project.missingBinaries(in: used, store: store) {
-            guard let recipe = missing.recipe, RecipeRunner.canRun(recipe), let path = used.flatMap(\.binaries).first(where: { $0.name == missing.name }).map({ ProjectPaths.relative($0.url, to: request.project.root) }) else { continue }
+        guard let store = request.binaries, RustRuntime.isAvailable else { return }
+        let project = request.project, used = try ([app] + project.extensions(of: app).filter(\.canBeCompiledHere)).flatMap { try project.libraries(for: $0) + [$0] }
+        var seen = Set<String>()
+        for binary in used.flatMap(\.binaries) where seen.insert(binary.name).inserted {
+            let place = project.locate(binary, store: store), old = store.source(of: binary.name)
+            guard place == nil || old != nil && place == store.url(binary.name), let recipe = BinaryRecipe.find(for: binary.name, in: project.root), RecipeRunner.canRun(recipe) else { continue }
+            let source = RecipeRunner.fingerprint(recipe, in: project.root), path = ProjectPaths.relative(binary.url, to: project.root), missing = binary
+            guard place == nil || old != source else { continue }
             try Task.checkCancellation()
             report(.log("Creo \(missing.name) con \(recipe.script): la prima volta può richiedere molto tempo."))
             BuildMarker.write(project: request.project.targets.first { $0.name == request.target }?.name ?? request.target, step: missing.name, in: folders)
@@ -217,8 +221,13 @@ public struct ProjectBuilder: Sendable {
             let tools = try ToolRunner(toolchain: toolchain, logs: logs)
             let commands = CompilerCommands(env: env, clang: { tools.clang([$0], label: "rust-c").first ?? ToolResult(exitCode: 1, log: "") }, link: { tools.link($0, label: "rust-link") }, scratch: work.appendingPathComponent("rust-tmp", isDirectory: true))
             let runner = RecipeRunner(root: request.project.root, work: work.appendingPathComponent("rust", isDirectory: true), commands: commands, report: report)
-            do { try store.install(try runner.run(recipe, name: missing.name, path: path), as: missing.name) } catch {
-                if !(error is CancellationError) { request.prepared?.markScripts((request.prepared?.failedScripts ?? []).union([RecipeRunner.key(recipe)])) }
+            do {
+                try store.install(try runner.run(recipe, name: missing.name, path: path), as: missing.name)
+                try store.setSource(source, of: missing.name)
+            } catch is RecipeRunner.Offline {
+                throw OnDeviceError("Per creare \(missing.name) servono pacchetti da scaricare: controlla la connessione e riprova.")
+            } catch {
+                if !(error is CancellationError) { request.prepared?.markScripts((request.prepared?.failedScripts ?? []).union([RecipeRunner.key(recipe, in: project.root)])) }
                 throw error
             }
             report(.log("\(missing.name) è pronto: resta per le prossime compilazioni."))

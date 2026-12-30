@@ -12,6 +12,8 @@ final class RustToolchain: @unchecked Sendable {
     /// Le due librerie non si possono caricare due volte: una volta caricate restano.
     nonisolated(unsafe) private static var loaded: [String: RustLibrary] = [:]
 
+    static let version = "1.101.0"
+
     struct Outcome { let code: Int32; let output, messages: String }
 
     /// Dove cargo crede che stiano i programmi. Non esistono come file eseguibili: li riconosce `table`.

@@ -2,8 +2,7 @@ import Foundation
 
 /// Lo script del progetto che crea un framework binario.
 ///
-/// Spesso il framework nasce da codice Rust, C o Go: i loro compilatori non girano su iPhone. Lo si crea una volta su GitHub e poi
-/// si riusa per tutte le compilazioni sul dispositivo.
+/// Se nasce da codice Rust lo crea il motore (`RecipeRunner`). Per gli altri linguaggi lo si crea una volta su GitHub e poi si riusa.
 public struct BinaryRecipe: Equatable, Sendable {
     /// Percorso dello script rispetto alla radice del progetto.
     public let script: String
@@ -67,10 +66,15 @@ public struct BinaryStore: Sendable {
         try fm.copyItem(at: source, to: staged)
         _ = try ResolvedBinary(staged, platform: .device)
         try? fm.removeItem(at: target)
+        try? fm.removeItem(at: folder.appendingPathComponent(".\(name).sorgenti"))
         try fm.moveItem(at: staged, to: target)
         // La copia conserva la data originale: qui interessa quando è stato importato.
         try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
     }
+
+    /// Con quali sorgenti il motore ha creato un framework. Assente per quelli importati, che restano come sono.
+    func source(of name: String) -> String? { try? String(contentsOf: folder.appendingPathComponent(".\(name).sorgenti"), encoding: .utf8) }
+    func setSource(_ source: String, of name: String) throws { try source.write(to: folder.appendingPathComponent(".\(name).sorgenti"), atomically: true, encoding: .utf8) }
 
     func date(_ name: String) -> Date? { url(name).flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date } }
 }

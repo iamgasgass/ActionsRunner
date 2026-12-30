@@ -9,7 +9,24 @@ struct RecipeRunner {
     let report: ProjectBuilder.Report
 
     static func canRun(_ recipe: BinaryRecipe?) -> Bool { recipe?.usesRust == true && RustRuntime.isAvailable }
-    static func key(_ recipe: BinaryRecipe) -> String { "ricetta:\(recipe.script)" }
+    /// Per ricordare che non è riuscita: se cambiano i sorgenti si riprova.
+    static func key(_ recipe: BinaryRecipe, in root: URL) -> String { "ricetta:\(recipe.script):\(fingerprint(recipe, in: root))" }
+
+    /// Cambia quando cambiano lo script o i pacchetti in Rust: le cartelle con un `Cargo.toml`, con tutto ciò che contengono.
+    static func fingerprint(_ recipe: BinaryRecipe, in root: URL) -> String {
+        let files = FileTree.allFiles(in: root).filter { !$0.0.hasPrefix(".git/") }
+        let crates = files.map(\.0).filter { ($0 as NSString).lastPathComponent == "Cargo.toml" }.map { String($0.dropLast("Cargo.toml".count)) }
+        let used = files.filter { path, _ in
+            (path == recipe.script || crates.contains { path.hasPrefix($0) }) && !path.split(separator: "/").contains { $0 == "target" || $0 == ".DS_Store" || $0.hasSuffix(".xcframework") }
+        }
+        return SourceDigest.compute(files: used.map { ($0.0, (try? Data(contentsOf: $0.1, options: .alwaysMapped)) ?? Data()) }, salt: ["ricetta 1", RustToolchain.version])
+    }
+
+    /// Errori della connessione, non del progetto: riprovando può andare.
+    struct Offline: Error {}
+    private static func isAboutTheNetwork(_ log: String) -> Bool {
+        ["Could not resolve host", "Couldn't resolve host", "network failure", "spurious network error", "Couldn't connect to server", "Timeout was reached", "failed to download from", "SSL connect error"].contains { log.localizedCaseInsensitiveContains($0) }
+    }
 
     /// Restituisce il framework creato, dentro alla copia.
     /// - path: dove il progetto se lo aspetta, relativo alla radice.
@@ -25,7 +42,7 @@ struct RecipeRunner {
         let files = ShellFiles(copyOf: ShellFiles(root: root, shadow: work.appendingPathComponent("modifiche", isDirectory: true), writable: [], temporary: temporary), at: copy)
         let report = report
         files.rust = RustCommands(commands: commands) { line in if !line.trimmingCharacters(in: .whitespaces).isEmpty { report(.log(line)) } }
-        let script = copy.appendingPathComponent(recipe.script), output = ShellOutput()
+        let script = copy.appendingPathComponent(recipe.script), output = ShellOutput(), problems = ShellOutput()
         guard let text = try? String(contentsOf: script, encoding: .utf8) else { throw OnDeviceError("Non trovo \(recipe.script).") }
         var environment = ["HOME": "/Users/runner", "USER": "runner", "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "SHELL": "/bin/bash", "TMPDIR": "/tmp/", "LANG": "en_US.UTF-8", "CI": "true"]
         environment.merge(recipe.environment) { $1 }
@@ -34,12 +51,18 @@ struct RecipeRunner {
         shell.name = script.path
         func log() { let text = String(decoding: output.data.suffix(16 << 10), as: UTF8.self).trimmingCharacters(in: .newlines); if !text.isEmpty { report(.log(text)) } }
         let code: Int32
-        do { code = try shell.run(try ShellParser.parse(text), streams: ShellStreams(input: ShellInput(), output: output, error: ShellOutput())) } catch let error as ShellUnsupported {
+        do { code = try shell.run(try ShellParser.parse(text), streams: ShellStreams(input: ShellInput(), output: output, error: problems)) } catch let error as ShellUnsupported {
             log()
             throw OnDeviceError("\(recipe.script): qui non so eseguire \(error.detail).")
         }
         log()
-        guard code == 0 else { throw OnDeviceError("\(recipe.script) è finito con l'errore \(code): il motivo è nel log.") }
+        let messages = String(decoding: problems.data.suffix(8 << 10), as: UTF8.self)
+        if code != 0, Self.isAboutTheNetwork(messages) { throw Offline() }
+        guard code == 0 else {
+            // Quelli di cargo si sono già visti: qui ci sono anche quelli dello script.
+            if let last = messages.split(separator: "\n").last { report(.log(String(last))) }
+            throw OnDeviceError("\(recipe.script) è finito con l'errore \(code): il motivo è nel log.")
+        }
         if fm.fileExists(atPath: expected.path) { return expected }
         // Alcuni script lo lasciano altrove, e un passaggio successivo lo sposta.
         guard let found = FileTree.items(in: copy, root: copy).first(where: { $0.1.lastPathComponent == name }) else { throw OnDeviceError("\(recipe.script) è finito senza errori, ma non ha creato \(name).") }
