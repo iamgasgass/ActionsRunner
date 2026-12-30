@@ -1,6 +1,6 @@
 name: cargo per iOS
 
-# Compila cargo per iPhone (il risultato resta nella cache, da cui lo prende la build dell'app) e lo prova sul Mac insieme all'interprete.
+# Compila cargo per iPhone, come libreria (il risultato resta nella cache, da cui lo prende la build dell'app) e lo prova sul Mac insieme all'interprete.
 on:
   push:
     branches: [wright]
