@@ -37,10 +37,10 @@ struct InfoPlistBuilder {
         info.merge(expandAll(target.infoProperties.mapValues(\.plistValue), settings)) { _, new in new }
 
         if let main = ["UIMainStoryboardFile", "UIMainStoryboardFile~ipad", "NSMainNibFile"].first(where: { (info[$0] as? String).map { !$0.isEmpty && !hasStoryboard($0) } ?? false }) {
-            throw OnDeviceError("L'app parte da uno storyboard (\(info[main] as? String ?? "")), che sul dispositivo non si può compilare: preparalo prima su GitHub.")
+            throw OnDeviceError("L'app parte da uno storyboard (\(info[main] as? String ?? "")) che nel progetto non c'è, o che non è stato compilato: controlla il nome in Info.plist, oppure preparalo su GitHub.")
         }
         if usesStoryboard(info["UIApplicationSceneManifest"]) {
-            throw OnDeviceError("L'app apre le sue scene da uno storyboard, che sul dispositivo non si può compilare: preparalo prima su GitHub.")
+            throw OnDeviceError("L'app apre le sue scene da uno storyboard che nel progetto non c'è, o che non è stato compilato: controlla il nome in Info.plist, oppure preparalo su GitHub.")
         }
         // Senza schermata di avvio iOS eseguirebbe l'app in una finestra ridotta.
         for key in ["UILaunchStoryboardName", "UILaunchStoryboardName~ipad", "UILaunchStoryboards"] where !((info[key] as? String).map(hasStoryboard) ?? false) { info[key] = nil }

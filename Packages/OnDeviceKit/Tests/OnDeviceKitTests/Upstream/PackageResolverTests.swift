@@ -120,9 +120,9 @@ private func resolve(_ universe: Universe, _ roots: [(String, VersionRequirement
         await #expect(throws: PackageResolverError.self) {
             try await PackageResolver(inspector: branchy).resolve(roots: [.init(identity: id("A"), requirement: .any)])
         }
-        let foreign = BranchyInspector(base: u, dependency: .init(url: "https://gitlab.com/o/B", requirement: .versions(.any)))
+        let foreign = BranchyInspector(base: u, dependency: .init(url: "https://example.com/o/B", requirement: .versions(.any)))
         do { _ = try await PackageResolver(inspector: foreign).resolve(roots: [.init(identity: id("A"), requirement: .any)]); Issue.record("resolved") }
-        catch let error as PackageResolverError { #expect(error.message.contains("gitlab.com")) }
+        catch let error as PackageResolverError { #expect(error.message.contains("example.com")) }
         catch { Issue.record("wrong error") }
     }
 

@@ -189,4 +189,23 @@ private final class RemotePackages: PackageSource, @unchecked Sendable {
         try setup.builder.prepareSystemModules()
         #expect(setup.fake.modules.count == 3)
     }
+
+    @Test func packagesFromOtherHosts() throws {
+        func id(_ url: String) -> String? { try? PackageURL.normalize(url).id }
+        #expect(["https://github.com/O/r.git", "git@github.com:o/r.git", "ssh://git@github.com/o/R"].map(id) == ["o/r", "o/r", "o/r"])
+        #expect(id("https://gitlab.com/gruppo/altro/r.git") == "gitlab.com/gruppo/altro/r" && id("git@bitbucket.org:o_1/r.git") == "bitbucket.org/o_1/r")
+        for bad in ["https://github.com/a/b/c", "https://gitlab.com/../r/x", "https://gitlab.com/r", "https://bitbucket.org/a/b/c", "http://gitlab.com/a/b", "git@example.com:a/b", "https://x@github.com/a/b", "https://gitlab.com/a//b"] { #expect(id(bad) == nil, "\(bad)") }
+        let store = PackageSourceStore(root: FileManager.default.temporaryDirectory), tag = PackageTag(name: "1.0.0", version: SemanticVersion(1, 0, 0), commit: nil)
+        #expect(try store.directory(for: PackageURL.normalize("https://gitlab.com/a/b/c"), tag: tag).path.hasSuffix("/gitlab.com/a/b/c/1.0.0"))
+        #expect(throws: PackageSourceError.self) { try store.directory(for: PackageIdentity(owner: "a/..", repo: "r", host: "gitlab.com"), tag: tag) }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PROVA_RETE"] != nil)) func downloadsFromOtherHosts() async throws {
+        let source = GitHubPackageSource(token: nil)
+        for url in ["https://gitlab.com/gitlab-org/gitlab-test.git", "git@bitbucket.org:atlassian/aui.git"] {
+            let identity = try PackageURL.normalize(url), tag = try #require(try await source.tags(of: identity).first), file = try makeScratchDirectory().appendingPathComponent("a.tar.gz")
+            try await source.archive(of: identity, tag: tag, to: file)
+            print("RETE", identity, tag.name, try Data(contentsOf: file).prefix(2) == Data([0x1f, 0x8b]))
+        }
+    }
 }

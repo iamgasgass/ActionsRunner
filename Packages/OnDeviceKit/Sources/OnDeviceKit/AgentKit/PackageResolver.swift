@@ -76,7 +76,7 @@ public enum PackageResolverError: Error, Equatable, Sendable, MessageDescribing 
         case .unsupportedDependency(let requirer, let dependency, let reason):
             "\(requirer) dipende da \(dependency), ma \(reason)."
         case .notGitHub(let requirer, let url):
-            "\(requirer) dipende da \(url): sono supportati solo i pacchetti su GitHub."
+            "\(requirer) dipende da \(url): sono supportati solo i pacchetti su GitHub, GitLab e Bitbucket."
         case .unknownDependency(let requirer, let name):
             "\(requirer) richiede \(name), ma Package.swift non dice quale pacchetto lo fornisce."
         case .noUsableProduct(let package, let reason):

@@ -25,7 +25,7 @@ public struct PackageSourceStore: Sendable {
     public func directory(for identity: PackageIdentity, tag: PackageTag) throws -> URL {
         guard identity.isSafeName else { throw PackageSourceError.unsafeName(identity.id) }
         guard tag.isSafeName else { throw PackageSourceError.unsafeName(tag.name) }
-        let directory = root.appendingPathComponent(identity.owner).appendingPathComponent(identity.repo).appendingPathComponent(tag.name)
+        let directory = root.appendingPathComponent(identity.id).appendingPathComponent(tag.name)
         let base = ProjectPaths.canonical(root)
         guard ProjectPaths.canonical(directory).hasPrefix(base + "/") else { throw PackageSourceError.unsafeName(tag.name) }
         return directory

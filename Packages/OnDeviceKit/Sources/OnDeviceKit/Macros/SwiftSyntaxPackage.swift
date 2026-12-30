@@ -4,7 +4,7 @@ import Foundation
 enum SwiftSyntaxPackage {
     static func isIt(_ url: String) -> Bool {
         guard let identity = try? PackageURL.normalize(url) else { return PackageManifest.packageName(of: url) == "swift-syntax" }
-        return ["swiftlang", "apple"].contains(identity.owner.lowercased()) && identity.repo.lowercased() == "swift-syntax"
+        return identity.isGitHub && ["swiftlang", "apple"].contains(identity.owner.lowercased()) && identity.repo.lowercased() == "swift-syntax"
     }
 
     static func provides(_ need: ExternalDependency, in manifest: PackageManifest) -> Bool {

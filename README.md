@@ -202,7 +202,7 @@ sceglie da sé come consegnare l'IPA:
 ### Cosa si può compilare
 
 Progetti `.xcodeproj` e XcodeGen, app di Swift Playgrounds e cartelle con un file `@main`, con framework
-interni e pacchetti Swift, locali o su GitHub (versione, branch o commit completo).
+interni e pacchetti Swift, locali o su GitHub, GitLab e Bitbucket (versione, branch o commit completo).
 
 | Elemento | Sul dispositivo |
 | --- | --- |
@@ -221,6 +221,8 @@ interni e pacchetti Swift, locali o su GitHub (versione, branch o commit complet
 | Storyboard e interfacce `.xib`, anche nei pacchetti Swift | sì, per gli elementi più usati; se ce n'è uno che il motore non sa tradurre, l'app lo dice e propone GitHub |
 | App per Apple Watch | no: l'app si compila senza, oppure si prepara su GitHub |
 | C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |
+| Swift che usa direttamente classi e contenitori di C++ (`objcxx`, `.interoperabilityMode(.Cxx)`) | sì, anche nei pacchetti |
+| Risorse dei pacchetti Swift | sì, tutti i tipi: `.process`, `.copy`, `.embedInCode` e quelle per lingua, anche da Objective-C |
 | Pacchetti con framework già compilati (`binaryTarget`) | sì, scaricati e verificati con l'impronta di `Package.swift` |
 | Plugin di build che controllano solo lo stile (SwiftLint, SwiftFormat) | si saltano: l'app è la stessa |
 | Macro dei pacchetti Swift | sì, compilate ed eseguite sul dispositivo, con la versione di swift-syntax di Xcode |
@@ -236,8 +238,8 @@ Di `UIImage(named:)` vale sempre la variante chiara; `Image("nome")` e `UIImage.
 
 ### App complete: la preparazione su GitHub
 
-Alcune parti si creano solo su un Mac: le librerie in Rust, gli storyboard, ciò che producono gli script che
-usano programmi non disponibili sull'iPhone. Se al progetto ne servono, l'app le elenca e propone:
+Alcune parti si creano solo su un Mac: le librerie in Rust, ciò che producono gli script che usano programmi non
+disponibili sull'iPhone, gli elementi di storyboard e `.xib` che il motore non sa tradurre. Se al progetto ne servono, l'app le elenca e propone:
 
 - **Prepara con GitHub**: carica una copia nel branch `actionsrunner-frameworks`. Un Mac esegue i passaggi del
   workflow del progetto fino alla compilazione, saltando quelli che pubblicano, e al termine l'app importa il
@@ -270,7 +272,7 @@ Per tutto il resto c'è il motore GitHub.
 - App Transport Security attivo: nessuna connessione non cifrata verso internet. L'IPA per LiveContainer è
   servito solo su `127.0.0.1`, per pochi minuti.
 - Nessuna analisi, telemetria o servizio esterno oltre a GitHub, ad Apple (solo per scaricare l'SDK) e ai
-  siti da cui un pacchetto Swift dichiara di scaricare i suoi framework già compilati.
+  siti che il tuo progetto indica per i suoi pacchetti: GitLab, Bitbucket, PyPI e quelli dei framework già compilati.
 
 ## Build con GitHub Actions
 

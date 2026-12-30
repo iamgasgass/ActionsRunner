@@ -3,7 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// Tag e archivi dei pacchetti da GitHub. I repository pubblici si leggono senza credenziali e senza consumare il limite
+/// Tag e archivi dei pacchetti da GitHub, e quelli pubblici da GitLab e Bitbucket. I repository pubblici si leggono senza credenziali e senza consumare il limite
 /// dell'API; il token, se c'è, serve solo per quelli privati ed è inviato solo a `api.github.com`.
 public struct GitHubPackageSource: PackageSource {
     private static let maxTagPages = 10
@@ -24,7 +24,7 @@ public struct GitHubPackageSource: PackageSource {
     public func tags(of identity: PackageIdentity) async throws -> [PackageTag] {
         guard identity.isSafeName else { throw PackageSourceError.unsafeName(identity.id) }
         let tags: [PackageTag]
-        do { tags = try await publicTags(of: identity) } catch PackageSourceError.notFound where token != nil {
+        do { tags = try await publicTags(of: identity) } catch PackageSourceError.notFound where token != nil && identity.isGitHub {
             tags = try await apiTags(of: identity)
         }
         guard !tags.isEmpty else { throw PackageSourceError.noReleases(identity) }
@@ -52,7 +52,7 @@ public struct GitHubPackageSource: PackageSource {
                 if parts.count >= 2, parts[1] == name { return parts[0] }
             }
             throw PackageSourceError.noBranch(identity, branch)
-        } catch PackageSourceError.notFound where token != nil {
+        } catch PackageSourceError.notFound where token != nil && identity.isGitHub {
             struct Reference: Decodable { struct Object: Decodable { let sha: String }; let object: Object }
             let path = branch.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "._-/"))) ?? branch
             let (data, status) = try await http.data(for: apiRequest("repos/\(identity.id)/git/ref/heads/\(path)"), limit: Self.maxTagBytes)
@@ -105,9 +105,14 @@ public struct GitHubPackageSource: PackageSource {
     public func archive(of identity: PackageIdentity, tag: PackageTag, to file: URL) async throws {
         guard identity.isSafeName, tag.isSafeName else { throw PackageSourceError.unsafeName(tag.name) }
         let limit = PackageLimits.standard.compressedBytes, reference = tag.isCommit ? tag.name : "refs/tags/\(tag.name)"
-        let direct = URLRequest(url: URL(string: "https://codeload.github.com/\(identity.id)/tar.gz/\(reference)")!)
-        var status = try await http.download(direct, to: file, limit: limit)
-        if status == 404 || status == 401, token != nil {
+        let fixed = tag.commit.flatMap { PackageTag.isCommit($0) ? $0 : nil } ?? tag.name
+        let address = switch identity.host {
+        case PackageIdentity.gitLab: "\(identity.canonicalURL)/-/archive/\(fixed)/\(identity.repo).tar.gz"
+        case PackageIdentity.bitbucket: "\(identity.canonicalURL)/get/\(fixed).tar.gz"
+        default: "https://codeload.github.com/\(identity.id)/tar.gz/\(reference)"
+        }
+        var status = try await http.download(URLRequest(url: URL(string: address)!), to: file, limit: limit)
+        if status == 404 || status == 401, token != nil, identity.isGitHub {
             status = try await http.download(apiRequest("repos/\(identity.id)/tarball/\(reference)"), to: file, limit: limit)
         }
         try Self.check(status, identity: identity)
@@ -130,6 +135,7 @@ public struct GitHubPackageSource: PackageSource {
         switch status {
         case 200: return
         case 401, 404: throw PackageSourceError.notFound(identity)
+        case 403 where !identity.isGitHub: throw PackageSourceError.notFound(identity)
         case 403, 429: throw PackageSourceError.rateLimited
         default: throw PackageSourceError.badResponse
         }
