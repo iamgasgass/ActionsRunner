@@ -2,17 +2,39 @@
 
 static void release_thread(void *value) {
     Thread *thread = value;
-    munmap(thread->stack, SIDE_STACK);
+    thread->current = NULL;
+    thread->root = NULL;
+    thread->low = thread->high = 0;
+    // La pila torna vuota, tranne la cima dove sta questo stato.
+    madvise(thread->stack, SIDE_STACK - (64 << 10), MADV_FREE);
+#ifndef __APPLE__
+    odrun_thread = NULL;
+#endif
+    atomic_store(&thread->is_used, 0);
 }
 
 static Thread *this_thread(void) {
     Thread *thread = pthread_getspecific(thread_key);
     if (thread) return thread;
-    // Le pagine si occupano solo quando servono. Lo stato del thread sta in cima alla sua pila.
-    uint8_t *stack = mmap(NULL, SIDE_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (stack == MAP_FAILED) return NULL;
-    thread = (Thread *)(stack + SIDE_STACK - 256);
-    thread->stack = stack;
+    for (thread = atomic_load(&odrun_threads); thread; thread = thread->next) {
+        int expected = 0;
+        if (atomic_compare_exchange_strong(&thread->is_used, &expected, 1)) break;
+    }
+    if (!thread) {
+        // Le pagine si occupano solo quando servono. Lo stato del thread sta in cima alla sua pila.
+        uint8_t *stack = mmap(NULL, SIDE_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (stack == MAP_FAILED) return NULL;
+        thread = (Thread *)(stack + SIDE_STACK - 256);
+        thread->stack = stack;
+        thread->is_used = 1;
+        thread->next = atomic_load(&odrun_threads);
+        while (!atomic_compare_exchange_weak(&odrun_threads, &thread->next, thread)) {}
+    }
+    thread->current = NULL; thread->root = NULL; thread->count = 0; thread->landing = 0;
+#ifdef __APPLE__
+    thread->high = (uint64_t)pthread_get_stackaddr_np(pthread_self());
+    thread->low = thread->high - pthread_get_stacksize_np(pthread_self());
+#endif
     pthread_setspecific(thread_key, thread);
 #ifndef __APPLE__
     odrun_thread = thread;
@@ -42,6 +64,19 @@ static void copy_vectors(CPU *c, ucontext_t *u) {
     while (head->magic && head->magic != FPSIMD_MAGIC) head = (struct _aarch64_ctx *)((char *)head + head->size);
     if (head->magic) memcpy(c->v, ((struct fpsimd_context *)head)->vregs, sizeof c->v);
 #endif
+}
+
+static void read_registers(CPU *c, ucontext_t *u) {
+    for (int i = 0; i < 29; i++) c->x[i] = REGISTER(u, i);
+    c->x[29] = REGISTER_FP(u); c->x[30] = REGISTER_LR(u); c->x[ZERO] = 0; c->x[SP] = REGISTER_SP(u);
+    copy_vectors(c, u);
+}
+
+/// Quando il segnale finisce, il thread riparte dall'esecutore, sulla sua pila.
+static void enter(CPU *c, ucontext_t *u) {
+    REGISTER(u, 0) = (uint64_t)c;
+    REGISTER_SP(u) = (uint64_t)c & ~(uint64_t)15;
+    REGISTER_PC(u) = (uint64_t)odrun_enter;
 }
 
 static _Noreturn void bad_access(void) { stop(ODRUN_TRAPPED, 0, "il programma ha letto o scritto dove non poteva"); }
@@ -81,12 +116,30 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         if (code->is_retired) { REGISTER(u, 0) = 0; REGISTER_PC(u) = REGISTER_LR(u); errno = saved; return; }
         Thread *thread = this_thread();
         if (!thread) _exit(70);
+        uint64_t sp = REGISTER_SP(u);
+        if (thread->current && (pc == thread->landing || pc == REGISTER_LR(u)) && sp >= thread->current->x[SP]) {
+            // Un'eccezione è arrivata a chi la gestisce: si riparte da lì, e le chiamate più interne non esistono più.
+            CPU *c = thread->current;
+            while (c->previous && sp >= c->floor) c = c->previous;
+            thread->landing = 0;
+            read_registers(c, u);
+            c->pc = pc; c->start = code->start; c->end = code->end; c->ops = code->ops;
+            c->watchedSize = 0;
+            thread->current = c;
+            enter(c, u);
+            errno = saved;
+            return;
+        }
+        // Ne ha gestita una il sistema, che ora chiama altro codice: lo stato di chi l'aveva lanciata non serve più.
+        while (thread->current && sp > thread->current->x[SP] && sp < thread->high) {
+            CPU *gone = thread->current;
+            if (!gone->previous) leave_program(thread);
+            thread->current = gone->previous;
+        }
         uint64_t top = thread->current ? thread->current->host : (uint64_t)thread;
         if (top < (uint64_t)thread->stack + (64 << 10)) { REGISTER_SP(u) = (uint64_t)thread & ~(uint64_t)15; REGISTER_PC(u) = (uint64_t)bad_access; errno = saved; return; }
         CPU *c = (CPU *)((top - sizeof(CPU) - 64) & ~(uint64_t)63);
-        for (int i = 0; i < 29; i++) c->x[i] = REGISTER(u, i);
-        c->x[29] = REGISTER_FP(u); c->x[30] = REGISTER_LR(u); c->x[ZERO] = 0; c->x[SP] = REGISTER_SP(u);
-        copy_vectors(c, u);
+        read_registers(c, u);
         c->pc = pc; c->back = REGISTER_LR(u); c->floor = REGISTER_SP(u);
         c->start = code->start; c->end = code->end; c->ops = code->ops;
         c->previous = thread->current; c->thread = thread;
@@ -99,9 +152,7 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         }
         c->watchedSize = 0; c->N = c->Z = c->C = c->V = 0; c->host = (uint64_t)c;
         thread->current = c;
-        REGISTER(u, 0) = (uint64_t)c;
-        REGISTER_SP(u) = (uint64_t)c & ~(uint64_t)15;
-        REGISTER_PC(u) = (uint64_t)odrun_enter;
+        enter(c, u);
         errno = saved;
         return;
     }
@@ -120,6 +171,54 @@ static void on_fault(int number, siginfo_t *info, void *context) {
     sigaction(number, next, NULL);
 }
 
+// MARK: Eccezioni
+
+/// Le tabelle con cui si risalgono le chiamate del codice letto.
+static struct { _Atomic uintptr_t start; uintptr_t end; odrun_unwinding tables; } unwindings[MAX_CODES];
+
+bool odrun_add_unwinding(const void *start, size_t size, odrun_unwinding tables) {
+    bool done = false;
+    pthread_mutex_lock(&code_lock);
+    for (int i = 0; i < MAX_CODES && !done; i++) {
+        if (atomic_load(&unwindings[i].start)) continue;
+        unwindings[i].end = (uintptr_t)start + size;
+        unwindings[i].tables = tables;
+        atomic_store(&unwindings[i].start, (uintptr_t)start);
+        done = true;
+    }
+    pthread_mutex_unlock(&code_lock);
+    return done;
+}
+
+void odrun_remove_unwinding(const void *start) {
+    for (int i = 0; i < MAX_CODES; i++) if (atomic_load(&unwindings[i].start) == (uintptr_t)start) atomic_store(&unwindings[i].start, 0);
+}
+
+#ifdef __APPLE__
+/// Il sistema chiede a chi appartiene un indirizzo che non conosce. Quando è il punto da cui ripartire, e non quello di una chiamata
+/// (che si cerca un byte prima), si ricorda.
+static int find_unwinding(uintptr_t address, odrun_unwinding *tables) {
+    for (int i = 0; i < MAX_CODES; i++) {
+        uintptr_t start = atomic_load(&unwindings[i].start);
+        if (!start || address < start || address >= unwindings[i].end) continue;
+        *tables = unwindings[i].tables;
+        Thread *thread = pthread_getspecific(thread_key);
+        if (thread && !(address & 3)) thread->landing = address;
+        return 1;
+    }
+    return 0;
+}
+
+static void (*old_terminate)(void);
+/// Un'eccezione che nessuno gestisce chiude il programma, non l'app.
+static void on_terminate(void) {
+    Thread *thread = pthread_getspecific(thread_key);
+    if (thread && thread->current) stop(ODRUN_TRAPPED, 0, "si è fermato per un'eccezione che non ha gestito");
+    if (old_terminate) old_terminate();
+    abort();
+}
+#endif
+
 static void prepare(void) {
     if (pthread_key_create(&thread_key, release_thread)) return;
 #ifdef __APPLE__
@@ -131,6 +230,10 @@ static void prepare(void) {
     for (odrun_slot = 0; odrun_slot < 768 && base[odrun_slot] != magic; odrun_slot++) {}
     pthread_setspecific(thread_key, NULL);
     if (odrun_slot == 768 || base[odrun_slot] != 0) return;
+    int (*add)(int (*)(uintptr_t, odrun_unwinding *)) = dlsym(RTLD_DEFAULT, "__unw_add_find_dynamic_unwind_sections");
+    has_exceptions = add && !add(find_unwinding);
+    void (*(*set)(void (*)(void)))(void) = dlsym(RTLD_DEFAULT, "_ZSt13set_terminatePFvvE");
+    if (set) old_terminate = set(on_terminate);
 #endif
     is_ready = true;
 }
@@ -149,6 +252,7 @@ static void install(void) {
     }
 }
 
+bool odrun_has_exceptions(void) { install(); return has_exceptions; }
 bool odrun_is_available(void) { install(); return is_ready; }
 
 bool odrun_add_code(const void *code, size_t size) {

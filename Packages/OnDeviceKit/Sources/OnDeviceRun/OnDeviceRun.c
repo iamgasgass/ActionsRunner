@@ -4,6 +4,7 @@
 volatile int odrun_stop = 0;
 
 #if defined(__aarch64__) && !defined(__arm64e__)
+#include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
 #include <setjmp.h>
@@ -59,6 +60,7 @@ struct CPU {
     uint64_t kept[21];    // Solo nella chiamata più esterna: x19-x30, sp e d8-d15 di chi l'ha fatta, per tornarci da qualunque punto.
 };
 _Static_assert(offsetof(CPU, pc) == 272 && offsetof(CPU, host) == 280 && offsetof(CPU, v) == 288, "odrun_enter legge queste posizioni");
+_Static_assert(offsetof(CPU, previous) == 824 && offsetof(CPU, thread) == 832, "odrun_leave legge queste posizioni");
 
 typedef struct Root {
     jmp_buf back;
@@ -69,11 +71,20 @@ typedef struct Root {
 
 struct Thread {
     CPU *current;         // 0: lo legge odrun_leave.
+    uint64_t low, high;   // 8, 16: la pila del thread. Le legge chi risale le chiamate per un'eccezione.
+    Thread *next;         // 24: questi stati non si liberano mai, e un thread nuovo riusa quello di uno finito.
+    _Atomic int is_used;
+    uint64_t landing;     // Dove sta per ripartire il programma dopo un'eccezione.
     uint8_t *stack;
     Root *root;
     uint64_t count;
     int generation;       // Il programma per cui lavora.
 };
+
+_Static_assert(offsetof(Thread, low) == 8 && offsetof(Thread, high) == 16 && offsetof(Thread, next) == 24, "lo legge RETURN_ADDRESS");
+
+/// Tutti gli stati dei thread, dal più recente.
+Thread *_Atomic odrun_threads __attribute__((used));
 
 enum { MAX_CODES = 1024, SIDE_STACK = 16 << 20 };
 static Code codes[MAX_CODES];
@@ -81,7 +92,7 @@ static _Atomic int code_count;
 static pthread_mutex_t code_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_key_t thread_key;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
-static bool is_ready;
+static bool is_ready, has_exceptions;
 /// Perché il programma si è fermato, quando lo ha deciso un thread diverso da quello che lo ha avviato.
 static odrun_result pending;
 static _Atomic int has_pending;
@@ -115,6 +126,24 @@ static _Noreturn void stop(int status, int code, const char *message);
 #else
 #define THREAD_X16 " mrs x16, tpidr_el0\n add x16, x16, #:tprel_hi12:odrun_thread\n add x16, x16, #:tprel_lo12_nc:odrun_thread\n ldr x16, [x16]\n"
 #endif
+// Un'eccezione di C++ (o un panic di Rust) risale le chiamate dalla funzione vera che l'ha lanciata fino a chi la gestisce, che può
+// essere codice letto. Per il sistema chi ha chiamato la funzione è odrun_leave: queste istruzioni di DWARF gli dicono di proseguire da
+// dove il programma credeva di averla chiamata, cioè x30 nello stato la cui pila è quella di adesso.
+//   threads = *(pc + 8) + pc + 8; t = *threads; finché la pila non è di t: t = t->next; c = t->current; finché c->x[SP] non è la pila: c = c->previous; c->x[30]
+#define RETURN_ADDRESS " .cfi_escape 0x16, 30, 72," \
+    "0x92, 32, 8, 0x12, 0x06, 0x22, 0x06," /* bregx pc+8, dup, deref, plus, deref          [cfa t]        0 */ \
+    "0x12, 0x23, 8, 0x06, 0x15, 2, 0x2c,"  /* A: dup, +8, deref, pick 2, le                 [cfa t ok]     7 */ \
+    "0x15, 1, 0x23, 16, 0x06, 0x15, 3, 0x2b, 0x1a," /* pick 1, +16, deref, pick 3, gt, and  [cfa t ok]    14 */ \
+    "0x28, 11, 0,"                         /* bra B                                          [cfa t]       23 */ \
+    "0x23, 24, 0x06, 0x12, 0x28, 0xe6, 0xff," /* +24, deref, dup, bra A                      [cfa t]       26 */ \
+    "0x2f, 30, 0, 0x96,"                   /* skip fine                                                    33 */ \
+    "0x06,"                                /* B: deref                                       [cfa c]       37 */ \
+    "0x12, 0x30, 0x29, 0x28, 22, 0,"       /* C: dup, lit0, eq, bra fine                     [cfa c]       38 */ \
+    "0x12, 0x23, 0x80, 0x02, 0x06, 0x15, 2, 0x29," /* dup, +256, deref, pick 2, eq           [cfa c ok]    44 */ \
+    "0x28, 7, 0,"                          /* bra D                                          [cfa c]       52 */ \
+    "0x23, 0xb8, 0x06, 0x06, 0x2f, 0xe8, 0xff," /* +824, deref, skip C                                     55 */ \
+    "0x23, 0xf0, 0x01, 0x06,"              /* D: +240, deref                                 [cfa pc]      62 */ \
+    "0x96, 0x96, 0x96, 0x96, 0x96, 0x96\n" /* fine                                                         66 */
 __asm__(
 ".text\n.p2align 2\n"
 // Ci si arriva da `on_fault`, sulla pila dell'esecutore, con lo stato in x0. Alla fine torna a chi aveva chiamato, con i suoi registri.
@@ -127,19 +156,22 @@ SYMBOL(odrun_enter) ":\n mov x19, x0\n bl " SYMBOL(odrun_loop) "\n mov x16, x19\
 // Torna a chi aveva fatto la chiamata più esterna, come se fosse finita.
 SYMBOL(odrun_unwind) ":\n ldp x19, x20, [x0]\n ldp x21, x22, [x0, #16]\n ldp x23, x24, [x0, #32]\n ldp x25, x26, [x0, #48]\n ldp x27, x28, [x0, #64]\n ldp x29, x30, [x0, #80]\n ldr x17, [x0, #96]\n"
 " ldp d8, d9, [x0, #104]\n ldp d10, d11, [x0, #120]\n ldp d12, d13, [x0, #136]\n ldp d14, d15, [x0, #152]\n mov sp, x17\n mov x0, #0\n ret\n"
-".globl " SYMBOL(odrun_leave) "\n" SYMBOL(odrun_leave) ":\n"
+".globl " SYMBOL(odrun_leave) "\n" SYMBOL(odrun_leave) ":\n .cfi_startproc\n"
 " stp x29, x30, [sp, #-160]!\n stp x19, x20, [sp, #16]\n stp x21, x22, [sp, #32]\n stp x23, x24, [sp, #48]\n stp x25, x26, [sp, #64]\n stp x27, x28, [sp, #80]\n stp d8, d9, [sp, #96]\n stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n"
 " mov x16, x0\n mov x17, sp\n str x17, [x16, #280]\n ldr x17, [x16, #256]\n mov sp, x17\n mov x17, x1\n"
 " ldp q0, q1, [x16, #288]\n ldp q2, q3, [x16, #320]\n ldp q4, q5, [x16, #352]\n ldp q6, q7, [x16, #384]\n"
 " ldp x0, x1, [x16]\n ldp x2, x3, [x16, #16]\n ldp x4, x5, [x16, #32]\n ldp x6, x7, [x16, #48]\n ldp x8, x9, [x16, #64]\n ldp x10, x11, [x16, #80]\n ldp x12, x13, [x16, #96]\n ldp x14, x15, [x16, #112]\n"
 " ldp x19, x20, [x16, #152]\n ldp x21, x22, [x16, #168]\n ldp x23, x24, [x16, #184]\n ldp x25, x26, [x16, #200]\n ldp x27, x28, [x16, #216]\n ldr x29, [x16, #232]\n"
-" blr x17\n"
-THREAD_X16 " ldr x16, [x16]\n"
+" .cfi_def_cfa sp, 0\n" RETURN_ADDRESS
+// Chi legge le istruzioni qui sopra trova la distanza da `odrun_threads` otto byte dopo il ritorno.
+" .p2align 3\n nop\n blr x17\n b 1f\n nop\n0: .quad " SYMBOL(odrun_threads) " - 0b\n1:\n"
+// Di solito lo stato è l'ultimo. Se la funzione ha gestito un'eccezione partita da codice letto più in là, ne sono rimasti di superati.
+THREAD_X16 " ldr x16, [x16]\n2: ldr x17, [x16, #256]\n sub x17, sp, x17, uxtx\n cbz x17, 3f\n ldr x16, [x16, #824]\n b 2b\n3:\n"
 " stp q0, q1, [x16, #288]\n stp q2, q3, [x16, #320]\n stp q4, q5, [x16, #352]\n stp q6, q7, [x16, #384]\n"
 " stp x0, x1, [x16]\n stp x2, x3, [x16, #16]\n stp x4, x5, [x16, #32]\n stp x6, x7, [x16, #48]\n stp x8, x9, [x16, #64]\n stp x10, x11, [x16, #80]\n stp x12, x13, [x16, #96]\n stp x14, x15, [x16, #112]\n"
 " stp x19, x20, [x16, #152]\n stp x21, x22, [x16, #168]\n stp x23, x24, [x16, #184]\n stp x25, x26, [x16, #200]\n stp x27, x28, [x16, #216]\n str x29, [x16, #232]\n mov x17, sp\n str x17, [x16, #256]\n"
-" ldr x17, [x16, #280]\n mov sp, x17\n"
-" ldp x19, x20, [sp, #16]\n ldp x21, x22, [sp, #32]\n ldp x23, x24, [sp, #48]\n ldp x25, x26, [sp, #64]\n ldp x27, x28, [sp, #80]\n ldp d8, d9, [sp, #96]\n ldp d10, d11, [sp, #112]\n ldp d12, d13, [sp, #128]\n ldp d14, d15, [sp, #144]\n ldp x29, x30, [sp], #160\n ret\n");
+" ldr x17, [x16, #832]\n str x16, [x17]\n ldr x17, [x16, #280]\n mov sp, x17\n"
+" ldp x19, x20, [sp, #16]\n ldp x21, x22, [sp, #32]\n ldp x23, x24, [sp, #48]\n ldp x25, x26, [sp, #64]\n ldp x27, x28, [sp, #80]\n ldp d8, d9, [sp, #96]\n ldp d10, d11, [sp, #112]\n ldp d12, d13, [sp, #128]\n ldp d14, d15, [sp, #144]\n ldp x29, x30, [sp], #160\n ret\n .cfi_endproc\n");
 
 // MARK: Codice
 
@@ -562,6 +594,9 @@ OP(unknown) {
 #else
 
 bool odrun_is_available(void) { return false; }
+bool odrun_has_exceptions(void) { return false; }
+bool odrun_add_unwinding(const void *start, size_t size, odrun_unwinding tables) { (void)start; (void)size; (void)tables; return false; }
+void odrun_remove_unwinding(const void *start) { (void)start; }
 bool odrun_add_code(const void *code, size_t size) { (void)code; (void)size; return false; }
 void odrun_remove_code(const void *code) { (void)code; }
 void odrun_retire_code(const void *code, bool is_retired) { (void)code; (void)is_retired; }

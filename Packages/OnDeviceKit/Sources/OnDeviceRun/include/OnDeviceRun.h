@@ -16,6 +16,13 @@ void odrun_remove_code(const void *code);
 /// Il codice resta, ma chi ci entra torna subito indietro: può essere un thread creato poco prima che il programma finisse.
 void odrun_retire_code(const void *code, bool is_retired);
 
+/// Dove sono le tabelle per risalire le chiamate di un'immagine: servono alle eccezioni di C++ e ai panic di Rust.
+typedef struct { uintptr_t base, dwarf; size_t dwarf_size; uintptr_t compact; size_t compact_size; } odrun_unwinding;
+bool odrun_add_unwinding(const void *start, size_t size, odrun_unwinding tables);
+void odrun_remove_unwinding(const void *start);
+/// Vero se questo sistema accetta quelle tabelle. Altrimenti un programma che lancia un'eccezione si ferma.
+bool odrun_has_exceptions(void);
+
 typedef struct {
     uint64_t x[8];
     /// 0 se la funzione è tornata; altrimenti il motivo per cui si è fermata.

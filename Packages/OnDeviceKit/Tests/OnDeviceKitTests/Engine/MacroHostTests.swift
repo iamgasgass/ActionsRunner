@@ -4,7 +4,7 @@ import Testing
 @testable import OnDeviceKit
 
 /// Una macro compilata con lo swift-syntax di Xcode e fatta eseguire come sul telefono: letta da OnDeviceRun, mai caricata dal sistema.
-@Suite(.serialized) struct MacroHostTests {
+extension InsideTheApp { @Suite(.serialized) struct MacroHostTests {
     private struct Failure: Error, CustomStringConvertible { let description: String }
 
     @discardableResult private func run(_ arguments: String...) throws -> String {
@@ -89,5 +89,5 @@ import Testing
         for _ in 0..<100 { _ = try send(macros, attached("member")) }
         print("ONDEVICE macro: \(Date().timeIntervalSince(repeated) * 10) ms per espansione")
     }
-}
+} }
 #endif

@@ -5,7 +5,10 @@ import OnDeviceRun
 import Testing
 
 /// Il codice arm64 che il sistema non lascia avviare gira lo stesso, letto un'istruzione alla volta.
-@Suite(.serialized) struct OnDeviceRunTests {
+/// Uno alla volta: ciò che l'esecutore sa di un programma in corso è di tutta l'app.
+@Suite(.serialized) enum InsideTheApp {}
+
+extension InsideTheApp { @Suite(.serialized) struct OnDeviceRunTests {
     /// `Fixtures/Esecutore/prova.c` compilato per arm64 e collegato a partire da 0x278.
     private static let code: [UInt32] = [
         0xb9400008, 0xb9400029, 0x4b090100, 0xd65f03c0, 0x5290d408, 0x72a00028, 0x9100c009, 0x5280002a, 0xb82a012b, 0x71000508, 0x54ffffc1, 0x528009a0, 0xd65f03c0, 0xd2800008, 0x1e22c021, 0x1e620002,
@@ -79,5 +82,5 @@ import Testing
         }
         #expect(call("fib", 10).x.0 == 55)
     }
-}
+} }
 #endif

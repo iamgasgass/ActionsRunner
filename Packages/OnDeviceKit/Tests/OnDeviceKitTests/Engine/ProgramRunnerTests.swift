@@ -4,7 +4,7 @@ import Testing
 @testable import OnDeviceKit
 
 /// Programmi veri, compilati con Xcode e letti da OnDeviceRun come sul telefono.
-@Suite(.serialized) struct ProgramRunnerTests {
+extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
     private struct Failure: Error, CustomStringConvertible { let description: String }
 
     private func run(_ arguments: String...) throws {
@@ -79,16 +79,28 @@ import Testing
     @Test func programsStartedByScripts() throws {
         let root = try makePackageTree(["dati/a.txt": "uno", "strumenti/gen.cpp": #"""
         #include <fstream>
+        #include <cstdlib>
         #include <iostream>
         #include <map>
         #include <string>
+        #include <stdexcept>
         #include <unistd.h>
         int main(int n, char **parole) {
             std::ifstream ingresso(parole[1]); std::string riga; std::getline(ingresso, riga);
             std::map<std::string, int> conto; for (char c : riga) conto[std::string(1, c)]++;
             std::ofstream(parole[2]) << riga << conto.size();
-            try { throw std::string("lanciata"); } catch (const std::string &s) { std::cout << s << std::endl; }
-            if (n > 3) { execl("/bin/ls", "ls", nullptr); }
+            struct Segno { int &volte; ~Segno() { volte++; } };
+            int chiusi = 0, presi = 0;
+            for (int i = 0; i < 100; i++) {
+                try { Segno segno{chiusi}; if (i % 2) throw std::string("lanciata"); std::stoi("non un numero"); }
+                catch (const std::string &s) { presi += s.size() == 8; } catch (const std::invalid_argument &e) { presi++; }
+            }
+            // Una funzione del sistema in mezzo tra chi lancia e chi prende.
+            int numeri[] = {3, 1, 2};
+            try { Segno segno{chiusi}; qsort(numeri, 3, sizeof(int), [](const void *, const void *) -> int { throw 5; }); } catch (int valore) { presi += valore; }
+            std::cout << chiusi << " " << presi << std::endl;
+            if (n == 5) throw 7;
+            if (n == 4) { execl("/bin/ls", "ls", nullptr); }
             return 0;
         }
         """#]), work = try makeScratchDirectory()
@@ -98,8 +110,10 @@ import Testing
         let files = ShellFiles(root: root, shadow: shadow, writable: [], temporary: temporary), output = ShellOutput(), error = ShellOutput()
         let shell = ShellInterpreter(files: files, folder: root, environment: ["PATH": "/usr/bin:/bin"]), streams = ShellStreams(input: ShellInput(), output: output, error: error)
         let code = try shell.run(try ShellParser.parse("strumenti/gen dati/a.txt \"$PWD/dati/b.txt\" && cat dati/b.txt"), streams: streams)
-        #expect(code == 0 && text(output.data) == "lanciata\nuno3", "\(text(output.data)) \(text(error.data))")
+        #expect(code == 0 && text(output.data) == "101 105\nuno3", "\(text(output.data)) \(text(error.data))")
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("dati/b.txt").path))
+        // Nessuno la prende: si ferma il programma, non l'app.
+        #expect(try shell.run(try ShellParser.parse("strumenti/gen dati/a.txt dati/c.txt x y"), streams: streams) == 134 && text(error.data).contains("un'eccezione che non ha gestito"), "\(text(error.data))")
         #expect(throws: ShellUnsupported.self) { try shell.run(try ShellParser.parse("strumenti/gen dati/a.txt dati/c.txt altro"), streams: streams) }
     }
 
@@ -154,5 +168,5 @@ import Testing
         try JSONEncoder().encode(input).write(to: request)
         #expect(try ProgramRunner.run(program, arguments: [request.path, answer.path], environment: [:], folder: work, scratch: work).code == 1)
     }
-}
+} }
 #endif

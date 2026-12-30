@@ -444,10 +444,16 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
         if (!code) break;
         if (odrun_add_code(code, high - low)) image->code[image->codes++] = code; else fail(image, "c'è troppo codice");
     }
+    if (!image->failed) {
+        size_t dwarf, compact;
+        uintptr_t frames = (uintptr_t)odrun_section(image, "__eh_frame", &dwarf), entries = (uintptr_t)odrun_section(image, "__unwind_info", &compact);
+        if (frames || entries) odrun_add_unwinding(image->memory, image->length, (odrun_unwinding){(uintptr_t)image->memory, frames, dwarf, entries, compact});
+    }
     if (!image->failed) classes(image);
     if (!image->failed) types(image);
     if (image->failed) {
         for (int i = 0; i < image->codes; i++) odrun_remove_code(image->code[i]);
+        odrun_remove_unwinding(image->memory);
         if (image->memory) munmap(image->memory, image->length);
         free(image->table);
         free(image);
@@ -595,6 +601,7 @@ bool odrun_contains(const odrun_image *image, const void *address, void **base) 
 
 static void release(odrun_image *image) {
     for (int i = 0; i < image->codes; i++) odrun_remove_code(image->code[i]);
+    odrun_remove_unwinding(image->memory);
     if (image->templateSize) pthread_key_delete(image->key);
     munmap(image->memory, image->length);
     for (uint32_t i = 0; i < image->globalCount; i++) free(image->globals[i].start);
