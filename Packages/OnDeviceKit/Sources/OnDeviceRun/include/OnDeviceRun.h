@@ -120,6 +120,9 @@ void odrun_set_starters(const odrun_starters *starters);
 /// lo stesso thread fa prima la sua parte, e quando avvia l'altro programma torna a `fork` con il suo numero e la memoria di allora.
 void *odrun_fork_function(const char *name);
 
+/// Come `dlsym`, ma per le funzioni del sistema dà sempre le sue, anche a una libreria che ne ha con lo stesso nome.
+void *odrun_system_symbol(void *library, const char *name);
+
 // MARK: Registro
 
 /// Da qui in poi, se l'app si chiude per un errore, dove è successo finisce in questo file, che si svuota. NULL: basta così.

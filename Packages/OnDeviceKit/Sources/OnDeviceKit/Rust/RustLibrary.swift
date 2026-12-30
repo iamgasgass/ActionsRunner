@@ -68,7 +68,7 @@ struct RustLibrary: @unchecked Sendable {
             system_symbol: { library, name in
                 guard let name else { return nil }
                 BuildLog.note("cerca \(String(cString: name))")
-                return dlsym(library, name)
+                return odrun_system_symbol(library, name)
             },
             leave: { code in RustLibrary.answering?.table.leave(code) })
         unsafeBitCast(set, to: (@convention(c) (UnsafePointer<odk_hooks>?) -> Void).self)(&hooks)

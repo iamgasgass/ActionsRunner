@@ -177,6 +177,7 @@ final class ProcessTable: @unchecked Sendable {
         fflush(nil)
         let fm = FileManager.default
         entry.saved = Context(files: (0...2).map { fcntl(Int32($0), F_DUPFD_CLOEXEC, 3) }, folder: fm.currentDirectoryPath, environment: ProcessInfo.processInfo.environment)
+        BuildLog.note("uscite dell'app \(entry.saved!.files)")
         for (index, file) in entry.files.enumerated() {
             if file >= 0 { dup2(file, Int32(index)); close(file) } else {
                 // Chiuso davvero, il numero andrebbe al primo file aperto da chiunque.
@@ -185,6 +186,7 @@ final class ProcessTable: @unchecked Sendable {
             }
         }
         entry.files = []
+        BuildLog.note("uscite del programma")
         if let folder = entry.launch.folder { _ = fm.changeCurrentDirectoryPath(folder) }
         Self.set(entry.launch.environment)
     }
