@@ -43,10 +43,13 @@ struct RootView: View {
             }
             .tint(Color.glassInk)
         }
-        .onAppear { AppAppearance.apply(appearance) }
+        .onAppear {
+            AppAppearance.apply(appearance)
+            CrashDiagnosis.shared.start()
+        }
         .alert("Compilazione interrotta", isPresented: Binding(get: { engine.interrupted != nil }, set: { if !$0 { engine.interrupted = nil } })) {
             if let marker = engine.interrupted, let log = marker.log {
-                Button("Copia i dettagli") { UIPasteboard.general.string = "ActionsRunner \(AppInfo.version) · iOS \(UIDevice.current.systemVersion)\n\(log)" }
+                Button("Copia i dettagli") { UIPasteboard.general.string = "ActionsRunner \(AppInfo.version) · iOS \(UIDevice.current.systemVersion)\n\(log)\n\(CrashDiagnosis.shared.text)" }
             }
             Button("OK", role: .cancel) {}
         } message: {

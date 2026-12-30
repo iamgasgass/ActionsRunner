@@ -143,6 +143,15 @@ final class RustToolchain: @unchecked Sendable {
         return .init(startsOthers: true) { launch, isCancelled in ProgramRunner.run(file, arguments: launch.arguments, isCancelled: isCancelled) }
     }
 
+    /// La prima cosa che i due programmi fanno: dire la loro versione. Se il telefono ne ferma uno, nel registro si vede quale.
+    func greet(folder: URL, environment: [String: String]) throws {
+        for (program, word) in [(Self.cargoPath, "-V"), (Self.rustcPath, "-V")] {
+            let result = try run(program, [word], folder: folder, environment: environment) { _ in }
+            BuildLog.note(result.output.trimmingCharacters(in: .whitespacesAndNewlines))
+            guard result.code == 0 else { throw OnDeviceError("\((program as NSString).lastPathComponent) non si avvia (codice \(result.code)): \(result.messages)") }
+        }
+    }
+
     /// Esegue cargo in una cartella. `onLine` riceve ogni riga appena scritta.
     func cargo(_ arguments: [String], folder: URL, environment: [String: String], onLine: @escaping @Sendable (String) -> Void) throws -> Outcome {
         try run(Self.cargoPath, arguments, folder: folder, environment: environment, onLine: onLine)
@@ -160,7 +169,10 @@ final class RustToolchain: @unchecked Sendable {
         let number = table.spawn(.init(program: program, arguments: [program] + arguments, environment: environment, folder: folder.path), files: [-1, ends[1], ends[3]])
         close(ends[1]); close(ends[3])
         guard number > 0 else { close(ends[0]); close(ends[2]); throw OnDeviceError("Non si può avviare cargo: \(String(cString: strerror(-number)))") }
-        let reader = Reader(ends[0]) { _ in }, messages = Reader(ends[2], onLine: onLine)
+        let reader = Reader(ends[0]) { _ in }, messages = Reader(ends[2]) { line in
+            BuildLog.note("› " + line)
+            onLine(line)
+        }
         while true {
             let end = table.wait(number, options: WNOHANG)
             if end.result != 0 {

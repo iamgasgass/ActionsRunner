@@ -38,8 +38,11 @@ struct RustLibrary: @unchecked Sendable {
         var hooks = odk_hooks(
             spawn: { request in
                 guard let request, let table = RustLibrary.answering?.table else { return -ENOSYS }
-                let files = request.pointee.files
-                return table.spawn(.init(request.pointee), files: [files.0, files.1, files.2])
+                let files = request.pointee.files, launch = ProcessTable.Launch(request.pointee)
+                BuildLog.note("chiede \((launch.program as NSString).lastPathComponent)")
+                let number = table.spawn(launch, files: [files.0, files.1, files.2])
+                if number < 0 { BuildLog.note("rifiutato: errore \(-number)") }
+                return number
             },
             wait: { number, status, options in
                 guard let table = RustLibrary.answering?.table else { return -ENOSYS }
@@ -51,6 +54,7 @@ struct RustLibrary: @unchecked Sendable {
             open: { path, message, size in
                 do {
                     guard let path, let plugins = RustLibrary.answering?.plugins else { return nil }
+                    BuildLog.note("apre \((String(cString: path) as NSString).lastPathComponent)")
                     return try plugins.open(String(cString: path))
                 } catch {
                     if let message, size > 0 { strncpy(message, OnDeviceError.describe(error), size - 1); message[size - 1] = 0 }
@@ -61,7 +65,11 @@ struct RustLibrary: @unchecked Sendable {
                 guard let library, let name else { return nil }
                 return RustLibrary.answering?.plugins.symbol(library, String(cString: name))
             },
-            system_symbol: { library, name in name.flatMap { dlsym(library, $0) } },
+            system_symbol: { library, name in
+                guard let name else { return nil }
+                BuildLog.note("cerca \(String(cString: name))")
+                return dlsym(library, name)
+            },
             leave: { code in RustLibrary.answering?.table.leave(code) })
         unsafeBitCast(set, to: (@convention(c) (UnsafePointer<odk_hooks>?) -> Void).self)(&hooks)
     }

@@ -129,6 +129,8 @@ void odrun_note(const char *text);
 /// Come comincia la riga di un errore che ha chiuso l'app.
 #define ODRUN_CRASHED "ARRESTO:"
 void odrun_record(int number, siginfo_t *info, void *context);
+/// Dà al thread che chiama una seconda pila per i segnali: senza, chi esaurisce la sua chiude l'app e nel registro non resta niente.
+void odrun_guard_thread(void);
 
 /// Istruzioni eseguite dal thread, per le prove.
 uint64_t odrun_count(void);

@@ -247,8 +247,8 @@ static void install(void) {
     for (int i = 0; i < 4; i++) {
         struct sigaction now, action = {0};
         if (sigaction(signals[i], NULL, &now) || now.sa_sigaction == on_fault) continue;
-        // Non serve una pila a parte: chi chiama ha la sua, e il segnale arriva prima che la funzione cominci.
-        action.sa_sigaction = on_fault; action.sa_flags = SA_SIGINFO | SA_NODEFER; sigemptyset(&action.sa_mask);
+        // La pila a parte ce l'ha solo chi l'ha chiesta con `odrun_guard_thread`. Agli altri basta la loro: il segnale arriva prima che la funzione cominci.
+        action.sa_sigaction = on_fault; action.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK; sigemptyset(&action.sa_mask);
         old[signals[i]] = now;
         sigaction(signals[i], &action, NULL);
     }

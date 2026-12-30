@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -59,19 +60,41 @@ void odrun_record(int number, siginfo_t *info, void *context) {
     int count = 0;
 #if defined(__APPLE__) && defined(__aarch64__)
     pc = (uintptr_t)u->uc_mcontext->__ss.__pc; lr = (uintptr_t)u->uc_mcontext->__ss.__lr; sp = (uintptr_t)u->uc_mcontext->__ss.__sp;
-    if (__builtin_available(iOS 14, macOS 11, *)) count = backtrace_from_fp((void *)u->uc_mcontext->__ss.__fp, frames, 48);
 #elif defined(__aarch64__)
     pc = u->uc_mcontext.pc; lr = u->uc_mcontext.regs[30]; sp = u->uc_mcontext.sp;
 #else
     (void)u;
 #endif
-    if (!count) count = backtrace(frames, 48);
     char line[256], thread[64] = "";
     pthread_getname_np(pthread_self(), thread, sizeof thread);
     snprintf(line, sizeof line, "%s segnale %d, codice %d, indirizzo 0x%lx, pila 0x%lx, thread «%s»", ODRUN_CRASHED, number, info ? info->si_code : 0, info ? (unsigned long)info->si_addr : 0, (unsigned long)sp, thread);
     odrun_note(line);
     if (pc) { add_place("pc", pc); add_place("lr", lr); }
+    // Per ultimo: con una pila rovinata può sbagliare a sua volta, e ciò che è già scritto resta.
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (__builtin_available(iOS 14, macOS 11, *)) count = backtrace_from_fp((void *)u->uc_mcontext->__ss.__fp, frames, 48);
+#endif
+    if (!count) count = backtrace(frames, 48);
     for (int i = 0; i < count; i++) { snprintf(line, sizeof line, "%d", i); add_place(line, (uintptr_t)frames[i]); }
+}
+
+static pthread_key_t spare_key;
+static void drop_spare(void *memory) {
+    stack_t none = {.ss_flags = SS_DISABLE, .ss_size = MINSIGSTKSZ};
+    sigaltstack(&none, NULL);
+    free(memory);
+}
+static void make_spare_key(void) { pthread_key_create(&spare_key, drop_spare); }
+
+void odrun_guard_thread(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, make_spare_key);
+    if (pthread_getspecific(spare_key)) return;
+    enum { SIZE = 128 << 10 };
+    stack_t spare = {.ss_sp = malloc(SIZE), .ss_size = SIZE};
+    if (!spare.ss_sp) return;
+    if (sigaltstack(&spare, NULL)) { free(spare.ss_sp); return; }
+    pthread_setspecific(spare_key, spare.ss_sp);
 }
 
 static void on_signal(int number, siginfo_t *info, void *context) {

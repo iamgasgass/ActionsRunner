@@ -67,6 +67,7 @@ final class ProcessTable: @unchecked Sendable {
         entries[last] = entry
         let thread = Thread { [self] in
             Self.listenToSignals()
+            odrun_guard_thread()
             perform(entry)
         }
         thread.stackSize = 16 << 20
@@ -151,6 +152,7 @@ final class ProcessTable: @unchecked Sendable {
         enter(entry)
         stack.append(entry)
         condition.unlock()
+        BuildLog.note("uscite, cartella e ambiente pronti")
         let code = entry.program.run(entry.launch) { [self] in isKilled(entry) }
         finish(entry, status: isKilled(entry) ? Self.killed : Self.exited(code))
     }

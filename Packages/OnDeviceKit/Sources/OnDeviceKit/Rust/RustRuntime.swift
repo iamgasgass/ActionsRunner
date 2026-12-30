@@ -80,13 +80,14 @@ final class RustCommands {
             return try run(name, kept, shell, streams)
         }
         guard let place = RustRuntime.current else { throw ShellUnsupported(detail: "il comando \(name)") }
-        let tools = try toolchain ?? RustRuntime.toolchain(commands)
+        let isNew = toolchain == nil, tools = try toolchain ?? RustRuntime.toolchain(commands)
         toolchain = tools
         var environment = try RustToolchain.environment(home: place.home, sdk: commands.env.sdk, certificates: place.certificates?.path)
         // Quelle scelte dallo script valgono; quelle da cui dipende il funzionamento qui dentro no.
         for (key, value) in shell.environmentForPrograms where !["PATH", "HOME", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME", "MAKEFLAGS", "SDKROOT", "RUSTC", "CARGO", "CC", "CXX", "AR", "CARGO_HTTP_CAINFO"].contains(key) { environment[key] = value }
         environment["IPHONEOS_DEPLOYMENT_TARGET"] = environment["IPHONEOS_DEPLOYMENT_TARGET"] ?? commands.env.minOS
         if let test = RustRuntime.testCompiler { environment.merge(test.environment) { $1 } }
+        if isNew { try tools.greet(folder: shell.folder, environment: environment) }
         let result = name == "cargo" ? try tools.cargo(arguments, folder: shell.folder, environment: environment, onLine: onLine) : try tools.run(RustToolchain.rustcPath, arguments, folder: shell.folder, environment: environment, onLine: onLine)
         // `cargo metadata` e simili rispondono sull'uscita; i messaggi vanno su quella degli errori.
         streams.output.write(result.output)
