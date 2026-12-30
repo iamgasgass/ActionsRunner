@@ -9,6 +9,9 @@
 #include <time.h>
 #include <stdatomic.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#endif
 
 #if defined(__aarch64__)
 
@@ -670,3 +673,44 @@ odrun_words odrun_set_arguments(odrun_words words) {
 #else
 odrun_words odrun_set_arguments(odrun_words words) { return words; }
 #endif
+
+// Chi ha un gestore della memoria suo (jemalloc) si aggiunge a quelli del sistema e insiste finché non è il primo dell'elenco. Il programma
+// deve crederci, ma l'app deve continuare con il suo: ognuno vede il proprio elenco.
+#ifdef __APPLE__
+static void *app_zone(void) { return malloc_default_zone(); }
+#else
+static void *app_zone(void) { static int zone; return &zone; }
+#endif
+enum { MAX_ZONES = 8 };
+static void *zones[MAX_ZONES + 1];
+static int zone_count;
+static pthread_mutex_t zone_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void remove_zone(void *zone) {
+    for (int i = 0; i < zone_count; i++) if (zones[i] == zone) { zone_count--; memmove(zones + i, zones + i + 1, (size_t)(zone_count - i) * sizeof *zones); return; }
+}
+void odrun_zone_register(void *zone) {
+    pthread_mutex_lock(&zone_lock);
+    remove_zone(zone);
+    if (zone && zone != app_zone() && zone_count < MAX_ZONES) { memmove(zones + 1, zones, (size_t)zone_count * sizeof *zones); zones[0] = zone; zone_count++; }
+    pthread_mutex_unlock(&zone_lock);
+}
+void odrun_zone_unregister(void *zone) {
+    pthread_mutex_lock(&zone_lock);
+    remove_zone(zone);
+    pthread_mutex_unlock(&zone_lock);
+}
+int odrun_zones(unsigned task, void *reader, void ***list, unsigned *count) {
+    (void)task; (void)reader;
+    pthread_mutex_lock(&zone_lock);
+    zones[zone_count] = app_zone();
+    *list = zones;
+    *count = (unsigned)zone_count + 1;
+    pthread_mutex_unlock(&zone_lock);
+    return 0;
+}
+void odrun_forget_zones(void) {
+    pthread_mutex_lock(&zone_lock);
+    zone_count = 0;
+    pthread_mutex_unlock(&zone_lock);
+}

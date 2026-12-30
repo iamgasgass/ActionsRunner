@@ -84,7 +84,20 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
         #include <map>
         #include <string>
         #include <stdexcept>
+        #include <mach/mach.h>
+        #include <malloc/malloc.h>
         #include <unistd.h>
+        // Come jemalloc: insiste finché il suo gestore della memoria non è il primo.
+        static bool primo() {
+            static malloc_zone_t mio;
+            malloc_zone_register(&mio);
+            for (int i = 0; i < 100; i++) {
+                malloc_zone_t *altro = malloc_default_zone(); vm_address_t *elenco; unsigned quanti;
+                malloc_zone_unregister(altro); malloc_zone_register(altro);
+                if (malloc_get_all_zones(0, nullptr, &elenco, &quanti) == KERN_SUCCESS && quanti && elenco[0] == (vm_address_t)&mio) return true;
+            }
+            return false;
+        }
         int main(int n, char **parole) {
             std::ifstream ingresso(parole[1]); std::string riga; std::getline(ingresso, riga);
             std::map<std::string, int> conto; for (char c : riga) conto[std::string(1, c)]++;
@@ -98,7 +111,7 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
             // Una funzione del sistema in mezzo tra chi lancia e chi prende.
             int numeri[] = {3, 1, 2};
             try { Segno segno{chiusi}; qsort(numeri, 3, sizeof(int), [](const void *, const void *) -> int { throw 5; }); } catch (int valore) { presi += valore; }
-            std::cout << chiusi << " " << presi << std::endl;
+            std::cout << chiusi << " " << presi << primo() << std::endl;
             if (n == 5) throw 7;
             if (n == 4) { execl("/bin/ls", "ls", nullptr); }
             return 0;
@@ -110,7 +123,7 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
         let files = ShellFiles(root: root, shadow: shadow, writable: [], temporary: temporary), output = ShellOutput(), error = ShellOutput()
         let shell = ShellInterpreter(files: files, folder: root, environment: ["PATH": "/usr/bin:/bin"]), streams = ShellStreams(input: ShellInput(), output: output, error: error)
         let code = try shell.run(try ShellParser.parse("strumenti/gen dati/a.txt \"$PWD/dati/b.txt\" && cat dati/b.txt"), streams: streams)
-        #expect(code == 0 && text(output.data) == "101 105\nuno3", "\(text(output.data)) \(text(error.data))")
+        #expect(code == 0 && text(output.data) == "101 1051\nuno3", "\(text(output.data)) \(text(error.data))")
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("dati/b.txt").path))
         // Nessuno la prende: si ferma il programma, non l'app.
         #expect(try shell.run(try ShellParser.parse("strumenti/gen dati/a.txt dati/c.txt x y"), streams: streams) == 134 && text(error.data).contains("un'eccezione che non ha gestito"), "\(text(error.data))")

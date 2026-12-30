@@ -98,6 +98,7 @@ enum ProgramRunner {
             let handle = open(file, index == 0 ? O_RDONLY : O_WRONLY | O_APPEND)
             if handle >= 0 { dup2(handle, Int32(index)); close(handle) }
         }
+        odrun_forget_zones()
         ProgramSymbols.forgetInput()
         defer {
             fflush(nil)
@@ -171,7 +172,11 @@ enum ProgramSymbols {
         result["_dladdr"] = pointer(owner)
         #endif
         // Un programma con un gestore della memoria suo lo metterebbe al posto di quello dell'app.
-        for name in ["_malloc_zone_register", "_malloc_zone_unregister"] { result[name] = empty }
+        let add: @convention(c) (UnsafeMutableRawPointer?) -> Void = { odrun_zone_register($0) }, remove: @convention(c) (UnsafeMutableRawPointer?) -> Void = { odrun_zone_unregister($0) }
+        let all: @convention(c) (UInt32, UnsafeMutableRawPointer?, UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutableRawPointer?>?>?, UnsafeMutablePointer<UInt32>?) -> Int32 = { odrun_zones($0, $1, $2, $3) }
+        result["_malloc_zone_register"] = pointer(add)
+        result["_malloc_zone_unregister"] = pointer(remove)
+        result["_malloc_get_all_zones"] = pointer(all)
         for name in ["_close", "_close$NOCANCEL"] { result[name] = pointer(shut) }
         result["_fclose"] = pointer(shutFile)
         // Qui un programma non ne può avviare un altro.

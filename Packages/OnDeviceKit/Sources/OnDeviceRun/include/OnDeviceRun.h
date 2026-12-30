@@ -74,6 +74,13 @@ _Noreturn void odrun_trap(const char *message);
 typedef struct { char **words; int count; } odrun_words;
 odrun_words odrun_set_arguments(odrun_words words);
 
+/// Da usare al posto di `malloc_zone_register`, `malloc_zone_unregister` e `malloc_get_all_zones`: il programma vede i suoi gestori della memoria, l'app no.
+void odrun_zone_register(void *zone);
+void odrun_zone_unregister(void *zone);
+int odrun_zones(unsigned task, void *reader, void ***list, unsigned *count);
+/// Da chiamare prima di ogni programma.
+void odrun_forget_zones(void);
+
 /// Una libreria che il programma usa, già caricata: si prepara e si ferma insieme a lui. Falso se sono troppe.
 bool odrun_attach(odrun_image *image, odrun_image *library);
 /// Vero se l'indirizzo sta dentro all'immagine; `base` riceve il suo inizio.
