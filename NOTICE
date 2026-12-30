@@ -36,6 +36,12 @@ Python 3.14 (CPython) — Python Software Foundation License Version 2
   L'archivio contiene anche pip 26.3 (licenza MIT, https://pip.pypa.io) e l'elenco di autorità di certificazione di certifi
   (Mozilla Public License 2.0, https://github.com/certifi/python-certifi), con le loro licenze.
 
+Rust 1.101.0 (rustc, libreria standard e cargo) — Apache License 2.0 oppure MIT
+  https://www.rust-lang.org — Copyright (c) The Rust Project Contributors
+  Compilati da OnDevice/rust/build.sh e build-cargo.sh con le aggiunte di OnDevice/rust/host.rs, e inclusi nell'app come librerie.
+  rustc contiene LLVM (Apache License 2.0 con LLVM Exceptions). cargo contiene curl (licenza curl), libgit2 (GPL 2 con eccezione per il
+  collegamento), libssh2 (BSD), nghttp2 (MIT), zlib (licenza zlib), OpenSSL e SQLite (pubblico dominio).
+
 OpenSSL 3.5 — Apache License 2.0
   https://www.openssl.org — Copyright (c) 1998-2025 The OpenSSL Project Authors. All Rights Reserved.
   Compilato da OnDevice/python/build.sh e incluso nella libreria di Python.

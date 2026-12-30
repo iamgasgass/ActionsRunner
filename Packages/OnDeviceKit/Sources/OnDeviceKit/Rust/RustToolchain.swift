@@ -1,6 +1,9 @@
 import CryptoKit
 import Foundation
 import OnDeviceRun
+#if os(iOS)
+import os
+#endif
 
 /// rustc e cargo dentro all'app: si comportano come se si avviassero a vicenda, e avviano il compilatore C del motore e i programmi appena compilati.
 final class RustToolchain: @unchecked Sendable {
@@ -53,8 +56,19 @@ final class RustToolchain: @unchecked Sendable {
     }()
 
     /// Ogni parte compilata insieme alle altre occupa memoria, e su iPhone chi ne usa troppa viene chiuso.
-    static func extraTurns(processors: Int = ProcessInfo.processInfo.activeProcessorCount, memory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
-        max(0, min(processors - 1, memory > 7 << 30 ? 3 : memory > 5 << 30 ? 2 : 1))
+    /// - available: quanta ne può ancora usare l'app, se si sa. Un progetto grande arriva a 1,8 GB con tre turni in più.
+    static func extraTurns(processors: Int = ProcessInfo.processInfo.activeProcessorCount, memory: UInt64 = ProcessInfo.processInfo.physicalMemory, available: Int? = availableMemory()) -> Int {
+        let wanted = min(processors - 1, memory > 7 << 30 ? 3 : memory > 5 << 30 ? 2 : 1)
+        return max(0, min(wanted, available.map { $0 / (600 << 20) - 1 } ?? wanted))
+    }
+
+    private static func availableMemory() -> Int? {
+        #if os(iOS) && !targetEnvironment(simulator)
+        let left = os_proc_available_memory()
+        return left > 0 ? left : nil
+        #else
+        return nil
+        #endif
     }
 
     /// Un compilatore fermato a metà non restituisce i suoi: si ricomincia sempre da quelli giusti.

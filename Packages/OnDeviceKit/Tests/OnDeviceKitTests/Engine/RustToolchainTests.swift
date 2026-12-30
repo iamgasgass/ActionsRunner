@@ -292,5 +292,6 @@ import OnDeviceRun
     @Test func leavesMemoryToThePhone() {
         #expect(RustToolchain.extraTurns(processors: 6, memory: 8 << 30) == 3 && RustToolchain.extraTurns(processors: 6, memory: 6 << 30) == 2)
         #expect(RustToolchain.extraTurns(processors: 6, memory: 4 << 30) == 1 && RustToolchain.extraTurns(processors: 1, memory: 16 << 30) == 0)
+        #expect(RustToolchain.extraTurns(processors: 6, memory: 8 << 30, available: 3 << 30) == 3 && RustToolchain.extraTurns(processors: 6, memory: 8 << 30, available: 1500 << 20) == 1 && RustToolchain.extraTurns(processors: 6, memory: 8 << 30, available: 300 << 20) == 0)
     }
 }
