@@ -38,7 +38,13 @@ import Testing
         let second = try await setup.build(target: "A", configuration: "Release", prepared: store)
         #expect(!FileManager.default.fileExists(atPath: second.app.appendingPathComponent("Metadata.appintents").path))
         #expect(setup.events.warnings.contains { $0.contains("Apri: Misterioso") })
-        #expect(try temp.load(prepared: store).gaps(for: "A", binaries: nil, prepared: store).map(\.kind) == [.intents])
+        let gaps = try temp.load(prepared: store).gaps(for: "A", binaries: nil, prepared: store)
+        #expect(gaps.map(\.kind) == [.intents] && gaps[0].names == ["non so descrivere Apri: Misterioso"] && !gaps[0].isBlocking)
+        // Una compilazione riuscita toglie l'avviso, anche se il codice è lo stesso.
+        setup.fake.constants["Azioni.swift"] = "[\(Self.intent("Apri"))]"
+        try? FileManager.default.removeItem(at: setup.engine.root.appendingPathComponent("work"))
+        _ = try await setup.build(target: "A", configuration: "Debug", prepared: store)
+        #expect(try temp.load(prepared: store).gaps(for: "A", binaries: nil, prepared: store).isEmpty)
         try temp.write("App/Azioni.swift", "import AppIntents\nstruct Apri { let a = 2 }")
         #expect(try temp.load(prepared: store).gaps(for: "A", binaries: nil, prepared: store).isEmpty)
     }
@@ -148,6 +154,22 @@ import Testing
         static let title: LocalizedStringResource = "Conta"
         static let isDiscoverable = false
         func perform() async throws -> some IntentResult & ReturnsValue<Int> { .result(value: 1) }
+    }
+    struct Coordinate: AppIntent, ForegroundContinuableIntent {
+        static let title: LocalizedStringResource = "Coordinate"
+        @Parameter(title: "Latitudine", description: "Da -90 a 90.", controlStyle: .field, inclusiveRange: (-90, 90)) var latitudine: Double
+        @Parameter(title: "Longitudine", controlStyle: .field, inclusiveRange: (-180, 180)) var longitudine: Double
+        @Parameter(title: "Ordine") var ordine: Ordine?
+        static var parameterSummary: some ParameterSummary { Summary("\(\.$latitudine), \(\.$longitudine)") { \.$ordine } }
+        func perform() async throws -> some IntentResult & ReturnsValue<CLPlacemark?> & ProvidesDialog { .result(value: nil, dialog: "ok") }
+    }
+    struct Esporta: AppIntent {
+        static let title: LocalizedStringResource = "Esporta"
+        func perform() async throws -> some IntentResult & ReturnsValue<IntentFile> { .result(value: IntentFile(data: Data(), filename: "a")) }
+    }
+    struct Elenca: AppIntent {
+        static let title: LocalizedStringResource = "Elenca"
+        func perform() async throws -> some IntentResult & ReturnsValue<[String]> & ProvidesDialog { .result(value: [], dialog: "ok") }
     }
     enum Tinta: String, AppEnum {
         case rossa, blu

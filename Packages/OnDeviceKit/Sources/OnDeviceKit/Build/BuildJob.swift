@@ -31,6 +31,8 @@ struct BuildJob {
     private var objects: [String] = []
     /// I valori da cui si ricavano le azioni per Comandi Rapidi, di ogni modulo.
     private var constants: [URL] = []
+    /// Le azioni di un modulo non si sono potute leggere.
+    private var missesIntents = false
     private var headers: ProjectHeaders!
     /// Lingue usate dai sorgenti nativi: decidono le librerie da collegare.
     private var usesCxx = false, usesObjectiveC = false
@@ -388,6 +390,7 @@ struct BuildJob {
             let result = tools.frontend(try arguments(.constants(zip(files, outputs).map { ($0.path, $1.path) }, protocols: protocols.path)), label: "\(name)-intents")
             guard result.succeeded, outputs.allSatisfy({ fm.fileExists(atPath: $0.path) }) else {
                 report(.log(result.log))
+                missesIntents = true
                 return missIntents("il compilatore non le ha lette")
             }
             try key.write(to: note, atomically: true, encoding: .utf8)
@@ -398,7 +401,7 @@ struct BuildJob {
     /// Le azioni non si possono descrivere qui: da adesso l'app propone di prepararle su GitHub.
     private func missIntents(_ reason: String) {
         warn("Azioni per Comandi Rapidi e Siri non incluse: \(reason). Preparale su GitHub per averle.")
-        request.prepared?.markIntents(current.intents)
+        request.prepared?.markIntents(current.intents, reason: reason)
     }
 
     /// `Metadata.appintents`, se l'app o l'estensione ha azioni.
@@ -408,6 +411,7 @@ struct BuildJob {
             let metadata = try AppIntentsMetadata(values: constants.map { try Data(contentsOf: $0) })
             guard !metadata.isEmpty else { return [] }
             let files = try metadata.write(into: work.appendingPathComponent("intents/\(AppIntentsMetadata.folder)", isDirectory: true))
+            if !missesIntents { request.prepared?.clearIntents(current.intents) }
             if !metadata.actions.isEmpty { report(.log("Azioni per Comandi Rapidi: \(metadata.actions.count).")) }
             return files
         } catch let error as AppIntentsMetadata.Unsupported { missIntents("non so descrivere \(error.detail)") } catch { missIntents(OnDeviceError.describe(error)) }

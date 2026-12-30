@@ -46,13 +46,21 @@ public struct PreparedStore: Sendable {
     /// Accanto alla cartella, perché resti anche se la preparazione viene sostituita.
     private var intentsNote: URL { folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + "-intents") }
 
-    /// Ricorda che le azioni con questa impronta non si possono descrivere sul dispositivo.
-    func markIntents(_ digest: String) {
+    /// Ricorda che le azioni con questa impronta non si possono descrivere sul dispositivo, e perché.
+    func markIntents(_ digest: String, reason: String) {
         try? FileManager.default.createDirectory(at: intentsNote.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? Self.note(digest).write(to: intentsNote, atomically: true, encoding: .utf8)
+        try? "\(Self.note(digest))\n\(reason)".write(to: intentsNote, atomically: true, encoding: .utf8)
     }
 
-    func needsIntents(_ digest: String) -> Bool { !digest.isEmpty && (try? String(contentsOf: intentsNote, encoding: .utf8)) == Self.note(digest) }
+    /// Le azioni si sono descritte: l'avviso di una compilazione precedente non vale più.
+    func clearIntents(_ digest: String) { if intentsProblem(digest) != nil { try? FileManager.default.removeItem(at: intentsNote) } }
+
+    /// Perché le azioni con questa impronta non si sono potute descrivere, se è successo.
+    func intentsProblem(_ digest: String) -> String? {
+        guard !digest.isEmpty, let text = try? String(contentsOf: intentsNote, encoding: .utf8) else { return nil }
+        let lines = text.split(separator: "\n", maxSplits: 1).map(String.init)
+        return lines.first == Self.note(digest) ? (lines.count > 1 ? lines[1] : "AppIntents") : nil
+    }
     /// Una versione nuova dell'app potrebbe saperne descrivere di più.
     private static func note(_ digest: String) -> String { "\(AppIntentsMetadata.version) \(digest)" }
 

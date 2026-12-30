@@ -9,7 +9,7 @@ struct AppIntentsMetadata {
 
     static let folder = "Metadata.appintents"
     /// Da aumentare quando si impara a tradurre qualcosa in più.
-    static let version = 2
+    static let version = 3
     /// I protocolli di cui il compilatore deve descrivere i tipi conformi, come nel file che Xcode gli passa.
     static let protocols = ["AnyResolverProviding", "AppEntity", "AppEnum", "AppExtension", "AppIntent", "AppIntentsPackage", "AppShortcutProviding", "AppShortcutsProvider", "AppUnionValue",
                             "AppUnionValueCasesProviding", "DynamicOptionsProvider", "EntityQuery", "ExtensionPointDefining", "IntentValueQuery", "Resolver", "TransientEntity", "_AssistantIntentsProvider",
