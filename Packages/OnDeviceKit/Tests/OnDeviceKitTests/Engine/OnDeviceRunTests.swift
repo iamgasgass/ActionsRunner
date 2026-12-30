@@ -27,11 +27,12 @@ extension InsideTheApp { @Suite(.serialized) struct OnDeviceRunTests {
     private static let start = 0x278
     private static let functions = ["program": 0x2f4, "leaves": 0x480, "leavesThread": 0x4a0, "crash": 0x4dc, "trap": 0x4e4, "nativeCrash": 0x4e8, "fib": 0x518]
 
-    /// Il codice sta in una zona che si legge e si scrive ma non si esegue.
+    /// Il codice sta in una copia che non si esegue, e al suo posto ci sono le pagine firmate dell'app: solo così un iPhone lascia entrare.
     private static let base: UnsafeMutableRawPointer = {
         let size = Int(getpagesize()), page = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0)!
-        code.withUnsafeBytes { page.advanced(by: start).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
-        #expect(odrun_add_code(page, size))
+        let copy = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0)!
+        code.withUnsafeBytes { copy.advanced(by: start).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+        #expect(odrun_cover(page, size) && odrun_add_code(page, size, copy, nil))
         return page
     }()
 
@@ -81,6 +82,21 @@ extension InsideTheApp { @Suite(.serialized) struct OnDeviceRunTests {
             #expect(result.status == 2 && !message(result).isEmpty, "\(name)")
         }
         #expect(call("fib", 10).x.0 == 55)
+    }
+
+    /// Chi salta al codice trova istruzioni non valide ma eseguibili: un iPhone chiuderebbe l'app a chi entra in un altro modo.
+    @Test func entersThroughSignedPages() {
+        let risky = odrun_risky(), table = Table(), out = UnsafeMutablePointer<CChar>.allocate(capacity: 200)
+        defer { out.deallocate() }
+        #expect(call("program", table.address, UInt64(UInt(bitPattern: out))).status == 0)
+        #expect(odrun_risky() == risky)
+        var info = vm_region_basic_info_64(), size = vm_size_t(0), count = mach_msg_type_number_t(MemoryLayout<vm_region_basic_info_64>.size / 4), object = mach_port_t(0), address = vm_address_t(bitPattern: Self.base)
+        let result = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { vm_region_64(mach_task_self_, &address, &size, VM_REGION_BASIC_INFO_64, $0, &count, &object) } }
+        #expect(result == KERN_SUCCESS && address == vm_address_t(bitPattern: Self.base) && info.protection == VM_PROT_READ | VM_PROT_EXECUTE)
+        // Una funzione che manca si riconosce anche quando la chiama il sistema.
+        let missing = odrun_missing("_non_c_e")!
+        let answer = odrun_call(missing, [], 0)
+        #expect(answer.status == 2 && message(answer).contains("_non_c_e"), "\(message(answer))")
     }
 } }
 #endif

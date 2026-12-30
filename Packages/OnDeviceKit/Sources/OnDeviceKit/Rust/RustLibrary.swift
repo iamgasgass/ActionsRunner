@@ -21,6 +21,16 @@ struct RustLibrary: @unchecked Sendable {
 
     static var currentTable: ProcessTable? { answering?.table }
 
+    /// Le librerie dell'app che qualcuno ha riaperto.
+    nonisolated(unsafe) private static var own: Set<UnsafeMutableRawPointer> = []
+
+    /// La crittografia di cargo riapre la libreria in cui sta, per non farla togliere dalla memoria. È dell'app, firmata e già caricata: la dà il sistema.
+    static func loaded(_ path: String) -> UnsafeMutableRawPointer? {
+        guard let handle = dlopen(path, RTLD_LAZY | RTLD_NOLOAD) else { return nil }
+        lock.withLock { _ = own.insert(handle) }
+        return handle
+    }
+
     /// Da qui in poi le richieste vanno a `table`.
     static func answer(with table: ProcessTable, plugins: Plugins) { lock.withLock { current = (table, plugins) } }
 
@@ -55,7 +65,7 @@ struct RustLibrary: @unchecked Sendable {
                 do {
                     guard let path, let plugins = RustLibrary.answering?.plugins else { return nil }
                     BuildLog.note("apre \((String(cString: path) as NSString).lastPathComponent)")
-                    return try plugins.open(String(cString: path))
+                    return try RustLibrary.loaded(String(cString: path)) ?? plugins.open(String(cString: path))
                 } catch {
                     if let message, size > 0 { strncpy(message, OnDeviceError.describe(error), size - 1); message[size - 1] = 0 }
                     return nil
@@ -63,6 +73,7 @@ struct RustLibrary: @unchecked Sendable {
             },
             symbol: { library, name in
                 guard let library, let name else { return nil }
+                if RustLibrary.lock.withLock({ RustLibrary.own.contains(library) }) { return dlsym(library, name) }
                 return RustLibrary.answering?.plugins.symbol(library, String(cString: name))
             },
             system_symbol: { library, name in

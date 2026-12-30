@@ -13,7 +13,12 @@ bool odrun_is_available(void);
 
 /// Aggiunge del codice, che deve restare in memoria e non essere eseguibile. Da qui in poi anche il resto dell'app può chiamarne
 /// le funzioni con un puntatore qualunque. Restituisce falso se non c'è più posto.
-bool odrun_add_code(const void *code, size_t size);
+/// - copy: dove leggere le istruzioni, se al loro posto c'è quello che mette `odrun_cover`. Su iPhone serve sempre.
+/// - starts: un bit per istruzione, acceso dove comincia una funzione che non si è potuta coprire. Può mancare.
+bool odrun_add_code(const void *code, size_t size, const void *copy, const uint8_t *starts);
+/// Mette al posto di quelle pagine, che devono essere intere, delle istruzioni non valide che stanno nel file firmato dell'app.
+/// iOS chiude l'app a chi salta in una pagina senza firma, senza un segnale da gestire; con queste il segnale arriva.
+bool odrun_cover(void *start, size_t size);
 void odrun_remove_code(const void *code);
 /// Il codice resta, ma chi ci entra torna subito indietro: può essere un thread creato poco prima che il programma finisse.
 void odrun_retire_code(const void *code, bool is_retired);
@@ -137,4 +142,6 @@ void odrun_guard_thread(void);
 
 /// Istruzioni eseguite dal thread, per le prove.
 uint64_t odrun_count(void);
+/// Quante volte qualcuno è entrato nel codice in un modo che un iPhone non perdona, per le prove: deve restare fermo.
+uint64_t odrun_risky(void);
 #endif

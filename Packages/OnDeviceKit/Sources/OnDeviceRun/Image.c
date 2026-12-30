@@ -22,7 +22,7 @@ typedef struct { char name[16], segment[16]; uint64_t address, size; uint32_t of
 typedef struct { uint32_t name; uint8_t type, section; uint16_t description; uint64_t value; } Symbol;
 typedef struct { void *(*thunk)(void *); uint64_t key, offset; } Variable;
 
-enum { MAX_SEGMENTS = 32, MAX_LIBRARIES = 16, SYMTAB = 2, SEGMENT = 0x19, MAIN = 0x80000028, INFO = 0x22, INFO_ONLY = 0x80000022, CHAINED = 0x80000034, ENCRYPTED = 0x2C };
+enum { MAX_SEGMENTS = 32, MAX_LIBRARIES = 16, SYMTAB = 2, SEGMENT = 0x19, MAIN = 0x80000028, INFO = 0x22, INFO_ONLY = 0x80000022, CHAINED = 0x80000034, ENCRYPTED = 0x2C, STARTS = 0x26 };
 
 struct odrun_image {
     const uint8_t *file;
@@ -41,7 +41,8 @@ struct odrun_image {
     // I valori che ogni thread ha per conto suo.
     pthread_key_t key;
     uint64_t templateStart, templateSize;
-    uint8_t *code[MAX_SEGMENTS];
+    /// Le parti con il codice. Le loro pagine, dalla prima all'ultima, si coprono con istruzioni dell'app: `copy` è ciò che c'era scritto.
+    struct Zone { uint8_t *start, *copy, *covered, *starts; size_t size, coveredSize; bool is_added; } code[MAX_SEGMENTS];
     int codes;
     char *message;
     bool failed, is_initialized;
@@ -102,6 +103,99 @@ void *odrun_section(const odrun_image *image, const char *name, size_t *size) {
     return found ? at((odrun_image *)image, found->address, found->size) : NULL;
 }
 
+/// Trova le parti con il codice e le pagine che si possono coprire: quelle in cui non ci sono anche dei dati, che altri leggerebbero.
+static void find_code(odrun_image *image) {
+    uint64_t page = (uint64_t)getpagesize();
+    for (int s = 0; s < image->segments && !image->failed; s++) {
+        uint32_t count;
+        const Section *list = sections(image, s, &count);
+        // Stanno vicine e saltano una nell'altra: sono un pezzo solo.
+        uint64_t low = ~(uint64_t)0, high = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            if (!(list[i].flags & 0x80000400) || !list[i].size) continue;
+            if (list[i].address < low) low = list[i].address;
+            if (list[i].address + list[i].size > high) high = list[i].address + list[i].size;
+        }
+        if (low >= high) continue;
+        uint8_t *code = at(image, low, high - low);
+        if (!code) return;
+        // La memoria comincia all'inizio di una pagina, ma l'indirizzo scritto nel file può non farlo.
+        uint64_t first = (low - image->base) & ~(page - 1), last = (high - image->base + page - 1) & ~(page - 1);
+        for (int o = 0; o < image->segments; o++) {
+            uint32_t others;
+            const Section *other = sections(image, o, &others);
+            for (uint32_t i = 0; i < others; i++) {
+                uint64_t start = other[i].address - image->base, end = start + other[i].size;
+                if (!other[i].size || (start >= low - image->base && end <= high - image->base)) continue;
+                if (start < low - image->base && end > first) first = ((low - image->base) + page - 1) & ~(page - 1);
+                if (end > high - image->base && start < last) last = (high - image->base) & ~(page - 1);
+            }
+        }
+        image->code[image->codes++] = (struct Zone){.start = code, .size = high - low, .covered = image->memory + first, .coveredSize = last > first ? last - first : 0};
+    }
+}
+
+static uint8_t *callable(const odrun_image *image, uint8_t *place);
+static uint64_t unsignedNumber(const uint8_t **next, const uint8_t *end);
+
+/// Segna le funzioni che non si possono coprire. Il file ne ha l'elenco: quanto dista ognuna da quella prima, a partire dall'inizio del file.
+static void find_starts(odrun_image *image, uint32_t offset, uint32_t size) {
+    const uint8_t *next = part(image, offset, size), *end = next + size;
+    if (!next) return;
+    uint8_t *place = image->memory;
+    for (int i = 0; i < image->segments; i++) if (!strcmp(image->segment[i].name, "__TEXT")) place += image->segment[i].address - image->base;
+    while (next < end) {
+        uint64_t distance = unsignedNumber(&next, end);
+        if (!distance || distance > image->length || (uint64_t)(place - image->memory) + distance >= image->length) return;
+        place += distance;
+        if (callable(image, place) == place) continue;
+        for (int i = 0; i < image->codes; i++) {
+            struct Zone *zone = &image->code[i];
+            if (place < zone->start || place >= zone->start + zone->size) continue;
+            if (!zone->starts) zone->starts = calloc(zone->size / 32 + 1, 1);
+            size_t at = (size_t)(place - zone->start) / 4;
+            if (zone->starts) zone->starts[at / 8] |= 1 << at % 8;
+        }
+    }
+}
+
+/// Un indirizzo a cui si può saltare. Il codice che divide la pagina con dei dati non si può coprire: il suo indirizzo si disallinea, e
+/// anche così il salto dà un segnale invece di chiudere l'app. L'esecutore non fa differenza.
+static uint8_t *callable(const odrun_image *image, uint8_t *place) {
+    for (int i = 0; i < image->codes; i++) {
+        const struct Zone *zone = &image->code[i];
+        if (place < zone->start || place >= zone->start + zone->size || (place >= zone->covered && place < zone->covered + zone->coveredSize)) continue;
+        return (uint8_t *)((uint64_t)place | 2);
+    }
+    return place;
+}
+
+static void release_code(odrun_image *image) {
+    for (int i = 0; i < image->codes; i++) {
+        struct Zone *zone = &image->code[i];
+        if (zone->is_added) odrun_remove_code(zone->start);
+        if (zone->copy) munmap(zone->copy, zone->size);
+        free(zone->starts);
+    }
+}
+
+/// Da qui in poi il codice si può eseguire.
+static void add_code(odrun_image *image) {
+    for (int i = 0; i < image->codes && !image->failed; i++) {
+        struct Zone *zone = &image->code[i];
+        void *copy = mmap(NULL, zone->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (copy == MAP_FAILED) { fail(image, "non c'è abbastanza memoria"); return; }
+        zone->copy = copy;
+        memcpy(copy, zone->start, zone->size);
+        if (zone->coveredSize && !odrun_cover(zone->covered, zone->coveredSize)) { fail(image, "iOS non permette di preparare il codice da eseguire"); return; }
+        if (!odrun_add_code(zone->start, zone->size, copy, zone->starts)) { fail(image, "c'è troppo codice"); return; }
+        zone->is_added = true;
+        char text[96];
+        snprintf(text, sizeof text, "esecutore: %zu KB di codice, %zu coperti", zone->size >> 10, zone->coveredSize >> 10);
+        odrun_note(text);
+    }
+}
+
 static uint32_t hash(const char *name) { uint32_t value = 5381; while (*name) value = value * 33 ^ (uint8_t)*name++; return value; }
 
 /// Definito in una sezione, e non una nota per il debugger.
@@ -128,12 +222,15 @@ void *odrun_symbol(const odrun_image *image, const char *name) {
     if (!image->table) return NULL;
     for (uint32_t at = hash(name) & (image->tableSize - 1); image->table[at]; at = (at + 1) & (image->tableSize - 1)) {
         const Symbol *symbol = &image->symbols[image->table[at] - 1];
-        if (!strcmp(image->names + symbol->name, name)) return at_address((odrun_image *)image, symbol->value);
+        if (!strcmp(image->names + symbol->name, name)) {
+            uint8_t *place = at_address((odrun_image *)image, symbol->value);
+            return place ? callable(image, place) : NULL;
+        }
     }
     return NULL;
 }
 
-void *odrun_entry(const odrun_image *image) { return image->entry ? image->memory + (image->entry - image->base) : NULL; }
+void *odrun_entry(const odrun_image *image) { return image->entry ? callable(image, image->memory + (image->entry - image->base)) : NULL; }
 
 /// - ordinal: -3 per i simboli deboli di C++, che possono stare nella libreria stessa.
 static uint64_t bind(odrun_image *image, const char *name, int ordinal, bool optional) {
@@ -192,7 +289,7 @@ static void chains(odrun_image *image, uint32_t offset, uint32_t size) {
                     *place = targets[index] ? targets[index] + (value >> 24 & 0xFF) : 0;
                 } else {
                     uint64_t target = (value & 0xFFFFFFFFFull) + (start->format == 6 ? image->base : 0);
-                    *place = (target + image->slide) | (value >> 36 & 0xFF) << 56;
+                    *place = (uint64_t)callable(image, (uint8_t *)(target + image->slide)) | (value >> 36 & 0xFF) << 56;
                 }
                 uint32_t next = value >> 51 & 0xFFF;
                 if (!next) break;
@@ -228,7 +325,7 @@ static void opcodes(odrun_image *image, uint32_t offset, uint32_t size, bool reb
     uint64_t target = 0;
     bool known = false;
     #define WRITE do { uint64_t *place = (uint64_t *)at(image, address, 8); if (!place) return; \
-        if (rebase) *place += image->slide; else { if (!known) { target = bind(image, name, ordinal, weak); known = true; } *place = target ? target + addend : 0; } address += 8; } while (0)
+        if (rebase) *place = (uint64_t)callable(image, (uint8_t *)(*place + image->slide)); else { if (!known) { target = bind(image, name, ordinal, weak); known = true; } *place = target ? target + addend : 0; } address += 8; } while (0)
     while (next < end && !image->failed) {
         uint8_t byte = *next++, low = byte & 15;
         uint64_t count = 1, skip = 0;
@@ -417,9 +514,11 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
         index_symbols(image);
         image->slide = (int64_t)((uint64_t)image->memory - image->base);
         for (int i = 0; i < image->segments; i++) if (image->segment[i].bytes) memcpy(image->memory + (image->segment[i].address - image->base), image->file + image->segment[i].offset, image->segment[i].bytes);
+        find_code(image);
         const uint8_t *next = image->file + sizeof(Header);
         for (uint32_t i = 0; i < ((const Header *)image->file)->count && !image->failed; i++) {
             const uint32_t *words = (const uint32_t *)next;
+            if (words[0] == STARTS && words[1] >= 16) find_starts(image, words[2], words[3]);
             if (words[0] == CHAINED) chains(image, words[2], words[3]);
             if (words[0] == INFO || words[0] == INFO_ONLY) {
                 if (words[3]) opcodes(image, words[2], words[3], true, 0);
@@ -432,21 +531,7 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
     }
     if (!image->failed) variables(image);
     // Prima si può eseguire, poi si dichiara: il sistema può chiamarne subito delle funzioni.
-    for (int s = 0; s < image->segments && !image->failed; s++) {
-        uint32_t count;
-        const Section *list = sections(image, s, &count);
-        // Le parti con il codice stanno vicine e saltano una nell'altra: sono un pezzo solo.
-        uint64_t low = ~(uint64_t)0, high = 0;
-        for (uint32_t i = 0; i < count; i++) {
-            if (!(list[i].flags & 0x80000400) || !list[i].size) continue;
-            if (list[i].address < low) low = list[i].address;
-            if (list[i].address + list[i].size > high) high = list[i].address + list[i].size;
-        }
-        if (low >= high) continue;
-        uint8_t *code = at(image, low, high - low);
-        if (!code) break;
-        if (odrun_add_code(code, high - low)) image->code[image->codes++] = code; else fail(image, "c'è troppo codice");
-    }
+    if (!image->failed) add_code(image);
     if (!image->failed) {
         size_t dwarf, compact;
         uintptr_t frames = (uintptr_t)odrun_section(image, "__eh_frame", &dwarf), entries = (uintptr_t)odrun_section(image, "__unwind_info", &compact);
@@ -455,7 +540,7 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
     if (!image->failed) classes(image);
     if (!image->failed) types(image);
     if (image->failed) {
-        for (int i = 0; i < image->codes; i++) odrun_remove_code(image->code[i]);
+        release_code(image);
         odrun_remove_unwinding(image->memory);
         if (image->memory) munmap(image->memory, image->length);
         free(image->table);
@@ -481,7 +566,7 @@ static void initialize(void *context) {
     typedef void (*Initializer)(int, const char *const *, const char *const *, const char *const *, void *);
     size_t size;
     uint32_t *offsets = odrun_section(image, "__init_offsets", &size);
-    for (size_t i = 0; offsets && i < size / 4; i++) ((Initializer)(image->memory + offsets[i]))(1, arguments, none, none, NULL);
+    for (size_t i = 0; offsets && i < size / 4; i++) ((Initializer)callable(image, image->memory + offsets[i]))(1, arguments, none, none, NULL);
     Initializer *list = odrun_section(image, "__mod_init_func", &size);
     for (size_t i = 0; list && i < size / 8; i++) list[i](1, arguments, none, none, NULL);
 }
@@ -581,7 +666,7 @@ odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environ
     // Prima le librerie, nell'ordine in cui sono state caricate, e per ultimo il programma.
     for (int l = 0; l <= image->libraryCount; l++) {
         odrun_image *each = l < image->libraryCount ? image->libraries[l] : image;
-        for (int i = 0; i < each->codes; i++) odrun_retire_code(each->code[i], false);
+        for (int i = 0; i < each->codes; i++) odrun_retire_code(each->code[i].start, false);
     }
     for (int l = 0; l <= image->libraryCount; l++) {
         odrun_image *each = l < image->libraryCount ? image->libraries[l] : image;
@@ -611,7 +696,7 @@ odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environ
     pthread_attr_destroy(&attributes);
     for (int l = 0; l <= image->libraryCount; l++) {
         odrun_image *each = l < image->libraryCount ? image->libraries[l] : image;
-        for (int i = 0; i < each->codes; i++) odrun_retire_code(each->code[i], true);
+        for (int i = 0; i < each->codes; i++) odrun_retire_code(each->code[i].start, true);
     }
     odrun_finish();
     atomic_store(&active, NULL);
@@ -632,7 +717,7 @@ bool odrun_contains(const odrun_image *image, const void *address, void **base) 
 }
 
 static void release(odrun_image *image) {
-    for (int i = 0; i < image->codes; i++) odrun_remove_code(image->code[i]);
+    release_code(image);
     odrun_remove_unwinding(image->memory);
     if (image->templateSize) pthread_key_delete(image->key);
     munmap(image->memory, image->length);

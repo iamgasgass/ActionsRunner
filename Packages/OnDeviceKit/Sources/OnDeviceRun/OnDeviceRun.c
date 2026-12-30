@@ -37,6 +37,8 @@ struct Op {
 typedef struct {
     uintptr_t start, end;
     Op *ops;
+    int64_t shift;        // Quanto dista la copia da leggere, se al suo posto ci sono pagine dell'app. Altrimenti zero.
+    const uint8_t *starts; // Un bit per istruzione: dove cominciano le funzioni a cui si salta solo con un indirizzo disallineato. Può mancare.
     bool is_retired;
 } Code;
 
@@ -58,6 +60,9 @@ struct CPU {
     uint64_t watched, seen[2];
     uint64_t count;
     uint8_t N, Z, C, V, watchedSize;
+    const uint8_t *starts;
+    uint64_t hidden;      // Quanti byte da `start` si leggono dalla copia, che sta `shift` più in là.
+    int64_t shift;
     uint64_t kept[21];    // Solo nella chiamata più esterna: x19-x30, sp e d8-d15 di chi l'ha fatta, per tornarci da qualunque punto.
 };
 _Static_assert(offsetof(CPU, pc) == 272 && offsetof(CPU, host) == 280 && offsetof(CPU, v) == 288, "odrun_enter legge queste posizioni");
@@ -186,6 +191,11 @@ static const Code *find(uintptr_t pc) {
     return NULL;
 }
 
+static inline void put_in(CPU *c, const Code *code, uint64_t pc) {
+    c->start = code->start; c->end = code->end; c->ops = code->ops; c->shift = code->shift; c->starts = code->starts; c->hidden = code->shift ? code->end - code->start : 0;
+    c->pc = pc;
+}
+
 // MARK: Esecuzione
 
 #define INLINE static inline __attribute__((always_inline))
@@ -251,6 +261,12 @@ INLINE uint64_t extended(uint64_t value, unsigned kind, unsigned amount) {
     }
     return value << amount;
 }
+
+// Le funzioni che dividono la pagina con dei dati (`callable`). Nei registri del programma il loro indirizzo resta esatto, perché da lì si può
+// anche leggere: diventa disallineato quando va in memoria o a una funzione vera, che potrebbero saltarci, e torna esatto quando rientra.
+INLINE bool is_start(const CPU *c, uint64_t value) { uint64_t at = (value - c->start) / 4; return value >= c->start && value < c->end && c->starts[at / 8] >> at % 8 & 1; }
+INLINE uint64_t outside(const CPU *c, uint64_t value) { return !(value & 3) && is_start(c, value) ? value | 2 : value; }
+INLINE uint64_t inside(const CPU *c, uint64_t value) { return (value & 3) == 2 && is_start(c, value) ? value & ~(uint64_t)3 : value; }
 
 static uint64_t masks[2][4096 * 2];
 
@@ -379,18 +395,31 @@ OP(br) { FAR(X(n)); }
 OP(blr) { uint64_t target = X(n); c->x[30] = here(c, op) + 4; FAR(target); }
 
 static uint64_t rewind_fork(CPU *c);
+static _Noreturn void bad_access(void);
+static _Noreturn void unavailable(uint64_t address);
+static bool is_missing(uint64_t address);
+#ifdef __APPLE__
+#define LOWEST_CODE ((uint64_t)1 << 32)
+#else
+#define LOWEST_CODE 4096
+#endif
 
 /// Va a `target`, che non è nel codice in corso: può essere altro codice da leggere, il punto in cui tornare o una funzione vera.
 /// Lascia in `pc` da dove continuare, o zero se la chiamata è finita.
 static void go(CPU *c, uint64_t target) {
     for (;;) {
         const Code *code = find(target);
-        if (code) { c->start = code->start; c->end = code->end; c->ops = code->ops; c->pc = target; return; }
-        if (target == c->back && c->x[SP] >= c->floor) { c->pc = 0; return; }
+        if (code) { put_in(c, code, target); return; }
+        if (target == c->back && c->x[SP] >= c->floor) { if (!LIKELY(!c->starts)) c->x[0] = outside(c, c->x[0]); c->pc = 0; return; }
         if (odrun_stop) stop(ODRUN_CANCELLED, 0, "");
+        // iOS chiude l'app a chi salta dove non c'è codice: si dice prima.
+        if (is_missing(target)) unavailable(target);
+        if (target < LOWEST_CODE) bad_access();
         // Una funzione vera: quando torna, si va dove dice x30, che per lei non conta.
         uint64_t link = c->x[30];
+        if (!LIKELY(!c->starts)) for (int i = 0; i < 8; i++) c->x[i] = outside(c, c->x[i]);
         odrun_leave(c, target);
+        if (!LIKELY(!c->starts)) c->x[0] = inside(c, c->x[0]);
         if (!LIKELY(c->thread->generation == atomic_load_explicit(&generation, memory_order_relaxed))) stop(ODRUN_CANCELLED, 0, "");
         if (!LIKELY(!c->thread->fork)) { uint64_t parent = rewind_fork(c); if (parent) link = parent; }
         target = link;
@@ -411,6 +440,9 @@ void odrun_loop(CPU *c) {
 #define LOOSE(type) typedef type loose_##type __attribute__((aligned(1)));
 LOOSE(int8_t) LOOSE(int16_t) LOOSE(int32_t) LOOSE(uint8_t) LOOSE(uint16_t) LOOSE(uint32_t) LOOSE(uint64_t) LOOSE(u128)
 #define AT(type, address) (*(volatile loose_##type *)(address))
+/// Da dove leggere: tra le istruzioni ci sono anche tabelle e numeri, e al loro posto può esserci una pagina dell'app.
+INLINE uint64_t seen(const CPU *c, uint64_t address) { return LIKELY(address - c->start >= c->hidden) ? address : address + (uint64_t)c->shift; }
+#define FROM(type, address) AT(type, seen(c, address))
 
 // Ogni accesso ha quattro forme: con una distanza fissa, che cambia il registro prima o dopo, e con un registro.
 #define FORMS(name, load) \
@@ -418,26 +450,28 @@ LOOSE(int8_t) LOOSE(int16_t) LOOSE(int32_t) LOOSE(uint8_t) LOOSE(uint16_t) LOOSE
     OP(name##_pre) { uint64_t p = X(n) + (int64_t)op->i; load; X(n) = p; NEXT; } \
     OP(name##_post) { uint64_t p = X(n); load; X(n) = p + (int64_t)op->i; NEXT; } \
     OP(name##_r) { uint64_t p = X(n) + extended(X(m), op->a, op->i); load; NEXT; }
-FORMS(ldrb, X(d) = AT(uint8_t, p)) FORMS(ldrh, X(d) = AT(uint16_t, p)) FORMS(ldrw, X(d) = AT(uint32_t, p)) FORMS(ldrx, X(d) = AT(uint64_t, p))
-FORMS(ldrsbx, X(d) = (uint64_t)(int64_t)AT(int8_t, p)) FORMS(ldrshx, X(d) = (uint64_t)(int64_t)AT(int16_t, p)) FORMS(ldrswx, X(d) = (uint64_t)(int64_t)AT(int32_t, p))
-FORMS(ldrsbw, X(d) = (uint32_t)(int32_t)AT(int8_t, p)) FORMS(ldrshw, X(d) = (uint32_t)(int32_t)AT(int16_t, p))
+FORMS(ldrb, X(d) = FROM(uint8_t, p)) FORMS(ldrh, X(d) = FROM(uint16_t, p)) FORMS(ldrw, X(d) = FROM(uint32_t, p)) FORMS(ldrx, X(d) = FROM(uint64_t, p))
+FORMS(ldrsbx, X(d) = (uint64_t)(int64_t)FROM(int8_t, p)) FORMS(ldrshx, X(d) = (uint64_t)(int64_t)FROM(int16_t, p)) FORMS(ldrswx, X(d) = (uint64_t)(int64_t)FROM(int32_t, p))
+FORMS(ldrsbw, X(d) = (uint32_t)(int32_t)FROM(int8_t, p)) FORMS(ldrshw, X(d) = (uint32_t)(int32_t)FROM(int16_t, p))
 FORMS(strb, AT(uint8_t, p) = (uint8_t)X(d)) FORMS(strh, AT(uint16_t, p) = (uint16_t)X(d)) FORMS(strw, AT(uint32_t, p) = W(d)) FORMS(strx, AT(uint64_t, p) = X(d))
-FORMS(vldrb, V(d) = AT(uint8_t, p)) FORMS(vldrh, V(d) = AT(uint16_t, p)) FORMS(vldrs, V(d) = AT(uint32_t, p)) FORMS(vldrd, V(d) = AT(uint64_t, p)) FORMS(vldrq, V(d) = AT(u128, p))
+FORMS(vldrb, V(d) = FROM(uint8_t, p)) FORMS(vldrh, V(d) = FROM(uint16_t, p)) FORMS(vldrs, V(d) = FROM(uint32_t, p)) FORMS(vldrd, V(d) = FROM(uint64_t, p)) FORMS(vldrq, V(d) = FROM(u128, p))
 FORMS(vstrb, AT(uint8_t, p) = (uint8_t)V(d)) FORMS(vstrh, AT(uint16_t, p) = (uint16_t)V(d)) FORMS(vstrs, AT(uint32_t, p) = (uint32_t)V(d)) FORMS(vstrd, AT(uint64_t, p) = (uint64_t)V(d)) FORMS(vstrq, AT(u128, p) = V(d))
 #define ALL(name) {name##_i, name##_pre, name##_post, name##_r}
 #define LITERAL(name, load) OP(name) { uint64_t p = here(c, op) + (int64_t)op->i; load; NEXT; }
-LITERAL(ldrw_l, X(d) = AT(uint32_t, p)) LITERAL(ldrx_l, X(d) = AT(uint64_t, p)) LITERAL(ldrsw_l, X(d) = (uint64_t)(int64_t)AT(int32_t, p)) LITERAL(vldrs_l, V(d) = AT(uint32_t, p)) LITERAL(vldrd_l, V(d) = AT(uint64_t, p)) LITERAL(vldrq_l, V(d) = AT(u128, p))
+LITERAL(ldrw_l, X(d) = FROM(uint32_t, p)) LITERAL(ldrx_l, X(d) = FROM(uint64_t, p)) LITERAL(ldrsw_l, X(d) = (uint64_t)(int64_t)FROM(int32_t, p)) LITERAL(vldrs_l, V(d) = FROM(uint32_t, p)) LITERAL(vldrd_l, V(d) = FROM(uint64_t, p)) LITERAL(vldrq_l, V(d) = FROM(u128, p))
 
 // Le coppie: il secondo registro è in m.
 #define PAIR(name, type, first, second, load) \
     OP(name##_i) { uint64_t p = X(n) + (int64_t)op->i; load; NEXT; } \
     OP(name##_pre) { uint64_t p = X(n) + (int64_t)op->i; load; X(n) = p; NEXT; } \
     OP(name##_post) { uint64_t p = X(n); load; X(n) = p + (int64_t)op->i; NEXT; }
-PAIR(ldpw, , , , uint64_t f = AT(uint32_t, p); uint64_t s = AT(uint32_t, p + 4); X(d) = f; X(m) = s) PAIR(ldpx, , , , uint64_t f = AT(uint64_t, p); uint64_t s = AT(uint64_t, p + 8); X(d) = f; X(m) = s)
-PAIR(ldpsw, , , , int64_t f = AT(int32_t, p); int64_t s = AT(int32_t, p + 4); X(d) = (uint64_t)f; X(m) = (uint64_t)s)
+PAIR(ldpw, , , , uint64_t f = FROM(uint32_t, p); uint64_t s = FROM(uint32_t, p + 4); X(d) = f; X(m) = s) PAIR(ldpx, , , , uint64_t f = FROM(uint64_t, p); uint64_t s = FROM(uint64_t, p + 8); X(d) = f; X(m) = s)
+PAIR(ldpsw, , , , int64_t f = FROM(int32_t, p); int64_t s = FROM(int32_t, p + 4); X(d) = (uint64_t)f; X(m) = (uint64_t)s)
 PAIR(stpw, , , , AT(uint32_t, p) = W(d); AT(uint32_t, p + 4) = W(m)) PAIR(stpx, , , , AT(uint64_t, p) = X(d); AT(uint64_t, p + 8) = X(m))
-PAIR(vldps, , , , V(d) = AT(uint32_t, p); V(m) = AT(uint32_t, p + 4)) PAIR(vldpd, , , , V(d) = AT(uint64_t, p); V(m) = AT(uint64_t, p + 8)) PAIR(vldpq, , , , V(d) = AT(u128, p); V(m) = AT(u128, p + 16))
+PAIR(vldps, , , , V(d) = FROM(uint32_t, p); V(m) = FROM(uint32_t, p + 4)) PAIR(vldpd, , , , V(d) = FROM(uint64_t, p); V(m) = FROM(uint64_t, p + 8)) PAIR(vldpq, , , , V(d) = FROM(u128, p); V(m) = FROM(u128, p + 16))
 PAIR(vstps, , , , AT(uint32_t, p) = (uint32_t)V(d); AT(uint32_t, p + 4) = (uint32_t)V(m)) PAIR(vstpd, , , , AT(uint64_t, p) = (uint64_t)V(d); AT(uint64_t, p + 8) = (uint64_t)V(m)) PAIR(vstpq, , , , AT(u128, p) = V(d); AT(u128, p + 16) = V(m))
+FORMS(strx_out, AT(uint64_t, p) = outside(c, X(d))) FORMS(ldrx_in, X(d) = inside(c, FROM(uint64_t, p)))
+PAIR(stpx_out, , , , AT(uint64_t, p) = outside(c, X(d)); AT(uint64_t, p + 8) = outside(c, X(m))) PAIR(ldpx_in, , , , uint64_t f = FROM(uint64_t, p); uint64_t s = FROM(uint64_t, p + 8); X(d) = inside(c, f); X(m) = inside(c, s))
 #define ALL_PAIRS(name) {name##_post, name##_pre, name##_i}
 
 // Accessi ordinati ed esclusivi. Lo scambio riesce se il valore è ancora quello letto, che è ciò che i programmi vogliono sapere.
@@ -486,7 +520,7 @@ OP(interleaved) {
         for (unsigned at = 0; at < bytes; at += step)
             for (unsigned r = 0; r < each; r++, p += step) {
                 uint8_t *lane = (uint8_t *)&c->v[(op->d + group + r) % 32] + at;
-                if (is_load) memcpy(lane, (void *)p, step); else memcpy((void *)p, lane, step);
+                if (is_load) memcpy(lane, (void *)seen(c, p), step); else memcpy((void *)p, lane, step);
             }
     if (op->m != TRASH) X(n) = op->m == ZERO ? p : X(n) + X(m);
     NEXT;
@@ -499,8 +533,8 @@ OP(lane) {
     uint64_t p = X(n);
     for (unsigned r = 0; r < each; r++, p += step) {
         uint8_t *v = (uint8_t *)&c->v[(op->d + r) % 32];
-        if (repeats) { uint8_t value[8]; memcpy(value, (void *)p, step); c->v[(op->d + r) % 32] = 0; for (unsigned at = 0; at < (q ? 16u : 8u); at += step) memcpy(v + at, value, step); }
-        else if (is_load) memcpy(v + index * step, (void *)p, step); else memcpy((void *)p, v + index * step, step);
+        if (repeats) { uint8_t value[8]; memcpy(value, (void *)seen(c, p), step); c->v[(op->d + r) % 32] = 0; for (unsigned at = 0; at < (q ? 16u : 8u); at += step) memcpy(v + at, value, step); }
+        else if (is_load) memcpy(v + index * step, (void *)seen(c, p), step); else memcpy((void *)p, v + index * step, step);
     }
     if (op->m != TRASH) X(n) = op->m == ZERO ? p : X(n) + X(m);
     NEXT;
@@ -606,7 +640,7 @@ bool odrun_is_available(void) { return false; }
 bool odrun_has_exceptions(void) { return false; }
 bool odrun_add_unwinding(const void *start, size_t size, odrun_unwinding tables) { (void)start; (void)size; (void)tables; return false; }
 void odrun_remove_unwinding(const void *start) { (void)start; }
-bool odrun_add_code(const void *code, size_t size) { (void)code; (void)size; return false; }
+bool odrun_add_code(const void *code, size_t size, const void *copy, const uint8_t *starts) { (void)code; (void)size; (void)copy; (void)starts; return false; }
 void odrun_remove_code(const void *code) { (void)code; }
 void odrun_retire_code(const void *code, bool is_retired) { (void)code; (void)is_retired; }
 odrun_result odrun_call(const void *function, const uint64_t *arguments, int count) {
@@ -619,6 +653,7 @@ odrun_result odrun_protect(void (*function)(void *), void *context) { function(c
 _Noreturn void odrun_exit(int code) { (void)code; __builtin_trap(); }
 _Noreturn void odrun_trap(const char *message) { (void)message; __builtin_trap(); }
 uint64_t odrun_count(void) { return 0; }
+uint64_t odrun_risky(void) { return 0; }
 _Noreturn void odrun_wait(void) { __builtin_trap(); }
 bool odrun_pending(odrun_result *result) { (void)result; return false; }
 bool odrun_finish(void) { return true; }

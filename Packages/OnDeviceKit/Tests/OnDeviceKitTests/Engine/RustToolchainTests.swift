@@ -331,6 +331,9 @@ import OnDeviceRun
             return .init(exitCode: done.code, log: done.output)
         }
         let commands = CompilerCommands(env: env, clang: { tool("clang", $0) }, link: { tool("ld", $0) }, scratch: temp.root.appendingPathComponent("tmp"))
+        let risky = odrun_risky()
+        defer { #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa") }
+        // La crittografia di cargo riapre la libreria in cui sta: la dà il sistema, non l'esecutore.
         let tools = try RustRuntime.toolchain(commands), place = try #require(RustRuntime.current)
         let environment = try RustToolchain.environment(home: place.home, sdk: sdk, certificates: place.certificates?.path).merging(["IPHONEOS_DEPLOYMENT_TARGET": "17.0"]) { $1 }
         func run(_ words: [String], in folder: String) throws -> RustToolchain.Outcome { try tools.cargo(words, folder: temp.root.appendingPathComponent(folder), environment: environment) { print($0) } }
@@ -347,6 +350,7 @@ import OnDeviceRun
         #expect(wrong.code == 101 && wrong.messages.contains("cannot find value `mancante`"), "\(wrong)")
         #expect(try run(["build", "--release", "--target", "aarch64-apple-ios"], in: "p").code == 0)
         odrun_report_to(nil)
+        #expect(RustLibrary.loaded(phone.appendingPathComponent("libodkcargo.dylib").path) != nil && RustLibrary.loaded("/non/c-e.dylib") == nil)
     }
 }
 #endif

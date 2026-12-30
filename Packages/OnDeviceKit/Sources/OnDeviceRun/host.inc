@@ -90,6 +90,7 @@ static bool is_missing(uint64_t address) { return missing && address - (uint64_t
 static void install(void);
 static void forget_fork(Thread *thread);
 
+/// Non è allineato apposta: su iOS chi salta dove non c'è codice firmato chiude l'app senza un segnale, ma a un indirizzo così il segnale arriva.
 void *odrun_missing(const char *name) {
     install();
     void *result = NULL;
@@ -97,22 +98,28 @@ void *odrun_missing(const char *name) {
     if (!missing) { missing = mmap(NULL, MISSING_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); if (missing == MAP_FAILED) missing = NULL; }
     int at = 0;
     while (at < missing_count && strcmp(missing_names[at], name)) at++;
-    if (missing && at < MISSING_SIZE / MISSING_STEP) { if (at == missing_count) missing_names[missing_count++] = strdup(name); result = missing + at * MISSING_STEP; }
+    if (missing && at < MISSING_SIZE / MISSING_STEP) { if (at == missing_count) missing_names[missing_count++] = strdup(name); result = missing + at * MISSING_STEP + 2; }
     pthread_mutex_unlock(&code_lock);
     return result;
 }
 
 static _Noreturn void trapped(void) { stop(ODRUN_TRAPPED, 0, "il programma si è fermato con un errore"); }
+static _Atomic uint64_t risky;
+uint64_t odrun_risky(void) { return atomic_load(&risky); }
 static struct sigaction old[NSIG];
 static const int signals[] = {SIGSEGV, SIGBUS, SIGTRAP, SIGILL};
 
-/// Il telefono non esegue codice non firmato: chi ci salta finisce qui, e la chiamata prosegue nell'esecutore.
+/// Chi salta al codice da leggere finisce qui, e la chiamata prosegue nell'esecutore: al suo posto ci sono istruzioni non valide dell'app
+/// (`odrun_cover`), oppure l'indirizzo non è allineato (`callable`), oppure la pagina non è eseguibile (dove il sistema lo segnala).
 static void on_fault(int number, siginfo_t *info, void *context) {
     ucontext_t *u = context;
     uint64_t pc = REGISTER_PC(u);
     int saved = errno;
     const Code *code = find(pc);
     if (code) {
+        // Su iPhone qui non si arriverebbe: l'app sarebbe già chiusa.
+        if (number != SIGILL && !(pc & 3)) atomic_fetch_add(&risky, 1);
+        pc &= ~(uint64_t)3;
         // Un thread nato quando il programma era già finito.
         if (code->is_retired) { REGISTER(u, 0) = 0; REGISTER_PC(u) = REGISTER_LR(u); errno = saved; return; }
         Thread *thread = this_thread();
@@ -124,7 +131,7 @@ static void on_fault(int number, siginfo_t *info, void *context) {
             while (c->previous && sp >= c->floor) c = c->previous;
             thread->landing = 0;
             read_registers(c, u);
-            c->pc = pc; c->start = code->start; c->end = code->end; c->ops = code->ops;
+            put_in(c, code, pc);
             c->watchedSize = 0;
             thread->current = c;
             enter(c, u);
@@ -141,8 +148,8 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         if (top < (uint64_t)thread->stack + (64 << 10)) { REGISTER_SP(u) = (uint64_t)thread & ~(uint64_t)15; REGISTER_PC(u) = (uint64_t)bad_access; errno = saved; return; }
         CPU *c = (CPU *)((top - sizeof(CPU) - 64) & ~(uint64_t)63);
         read_registers(c, u);
-        c->pc = pc; c->back = REGISTER_LR(u); c->floor = REGISTER_SP(u);
-        c->start = code->start; c->end = code->end; c->ops = code->ops;
+        put_in(c, code, pc);
+        c->back = REGISTER_LR(u); c->floor = REGISTER_SP(u);
         c->previous = thread->current; c->thread = thread;
         if (!c->previous) {
             for (int i = 0; i < 12; i++) c->kept[i] = c->x[19 + i];
@@ -257,7 +264,7 @@ static void install(void) {
 bool odrun_has_exceptions(void) { install(); return has_exceptions; }
 bool odrun_is_available(void) { install(); return is_ready; }
 
-bool odrun_add_code(const void *code, size_t size) {
+bool odrun_add_code(const void *code, size_t size, const void *copy, const uint8_t *starts) {
     install();
     size_t bytes = (size / 4 + 1) * sizeof(Op);
     if (!is_ready || (uintptr_t)code & 3) return false;
@@ -271,6 +278,8 @@ bool odrun_add_code(const void *code, size_t size) {
     if (fits) {
         codes[at].ops = ops;
         codes[at].is_retired = false;
+        codes[at].shift = copy ? (const uint8_t *)copy - (const uint8_t *)code : 0;
+        codes[at].starts = starts;
         codes[at].start = (uintptr_t)code;
         atomic_thread_fence(memory_order_release);
         codes[at].end = (uintptr_t)code + size / 4 * 4;

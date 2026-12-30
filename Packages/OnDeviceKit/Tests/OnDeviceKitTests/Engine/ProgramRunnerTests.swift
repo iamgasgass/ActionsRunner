@@ -1,5 +1,6 @@
 #if os(macOS) && arch(arm64)
 import Foundation
+import OnDeviceRun
 import Testing
 @testable import OnDeviceKit
 
@@ -59,6 +60,7 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
             defer { print("ONDEVICE programma: \(words) in \(Date().timeIntervalSince(begin)) secondi") }
             return try ProgramRunner.run(program, arguments: words, environment: ["PROVA": "sì"], folder: folder, input: Data(input.utf8), scratch: work)
         }
+        let risky = odrun_risky()
         let json = try start(["json"])
         #expect(text(json.output) == "10 è figlia sì true\n1.50 fine [1, 2, 3] [\"a\", \"b\"]\n" && json.code == 0, "\(text(json.output)) \(text(json.error))")
         // Il programma resta in memoria, ma riparte ogni volta da zero.
@@ -72,6 +74,7 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
         let broken = try start(["rotto"])
         #expect(broken.code == 134 && text(broken.error).contains("si è fermato con un errore"), "\(text(broken.error))")
         #expect(text(try start([]).output) == "niente\n")
+        #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa")
         #expect(FileManager.default.currentDirectoryPath != folder.path && ProcessInfo.processInfo.environment["PROVA"] == nil && !CommandLine.arguments.contains(program.path))
     }
 
@@ -122,6 +125,8 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
         for url in [shadow, temporary] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
         let files = ShellFiles(root: root, shadow: shadow, writable: [], temporary: temporary), output = ShellOutput(), error = ShellOutput()
         let shell = ShellInterpreter(files: files, folder: root, environment: ["PATH": "/usr/bin:/bin"]), streams = ShellStreams(input: ShellInput(), output: output, error: error)
+        let risky = odrun_risky()
+        defer { #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa") }
         let code = try shell.run(try ShellParser.parse("strumenti/gen dati/a.txt \"$PWD/dati/b.txt\" && cat dati/b.txt"), streams: streams)
         #expect(code == 0 && text(output.data) == "101 1051\nuno3", "\(text(output.data)) \(text(error.data))")
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("dati/b.txt").path))

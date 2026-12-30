@@ -354,7 +354,7 @@ bad:
 static Handler decode(CPU *c, const Op *slot) {
     Op *op = (Op *)slot;
     if (slot - c->ops >= (long)((c->end - c->start) / 4)) stop(ODRUN_TRAPPED, 0, "il programma è uscito dal suo codice");
-    uint32_t word = *(const uint32_t *)here(c, slot);
+    uint32_t word = *(const uint32_t *)(here(c, slot) + (uint64_t)c->shift);
     uint64_t problem = 0;
     Op made = {.d = 0};
     Handler run = NULL;
@@ -367,6 +367,13 @@ static Handler decode(CPU *c, const Op *slot) {
     default: break;
     }
     if (!run) { made.i = (int32_t)word; run = unknown; }
+    if (c->starts) {
+        static const Handler changed[][2] = {
+            {strx_i, strx_out_i}, {strx_pre, strx_out_pre}, {strx_post, strx_out_post}, {strx_r, strx_out_r}, {ldrx_i, ldrx_in_i}, {ldrx_pre, ldrx_in_pre}, {ldrx_post, ldrx_in_post}, {ldrx_r, ldrx_in_r},
+            {stpx_i, stpx_out_i}, {stpx_pre, stpx_out_pre}, {stpx_post, stpx_out_post}, {ldpx_i, ldpx_in_i}, {ldpx_pre, ldpx_in_pre}, {ldpx_post, ldpx_in_post},
+        };
+        for (size_t i = 0; i < sizeof changed / sizeof *changed; i++) if (run == changed[i][0]) { run = changed[i][1]; break; }
+    }
     op->d = made.d; op->n = made.n; op->m = made.m; op->a = made.a; op->i = made.i;
     atomic_store_explicit(&op->run, run, memory_order_release);
     return run;

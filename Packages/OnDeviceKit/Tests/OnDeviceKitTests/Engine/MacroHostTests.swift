@@ -1,5 +1,6 @@
 #if os(macOS) && arch(arm64)
 import Foundation
+import OnDeviceRun
 import Testing
 @testable import OnDeviceKit
 
@@ -66,7 +67,7 @@ extension InsideTheApp { @Suite(.serialized) struct MacroHostTests {
         print(try run("xcrun", "ld", "-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0", "14.0", "-syslibroot", sdk, "-L\(sdk)/usr/lib/swift", "-L\(host)", "-undefined", "dynamic_lookup",
                       work.appendingPathComponent("M.o").path, work.appendingPathComponent("P.o").path, "-lSystem", "-o", library))
 
-        let macros = MacroHost()
+        let macros = MacroHost(), risky = odrun_risky()
         macros.limit = 3
         try macros.prepare(gate: gate, server: host + "/libSwiftInProcPluginServer.dylib", libraries: host)
         let start = Date()
@@ -88,6 +89,7 @@ extension InsideTheApp { @Suite(.serialized) struct MacroHostTests {
         #expect(messages(try send(macros, expression("Rompi", "#rompi(1, 2)"))) == ["la macro rompi si è fermata: ci metteva troppo"])
         #expect(try send(macros, expression("Raddoppia", "#raddoppia(4)"))["expandedSource"] as? String == "(4 * 2)")
         #expect(try send(macros, #"{"loadPluginLibrary":{"libraryPath":"/x/abc/No.macro","moduleName":"No"}}"#)["loaded"] as? Bool == false)
+        #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa")
         let repeated = Date()
         for _ in 0..<100 { _ = try send(macros, attached("member")) }
         print("ONDEVICE macro: \(Date().timeIntervalSince(repeated) * 10) ms per espansione")

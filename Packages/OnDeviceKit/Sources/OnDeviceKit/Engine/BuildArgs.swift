@@ -192,11 +192,14 @@ public enum BuildArgs {
         ["-in-process-plugin-server-path", macros ? env.macroGate ?? env.pluginServerPath : env.pluginServerPath, "-plugin-path", env.pluginPath]
     }
 
+    /// Il codice non divide le sue pagine con i dati: per eseguirlo l'app le copre con le proprie, che sono firmate (`odrun_cover`).
+    static let ownPagesForCode = ["__text", "__stubs", "__stub_helper", "__objc_stubs"].flatMap { ["-rename_section", "__TEXT", $0, "__CODE", $0] } + ["-segprot", "__CODE", "rx", "rx"]
+
     /// La libreria di una macro. La mette in memoria l'app e non il sistema: i simboli si cercano allora, senza dire dove stanno.
     static func linkMacro(objects: [String], output: String, isProgram: Bool = false, frameworks: [String], libraries: [String], env: BuildEnvironment) -> [String] {
         let env = env.host
         return (isProgram ? [] : ["-dylib", "-install_name", "@rpath/macro.dylib"]) + ["-arch", "arm64", "-platform_version", env.linkPlatform, env.minOS, env.sdkVersion, "-syslibroot", env.sdk, "-L\(env.sdk)/usr/lib/swift",
-                "-undefined", "dynamic_lookup"]
+                "-undefined", "dynamic_lookup"] + ownPagesForCode
             + objects + frameworks.flatMap { ["-framework", $0] } + libraries.map { "-l\($0)" } + ["-lSystem", env.clangRuntime, "-fixup_chains", "-o", output]
     }
 
