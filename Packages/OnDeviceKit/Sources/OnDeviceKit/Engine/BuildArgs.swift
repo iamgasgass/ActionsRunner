@@ -89,7 +89,12 @@ public enum BuildArgs {
             "-enable-cross-import-overlays",
             // Gli header di Apple non cambiano: chi installa un altro SDK cambia anche la cache.
             "-disable-modules-validate-system-headers",
-        ]
+        ] + otherHeaders(env).flatMap { ["-Xcc", $0] }
+    }
+
+    /// Gli header di sistema che l'SDK scaricato non contiene, come `pthread.h`. Si cercano per ultimi: con un SDK completo non servono.
+    private static func otherHeaders(_ env: BuildEnvironment) -> [String] {
+        env.triple.contains("-ios") ? ["-idirafter", env.resourceDir + "/sdk-headers"] : []
     }
 
     /// Un modulo del progetto (app o framework interno), compilato per intero in una sola chiamata.
@@ -174,7 +179,7 @@ public enum BuildArgs {
     static func assembled(_ source: String, env: BuildEnvironment, object: String) -> [String] { base(env) + ["-c", source, "-o", object] }
 
     private static func base(_ env: BuildEnvironment) -> [String] {
-        ["-target", env.triple, "-isysroot", env.sdk, "-resource-dir", env.resourceDir + "/clang", "-fno-color-diagnostics", "-fpascal-strings"]
+        ["-target", env.triple, "-isysroot", env.sdk, "-resource-dir", env.resourceDir + "/clang", "-fno-color-diagnostics", "-fpascal-strings"] + otherHeaders(env)
     }
 
     /// - macros: ci sono macro da eseguire nell'app, non solo quelle di Apple.

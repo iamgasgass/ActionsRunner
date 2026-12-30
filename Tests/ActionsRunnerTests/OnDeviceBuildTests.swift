@@ -107,10 +107,10 @@ final class OnDeviceBuildTests: XCTestCase {
               - package: Magie
               - package: Penna
                 product: Libro
+              - package: Algorithms
             buildToolPlugins:
               - plugin: PennaPlugin
                 package: Penna
-              - package: Algorithms
           Nucleo:
             type: framework
             platform: iOS
@@ -565,6 +565,10 @@ final class OnDeviceBuildTests: XCTestCase {
         try write("Pacchetti/Veloce/Sources/CVeloce/crc.c", """
         #include "CVeloce.h"
         #include "tipi.h"
+        #include <iconv.h>
+        #include <pthread.h>
+        #include <resolv.h>
+        #include <sched.h>
         #include <zlib.h>
         uint32_t veloce_crc(const char *testo, uint32_t quanti) { conto n = quanti; return (uint32_t)crc32(BASE, (const Bytef *)testo, n); }
         """)

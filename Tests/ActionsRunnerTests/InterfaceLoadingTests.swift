@@ -1,7 +1,5 @@
-import MapKit
 @testable import OnDeviceKit
 import UIKit
-import WebKit
 import XCTest
 
 /// Le interfacce compilate qui si aprono con UIKit e danno le stesse viste di quelle compilate da Xcode.
@@ -19,7 +17,10 @@ import XCTest
         let ignore: @convention(block) (NSObject, Any?, String) -> Void = { _, _, _ in }
         let selector = #selector(NSObject.setValue(_:forUndefinedKey:))
         class_replaceMethod(NSObject.self, selector, imp_implementationWithBlock(ignore), method_getTypeEncoding(class_getInstanceMethod(NSObject.self, selector)!))
-        _ = (MKMapView.self, WKWebView.self)
+        // Un'app collega i framework delle viste che usa. Qui nessuno li nomina, quindi si caricano a mano.
+        for name in ["ARKit", "AVKit", "GLKit", "MapKit", "MetalKit", "PDFKit", "SceneKit", "SpriteKit", "WebKit"] {
+            XCTAssertNotNil(dlopen("/System/Library/Frameworks/\(name).framework/\(name)", RTLD_NOW), name)
+        }
     }
 
     private func views(_ data: Data) -> [String] { views(UINib(data: data, bundle: nil).instantiate(withOwner: NSObject())) }

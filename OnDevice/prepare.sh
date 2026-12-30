@@ -84,6 +84,7 @@ cxx="$(xcrun --sdk iphoneos --show-sdk-path)/usr/include/c++/v1"
 [ -f "$cxx/vector" ] || die "manca la libreria standard di C++ in Xcode"
 mkdir -p "$WORK/ResourceDir/c++"
 cp -RL "$cxx" "$WORK/ResourceDir/c++/v1"
+python3 -I "$HERE/sdk-headers.py" "$(xcrun --sdk iphoneos --show-sdk-path)" "$WORK/ResourceDir/sdk-headers"
 for slice in "${SLICES[@]}"; do
   lib="libclang_rt.$slice.a"
   [ -f "$runtime/$lib" ] || die "manca $runtime/$lib"
