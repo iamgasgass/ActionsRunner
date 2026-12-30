@@ -36,17 +36,21 @@ public struct PackageBuildRunner: Sendable {
     /// Traduce i sorgenti di un target C, C++ o Objective-C.
     public typealias CompileNative = @Sendable (_ step: PackageBuildStep) throws -> PackageCompileOutput
     private let compileNative: CompileNative
+    /// Mette insieme gli oggetti di una macro nel suo `macroFile`.
+    public typealias LinkMacro = @Sendable (_ step: PackageBuildStep, _ objects: [String]) -> PackageCompileOutput
+    private let linkMacro: LinkMacro
 
     /// `moduleArguments` builds each Swift step's argv (the host's compiler flags); `compile` runs it.
     public init(moduleArguments: @escaping PackageModuleArguments, compile: @escaping Compile,
-                compileNative: @escaping CompileNative = { PackageCompileOutput(exitCode: 1, log: "\($0.module): error: compilatore C non disponibile") }) {
-        self.moduleArguments = moduleArguments; self.compile = compile; self.compileNative = compileNative
+                compileNative: @escaping CompileNative = { PackageCompileOutput(exitCode: 1, log: "\($0.module): error: compilatore C non disponibile") },
+                linkMacro: @escaping LinkMacro = { step, _ in PackageCompileOutput(exitCode: 1, log: "\(step.module): error: le macro non sono disponibili") }) {
+        self.moduleArguments = moduleArguments; self.compile = compile; self.compileNative = compileNative; self.linkMacro = linkMacro
     }
 
     public func run(_ plan: PackageBuildPlan, progress: (PackageBuildProgress) -> Void) -> PackageBuildResult {
         let fm = FileManager.default
         let pending = plan.steps.filter { !fm.fileExists(atPath: $0.marker.path) }
-        let compiling = pending.filter { $0.kind == .swift || $0.kind == .clang }
+        let compiling = pending.filter { $0.kind != .binary && $0.kind != .headerOnlyC }
         var compiled: [String] = []
         for step in pending {
             if let at = compiling.firstIndex(of: step) {
@@ -62,7 +66,8 @@ public struct PackageBuildRunner: Sendable {
                     if let map = step.generatedModuleMap { try map.write(to: step.moduleMap, atomically: true, encoding: .utf8) }
                     let output = try compileNative(step)
                     guard output.exitCode == 0 else { return failed(step, output) }
-                case .swift:
+                case .swift, .macro:
+                    if let source = step.generatedSource, let file = step.sources.first { try source.write(to: file, atomically: true, encoding: .utf8) }
                     if let bundle = step.resourceBundle {
                         try bundle.accessorSource.write(to: step.directory.appendingPathComponent(ResourceAccessor.fileName), atomically: true, encoding: .utf8)
                     }
@@ -70,6 +75,10 @@ public struct PackageBuildRunner: Sendable {
                     guard output.exitCode == 0 else { return failed(step, output) }
                     guard fm.fileExists(atPath: step.moduleFile.path), fm.fileExists(atPath: step.objectFile.path) else {
                         return failed(step, PackageCompileOutput(exitCode: 0, log: "Il compilatore non ha prodotto il modulo \(step.module)."))
+                    }
+                    if step.kind == .macro {
+                        let linked = linkMacro(step, PackageBuildPlan.objects(of: step.linked + [step]))
+                        guard linked.exitCode == 0 else { return failed(step, linked) }
                     }
                 }
                 try Data().write(to: step.marker)

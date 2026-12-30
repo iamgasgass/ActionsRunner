@@ -171,11 +171,20 @@ struct BuildJob {
         }, compileNative: { step in
             BuildMarker.write(project: app, step: step.module, in: folders)
             do {
-                let output = try NativeCompiler(tools: tools, env: env, folder: step.directory.appendingPathComponent("objects", isDirectory: true), salt: []).compile(step.sources, options: step.clang)
+                let output = try NativeCompiler(tools: tools, env: step.isHost ? env.host : env, folder: step.directory.appendingPathComponent("objects", isDirectory: true), salt: []).compile(step.sources, options: step.clang)
                 try output.objects.map(\.path).joined(separator: "\n").write(to: step.objectList, atomically: true, encoding: .utf8)
                 return PackageCompileOutput(exitCode: 0, log: output.log)
             } catch let error as NativeCompiler.Failure { return PackageCompileOutput(exitCode: error.exitCode, log: error.log) }
+        }, linkMacro: { step, objects in
+            let modules = step.linked + [step]
+            let result = tools.link(BuildArgs.linkMacro(objects: objects, output: step.macroFile.path, frameworks: unique(modules.flatMap(\.linker.frameworks)),
+                                                        libraries: unique(modules.flatMap(\.linker.libraries) + (PackageBuildPlan(steps: modules).hasCxx ? ["c++"] : [])), env: env), label: step.module)
+            return PackageCompileOutput(exitCode: result.exitCode, log: result.log)
         })
+        if packages.steps.contains(where: { $0.kind == .macro }) {
+            guard let gate = env.macroGate else { throw MacroFile.missing }
+            try MacroHost.shared.prepare(gate: gate, server: env.pluginServerPath, libraries: env.pluginPath)
+        }
         switch runner.run(packages, progress: { report(.log("Compilo \($0.module) (\($0.index)/\($0.total))…")) }) {
         case .built(_, let reused): if !reused.isEmpty { report(.log("Moduli già compilati: \(reused.joined(separator: ", ")).")) }
         case .setupFailed(let message): throw OnDeviceError(message)
@@ -288,7 +297,7 @@ struct BuildJob {
                 let seesHeaders = headers.areVisible(to: module.options)
                 var clangFlags = seesHeaders ? search.flatMap { ["-Xcc", $0] } : []
                 if isLibrary, headers.hasUnderlyingModule(module.target) { clangFlags.append("-import-underlying-module") }
-                let print = try compileSwift(module, isLibrary: isLibrary, importPaths: &importPaths, clangFlags: binaryFlags + packages.appClangFlags + clangFlags,
+                let print = try compileSwift(module, isLibrary: isLibrary, importPaths: &importPaths, clangFlags: binaryFlags + packages.appClangFlags + packages.appMacroFlags + clangFlags,
                                            interface: needsInterface ? interface : nil, salts: salts + (seesHeaders ? [headerDigest] : []))
                 if let print { salts.append(print) }
             }
@@ -413,7 +422,6 @@ struct BuildJob {
         try? FileManager.default.removeItem(at: executable)
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         let targets = modules.map(\.target)
-        func unique(_ names: [String]) -> [String] { names.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
         let options = modules.map(\.linker), binaries = modules.flatMap(\.binaries) + packages.binaries
         let weak = unique(targets.flatMap(\.weakFrameworks) + options.flatMap(\.weakFrameworks))
         let system = try SystemLibraries(sdk: URL(fileURLWithPath: env.sdk), platform: request.platform).arguments(
@@ -566,3 +574,5 @@ struct BuildJob {
         do { try ZipWriter.write(entries, to: ipa, limits: ZipLimits(maxFileBytes: 1 << 30, maxTotalBytes: 3 << 30)) } catch ZipWriter.ZipError.tooLarge { throw OnDeviceError("L'app è troppo grande per creare l'IPA sul dispositivo.") }
     }
 }
+
+private func unique(_ names: [String]) -> [String] { names.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }

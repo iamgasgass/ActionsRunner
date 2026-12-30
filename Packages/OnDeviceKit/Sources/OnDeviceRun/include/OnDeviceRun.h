@@ -28,6 +28,28 @@ enum { ODRUN_DONE = 0, ODRUN_EXITED = 1, ODRUN_TRAPPED = 2, ODRUN_CANCELLED = 3 
 /// Chiama una funzione del codice aggiunto, con fino a otto numeri o puntatori.
 odrun_result odrun_call(const void *function, const uint64_t *arguments, int count);
 
+/// Chiama una funzione dell'app che può finire dentro al codice aggiunto: se quello si ferma con un errore, si torna qui.
+odrun_result odrun_protect(void (*function)(void *), void *context);
+
+// MARK: Librerie e programmi
+
+/// Una libreria (.dylib) o un programma per arm64 messo in memoria senza passare dal sistema, che accetterebbe solo quelli firmati.
+typedef struct odrun_image odrun_image;
+/// L'indirizzo di un simbolo, scritto come nel file (`_malloc`), oppure NULL.
+typedef void *(*odrun_resolver)(const char *symbol, void *context);
+
+/// Legge il file, lo sistema in memoria e collega i simboli. Con un errore restituisce NULL e lo spiega in `message` (almeno 256 byte).
+/// I tipi di Swift e le classi di Objective-C si dichiarano al sistema, che da lì in poi li trova per nome: per questo non si può più togliere.
+odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, void *context, char *message);
+/// Esegue ciò che la libreria fa appena caricata.
+odrun_result odrun_initialize(odrun_image *image);
+/// Un simbolo che il file esporta, scritto come nel file.
+void *odrun_symbol(const odrun_image *image, const char *name);
+/// Il punto da cui parte un programma, oppure NULL per una libreria.
+void *odrun_entry(const odrun_image *image);
+/// L'inizio di una sezione, e quanto è lunga.
+void *odrun_section(const odrun_image *image, const char *name, size_t *size);
+
 /// Da usare al posto di `exit`, `abort` e simili: ferma il programma e fa tornare `odrun_call`, da qualunque thread del programma.
 _Noreturn void odrun_exit(int code);
 _Noreturn void odrun_trap(const char *message);

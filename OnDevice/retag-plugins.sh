@@ -5,7 +5,9 @@
 # Copia dal tuo Xcode i plugin delle macro di Apple (SwiftUI, Observation, SwiftData, ...) e le librerie swift-syntax da cui
 # dipendono, e li rende caricabili su iOS cambiando solo i load command (vtool, install_name_tool), mai il codice.
 #
-# uso: retag-plugins.sh ios|iossim      -> OnDevice/build/Plugins/<ios|iossim>/*.dylib
+# Prepara anche ciò con cui si compilano sul telefono le macro dei pacchetti: le interfacce di swift-syntax di Xcode e la libreria di passaggio.
+#
+# uso: retag-plugins.sh ios|iossim      -> OnDevice/build/Plugins/<ios|iossim>/*.dylib, OnDevice/build/MacroModules/<ios|iossim>
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")" && pwd)
 KIND=${1:?ios|iossim}
@@ -29,6 +31,10 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 srcs=("$PLUGINS"/*.dylib "$PLATHOST/libAppIntentSchemas.dylib"
       "$HOST/libSwiftInProcPluginServer.dylib")
 for s in "${srcs[@]}"; do cp "$s" "$OUT/"; done
+# I moduli che la macro di un pacchetto può importare, anche quelli che le macro di Apple non usano.
+MODULES=(SwiftSyntax SwiftSyntaxBuilder SwiftSyntaxMacros SwiftSyntaxMacroExpansion SwiftDiagnostics SwiftOperators SwiftParser SwiftParserDiagnostics
+         SwiftBasicFormat SwiftIDEUtils SwiftIfConfig SwiftRefactor SwiftWarningControl)
+for m in "${MODULES[@]}"; do cp "$HOST/lib$m.dylib" "$OUT/"; done
 while :; do
   added=0
   for f in "$OUT"/*.dylib; do
@@ -50,10 +56,31 @@ xcrun clang -target "$TRIPLE" -isysroot "$SDK" -dynamiclib -O2 \
   -Wl,-reexport_library,"$SDK/usr/lib/swift/libswiftCore.tbd" \
   -o "$OUT/libMacroOSCompat.dylib" "$ROOT/MacroOSCompat.c"
 
+xcrun clang -target "$TRIPLE" -isysroot "$SDK" -dynamiclib -O2 -Wall -Werror -install_name @rpath/libOnDeviceMacros.dylib \
+  -o "$OUT/libOnDeviceMacros.dylib" "$ROOT/MacroGate.c"
+
+# Le interfacce sono testo: cambia solo la piattaforma per cui valgono. Nel simulatore si compila anche per il dispositivo.
+IFACES="$ROOT/build/MacroModules/$KIND"
+rm -rf "$IFACES"; mkdir -p "$IFACES"
+targets=(arm64-apple-ios); [ "$KIND" = ios ] || targets+=(arm64-apple-ios-simulator)
+for m in "${MODULES[@]}"; do
+  mkdir "$IFACES/$m.swiftmodule"
+  # Quella privata, dove c'è, contiene anche le parti `@_spi` che alcuni pacchetti usano.
+  src=
+  for s in "$HOST/$m.swiftmodule"/arm64*-apple-macos.private.swiftinterface "$HOST/$m.swiftmodule"/arm64*-apple-macos.swiftinterface; do [ -n "$src" ] || [ ! -f "$s" ] || src=$s; done
+  [ -n "$src" ] || { echo "error: Xcode non contiene l'interfaccia di $m" >&2; exit 1; }
+  for t in "${targets[@]}"; do
+    sed -E "s/^(\/\/ swift-module-flags: .*)-target [^ ]+/\1-target ${t/ios/ios$MINOS}/; s/ -target-variant [^ ]+//" "$src" > "$IFACES/$m.swiftmodule/$t.swiftinterface"
+    grep -q -- "-target ${t/ios/ios$MINOS} " "$IFACES/$m.swiftmodule/$t.swiftinterface" || { echo "error: l'interfaccia di $m ha un formato nuovo" >&2; exit 1; }
+  done
+done
+# Moduli vuoti: i pacchetti chiedono con `#if canImport(SwiftSyntax600)` quale versione c'è.
+for v in 509 510 600 601 602 603 604; do echo "module SwiftSyntax$v {}"; done > "$IFACES/module.modulemap"
+
 # 3. Rewrite + re-tag.
 for f in "$OUT"/*.dylib; do
   name=$(basename "$f")
-  [ "$name" = libMacroOSCompat.dylib ] && continue
+  [[ "$name" = libMacroOSCompat.dylib || "$name" = libOnDeviceMacros.dylib ]] && continue
   codesign --remove-signature "$f" 2>/dev/null || true
   args=(-id "@rpath/$name")
   while read -r dep; do

@@ -15,6 +15,12 @@ public struct PackageBuildEnvironment: Equatable, Sendable {
         self.triple = triple; self.sdk = sdk; self.resourceDir = resourceDir; self.moduleCachePath = moduleCachePath
         self.compilerID = compilerID; self.sdkVersion = sdkVersion
     }
+
+    /// Le macro girano su questo dispositivo: non vale la versione minima dell'app.
+    static func hostTriple(_ triple: String) -> String {
+        guard let version = triple.range(of: "(?<=-ios)[0-9.]+", options: .regularExpression) else { return triple }
+        return triple.replacingCharacters(in: version, with: DeploymentTarget.minimum)
+    }
 }
 
 /// One Swift package module's compile, as `PackageModuleArguments` turns it into a frontend argv: one call emits the
@@ -29,6 +35,12 @@ public struct PackageModuleCompile: Equatable, Sendable {
     public let importPaths: [String]
     public let objectOut: String
     public let moduleOut: String
+    /// Il codice serve a una macro.
+    var isHost = false
+    /// Il nome dei tipi dentro ai binari, quando è diverso da quello nel codice.
+    var abiName: String?
+    /// Il compilatore deve chiedere all'app di eseguire delle macro.
+    var usesMacros = false
 
     public init(sources: [URL], moduleName: String, swiftVersion: Int, settings: [String], importPaths: [String],
                 objectOut: String, moduleOut: String) {

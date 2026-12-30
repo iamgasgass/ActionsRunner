@@ -72,7 +72,7 @@ struct Thread {
     uint64_t count;
 };
 
-enum { MAX_CODES = 256, SIDE_STACK = 16 << 20 };
+enum { MAX_CODES = 1024, SIDE_STACK = 16 << 20 };
 static Code codes[MAX_CODES];
 static _Atomic int code_count;
 static pthread_mutex_t code_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -549,6 +549,7 @@ odrun_result odrun_call(const void *function, const uint64_t *arguments, int cou
     strcpy(result.message, "serve un processore arm64");
     return result;
 }
+odrun_result odrun_protect(void (*function)(void *), void *context) { function(context); return (odrun_result){.status = ODRUN_DONE}; }
 _Noreturn void odrun_exit(int code) { (void)code; __builtin_trap(); }
 _Noreturn void odrun_trap(const char *message) { (void)message; __builtin_trap(); }
 uint64_t odrun_count(void) { return 0; }

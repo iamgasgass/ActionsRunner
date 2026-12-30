@@ -20,6 +20,7 @@ public enum BuildPlatform: Sendable {
 /// Dove si trovano i pezzi della toolchain: risorse e plugin inclusi nell'app, SDK scaricato.
 public struct ToolchainLayout: Sendable {
     public static let resourceDirName = "ResourceDir"
+    static let macroModules = "MacroModules", macroGate = "libOnDeviceMacros.dylib"
     static let pluginServer = "libSwiftInProcPluginServer.dylib"
 
     /// Cartella che contiene `ResourceDir/`.
@@ -61,12 +62,15 @@ public struct ToolchainLayout: Sendable {
         let target = DeploymentTarget.clamp(minOS, sdk: installed)
         let cache = ModuleCachePath.url(caches: moduleCaches, target: device ? "ios" : "iossim", sdkVersion: installed)
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
-        return BuildEnvironment(
+        var environment = BuildEnvironment(
             triple: "arm64-apple-ios\(target)" + (device ? "" : "-simulator"), sdk: sdk,
             resourceDir: resources.appendingPathComponent(Self.resourceDirName).path, moduleCachePath: cache.path,
             pluginServerPath: frameworks.appendingPathComponent(Self.pluginServer).path, pluginPath: frameworks.path,
             linkPlatform: device ? "ios" : "ios-simulator", minOS: target, sdkVersion: installed,
             clangRuntime: try clangRuntime.path(for: device ? "libclang_rt.ios.a" : "libclang_rt.iossim.a").path, compilerID: compilerID)
+        let modules = resources.appendingPathComponent(Self.macroModules).path, gate = frameworks.appendingPathComponent(Self.macroGate).path
+        if [modules, gate].allSatisfy(FileManager.default.fileExists) { environment.macroModules = modules; environment.macroGate = gate }
+        return environment
     }
 }
 

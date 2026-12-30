@@ -51,6 +51,8 @@ final class OnDeviceBuildTests: XCTestCase {
             path: Pacchetti/Locale
           Veloce:
             path: Pacchetti/Veloce
+          Magie:
+            path: Pacchetti/Magie
           Algorithms:
             url: https://github.com/apple/swift-algorithms
             from: 1.2.0
@@ -100,6 +102,7 @@ final class OnDeviceBuildTests: XCTestCase {
                 embed: false
               - package: Locale
               - package: Veloce
+              - package: Magie
               - package: Algorithms
           Nucleo:
             type: framework
@@ -143,6 +146,7 @@ final class OnDeviceBuildTests: XCTestCase {
         import CoreData
         import CoreML
         import Locale
+        import Magie
         import Metal
         import Motore
         import Nucleo
@@ -172,6 +176,8 @@ final class OnDeviceBuildTests: XCTestCase {
                 }
             }
         }
+
+        @Nomi struct Scheda { var titolo = ""; var pagine = 0 }
 
         @MainActor enum Controllo {
             /// Salva e rilegge un oggetto con le classi generate dal modello.
@@ -228,6 +234,7 @@ final class OnDeviceBuildTests: XCTestCase {
                     let libreria = MTLCreateSystemDefaultDevice()?.makeDefaultLibrary()
                     verifica(libreria.map { Set($0.functionNames) } == ["raddoppia_gpu", "somma_gpu"], "Metal: \\(libreria?.functionNames ?? [])")
                 }
+                verifica(#raddoppia(21) == 42 && Scheda.nomi == ["titolo", "pagine"] && quattro == 4, "macro di un pacchetto")
                 verifica(Array([1, 2, 3].adjacentPairs()).count == 2, "algorithms")
                 verifica(Bundle.main.url(forResource: "dati", withExtension: "json") != nil, "dati")
                 let widget = Bundle.main.builtInPlugInsURL.flatMap { Bundle(url: $0.appending(path: "Widget.appex")) }
@@ -243,6 +250,46 @@ final class OnDeviceBuildTests: XCTestCase {
         #Preview { Text("ciao") }
         """)
         try write("App/dati.json", "{}")
+        try write("Pacchetti/Magie/Package.swift", """
+        // swift-tools-version: 5.9
+        import CompilerPluginSupport
+        import PackageDescription
+        let package = Package(name: "Magie", platforms: [.iOS(.v17), .macOS(.v14)], products: [.library(name: "Magie", targets: ["Magie"])],
+            dependencies: [.package(url: "https://github.com/swiftlang/swift-syntax", "509.0.0"..<"604.0.0")],
+            targets: [
+                .macro(name: "MagieMacro", dependencies: ["Regole", .product(name: "SwiftSyntaxMacros", package: "swift-syntax"), .product(name: "SwiftCompilerPlugin", package: "swift-syntax")]),
+                .target(name: "Regole"),
+                .target(name: "Magie", dependencies: ["MagieMacro"]),
+            ])
+        """)
+        try write("Pacchetti/Magie/Sources/Regole/Regole.swift", "public func testo(_ valore: String) -> String { \"((\\(valore)) * 2)\" }\n")
+        try write("Pacchetti/Magie/Sources/Magie/Magie.swift", """
+        @freestanding(expression) public macro raddoppia(_ valore: Int) -> Int = #externalMacro(module: "MagieMacro", type: "Raddoppia")
+        @attached(member, names: named(nomi)) public macro Nomi() = #externalMacro(module: "MagieMacro", type: "Nomi")
+        public let quattro = #raddoppia(2)
+        """)
+        try write("Pacchetti/Magie/Sources/MagieMacro/MagieMacro.swift", """
+        import Foundation
+        import Regole
+        import SwiftCompilerPlugin
+        import SwiftSyntax
+        import SwiftSyntaxBuilder
+        import SwiftSyntaxMacros
+
+        struct Raddoppia: ExpressionMacro {
+            static func expansion(of node: some FreestandingMacroExpansionSyntax, in context: some MacroExpansionContext) throws -> ExprSyntax {
+                guard let valore = node.arguments.first?.expression else { throw CocoaError(.formatting) }
+                return "\\(raw: testo(valore.trimmedDescription))"
+            }
+        }
+        struct Nomi: MemberMacro {
+            static func expansion(of node: AttributeSyntax, providingMembersOf declaration: some DeclGroupSyntax, in context: some MacroExpansionContext) throws -> [DeclSyntax] {
+                let nomi = declaration.memberBlock.members.compactMap { $0.decl.as(VariableDeclSyntax.self)?.bindings.first?.pattern.trimmedDescription }
+                return ["static var nomi: [String] { \\(literal: nomi) }"]
+            }
+        }
+        @main struct Plugin: CompilerPlugin { let providingMacros: [Macro.Type] = [Raddoppia.self, Nomi.self] }
+        """)
         try write("Strumenti/raddoppia.py", "def doppio(x): return x * 2\n")
         try write("Strumenti/genera.py", """
         import json, multiprocessing, six, subprocess, sys, urllib.request

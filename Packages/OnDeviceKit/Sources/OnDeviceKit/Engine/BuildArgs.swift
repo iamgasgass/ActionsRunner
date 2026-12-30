@@ -5,11 +5,24 @@ import Foundation
 
 /// Tutto ciò che serve a costruire gli argomenti di compilatore e linker.
 public struct BuildEnvironment: Equatable, Sendable {
-    public let triple, sdk, resourceDir, moduleCachePath: String
+    public private(set) var triple: String
+    public let sdk, resourceDir, moduleCachePath: String
     public let pluginServerPath, pluginPath: String
-    public let linkPlatform, minOS, sdkVersion, clangRuntime: String
+    public private(set) var minOS: String
+    public let linkPlatform, sdkVersion, clangRuntime: String
     /// Identifica il compilatore che ha scritto i `.swiftmodule`: fa parte della chiave della cache.
     public let compilerID: String
+    /// I moduli di swift-syntax con cui si compilano le macro, e la libreria attraverso cui il compilatore le fa eseguire all'app. Nil se l'app non li contiene.
+    var macroModules: String?
+    var macroGate: String?
+
+    /// Per il codice che gira durante la compilazione.
+    var host: BuildEnvironment {
+        var copy = self
+        copy.triple = PackageBuildEnvironment.hostTriple(triple)
+        copy.minOS = DeploymentTarget.minimum
+        return copy
+    }
 
     public init(triple: String, sdk: String, resourceDir: String, moduleCachePath: String, pluginServerPath: String, pluginPath: String,
                 linkPlatform: String, minOS: String, sdkVersion: String, clangRuntime: String, compilerID: String) {
@@ -115,16 +128,22 @@ public enum BuildArgs {
         if isLibrary || !sources.contains(where: { $0.lastPathComponent == "main.swift" }) { args.append("-parse-as-library") }
         if let header = options.bridgingHeader { args += ["-import-objc-header", header] }
         args += importPaths.flatMap { ["-I", $0] }
-        return args + options.flags + clangFlags + plugins(env)
+        return args + options.flags + clangFlags + plugins(env, macros: clangFlags.contains("-load-resolved-plugin"))
     }
 
     /// Un modulo di un pacchetto Swift.
     public static func package(_ compile: PackageModuleCompile, env: BuildEnvironment, optimize: Bool, threads: Int = 0) throws -> [String] {
+        let env = compile.isHost ? env.host : env
         var args = try common(compile.sources, moduleName: compile.moduleName, env: env)
+        if compile.isHost {
+            guard let modules = env.macroModules else { throw MacroFile.missing }
+            args += ["-I", modules]
+        }
+        if let name = compile.abiName { args += ["-module-abi-name", name] }
         args += ["-parse-as-library", optimize ? "-O" : "-Onone", "-swift-version", String(compile.swiftVersion)]
         args += compile.importPaths.flatMap { ["-I", $0] }
         // I pacchetti possono usare le macro di Apple (@Observable, #Preview): servono gli stessi plugin dell'app.
-        args += compile.settings + plugins(env)
+        args += compile.settings + plugins(env, macros: compile.usesMacros)
         args += ["-emit-module-path", compile.moduleOut]
         guard threads > 0, compile.sources.count > 1 else { return args + ["-o", compile.objectOut] }
         return args + ["-num-threads", String(threads)] + compile.sources.indices.flatMap { ["-o", PackageBuildStep.object($0, of: compile.objectOut)] }
@@ -150,8 +169,17 @@ public enum BuildArgs {
         ["-target", env.triple, "-isysroot", env.sdk, "-resource-dir", env.resourceDir + "/clang", "-fno-color-diagnostics", "-fpascal-strings"]
     }
 
-    private static func plugins(_ env: BuildEnvironment) -> [String] {
-        ["-in-process-plugin-server-path", env.pluginServerPath, "-plugin-path", env.pluginPath]
+    /// - macros: ci sono macro da eseguire nell'app, non solo quelle di Apple.
+    private static func plugins(_ env: BuildEnvironment, macros: Bool = false) -> [String] {
+        ["-in-process-plugin-server-path", macros ? env.macroGate ?? env.pluginServerPath : env.pluginServerPath, "-plugin-path", env.pluginPath]
+    }
+
+    /// La libreria di una macro. La mette in memoria l'app e non il sistema: i simboli si cercano allora, senza dire dove stanno.
+    static func linkMacro(objects: [String], output: String, frameworks: [String], libraries: [String], env: BuildEnvironment) -> [String] {
+        let env = env.host
+        return ["-dylib", "-arch", "arm64", "-platform_version", env.linkPlatform, env.minOS, env.sdkVersion, "-syslibroot", env.sdk, "-L\(env.sdk)/usr/lib/swift",
+                "-undefined", "dynamic_lookup", "-install_name", "@rpath/macro.dylib"]
+            + objects + frameworks.flatMap { ["-framework", $0] } + libraries.map { "-l\($0)" } + ["-lSystem", env.clangRuntime, "-fixup_chains", "-o", output]
     }
 
     /// `-headerpad_max_install_names` lascia lo spazio con cui LiveContainer inserisce i suoi load command.

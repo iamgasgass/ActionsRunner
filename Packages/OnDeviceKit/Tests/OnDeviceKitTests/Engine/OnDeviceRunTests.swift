@@ -37,7 +37,7 @@ import Testing
         init() {
             let system = UnsafeMutableRawPointer(bitPattern: -2)
             for (index, name) in ["qsort", "snprintf", "pthread_create", "pthread_join"].enumerated() { memory[index] = UInt64(UInt(bitPattern: dlsym(system, name))) }
-            let quit: @convention(c) (Int32) -> Never = odrun_exit
+            let quit: @convention(c) (Int32) -> Void = { odrun_exit($0) }
             memory[4] = UInt64(UInt(bitPattern: unsafeBitCast(quit, to: UnsafeRawPointer.self)))
             memory[5] = UInt64(UInt(bitPattern: pattern))
             memory[6] = 0

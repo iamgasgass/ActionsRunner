@@ -152,22 +152,32 @@ void odrun_remove_code(const void *code) {
     pthread_mutex_unlock(&code_lock);
 }
 
-odrun_result odrun_call(const void *function, const uint64_t *arguments, int count) {
+odrun_result odrun_protect(void (*function)(void *), void *context) {
     odrun_result result = {.status = ODRUN_DONE};
     install();
     Thread *thread = is_ready ? this_thread() : NULL;
     if (!thread) { result.status = ODRUN_TRAPPED; strcpy(result.message, "l'esecutore non è disponibile"); return result; }
     Root root = {.previous = thread->root, .current = thread->current, .result = &result};
-    uint64_t a[8] = {0};
-    for (int i = 0; i < count && i < 8; i++) a[i] = arguments[i];
-    if (!_setjmp(root.back)) {
-        thread->root = &root;
-        typedef struct { uint64_t low, high; } Pair;
-        Pair pair = ((Pair (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))function)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
-        result.x[0] = pair.low; result.x[1] = pair.high;
-    }
+    if (!_setjmp(root.back)) { thread->root = &root; function(context); }
     thread->root = root.previous;
     thread->current = root.current;
+    return result;
+}
+
+typedef struct { const void *function; uint64_t a[8], low, high; } Call;
+typedef struct { uint64_t low, high; } Pair;
+static void call(void *context) {
+    Call *call = context;
+    uint64_t *a = call->a;
+    Pair pair = ((Pair (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))call->function)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+    call->low = pair.low; call->high = pair.high;
+}
+
+odrun_result odrun_call(const void *function, const uint64_t *arguments, int count) {
+    Call data = {.function = function};
+    for (int i = 0; i < count && i < 8; i++) data.a[i] = arguments[i];
+    odrun_result result = odrun_protect(call, &data);
+    if (result.status == ODRUN_DONE) { result.x[0] = data.low; result.x[1] = data.high; }
     return result;
 }
 

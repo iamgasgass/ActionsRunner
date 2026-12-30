@@ -1,0 +1,433 @@
+// Mette in memoria una libreria Mach-O per arm64 come farebbe il sistema: segmenti, indirizzi, simboli, valori dei thread, tipi di Swift e classi di Objective-C.
+#include "OnDeviceRun.h"
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+
+#if defined(__aarch64__)
+
+typedef struct { uint32_t magic, cpu, subtype, type, count, size, flags, reserved; } Header;
+typedef struct { uint32_t command, size; } Command;
+typedef struct { uint32_t command, size; char name[16]; uint64_t address, length, offset, bytes; uint32_t maximum, initial, sections, flags; } Segment;
+typedef struct { char name[16], segment[16]; uint64_t address, size; uint32_t offset, align, relocations, count, flags, reserved[3]; } Section;
+typedef struct { uint32_t name; uint8_t type, section; uint16_t description; uint64_t value; } Symbol;
+typedef struct { void *(*thunk)(void *); uint64_t key, offset; } Variable;
+
+enum { MAX_SEGMENTS = 32, SYMTAB = 2, SEGMENT = 0x19, MAIN = 0x80000028, INFO = 0x22, INFO_ONLY = 0x80000022, CHAINED = 0x80000034, ENCRYPTED = 0x2C };
+
+struct odrun_image {
+    const uint8_t *file;
+    size_t size;
+    uint8_t *memory;
+    /// Quanto è spostata rispetto agli indirizzi scritti nel file.
+    int64_t slide;
+    uint64_t base, length, entry;
+    int segments;
+    Segment segment[MAX_SEGMENTS];
+    const Symbol *symbols;
+    uint32_t symbolCount, namesSize;
+    const char *names;
+    odrun_resolver resolver;
+    void *context;
+    // I valori che ogni thread ha per conto suo.
+    pthread_key_t key;
+    uint64_t templateStart, templateSize;
+    uint8_t *code[MAX_SEGMENTS];
+    int codes;
+    char *message;
+    bool failed;
+};
+
+static void fail(odrun_image *image, const char *format, ...) {
+    if (image->failed) return;
+    image->failed = true;
+    va_list list;
+    va_start(list, format);
+    vsnprintf(image->message, 256, format, list);
+    va_end(list);
+}
+
+/// Un pezzo del file, se c'è tutto.
+static const void *part(odrun_image *image, uint64_t offset, uint64_t length) {
+    if (offset > image->size || length > image->size - offset) { fail(image, "il file è rovinato"); return NULL; }
+    return image->file + offset;
+}
+
+/// Un pezzo della memoria, dato l'indirizzo del file.
+static uint8_t *at(odrun_image *image, uint64_t address, uint64_t length) {
+    if (address < image->base || address - image->base > image->length || length > image->length - (address - image->base)) { fail(image, "il file è rovinato (%llx)", (unsigned long long)address); return NULL; }
+    return image->memory + (address - image->base);
+}
+
+static const Section *sections(const odrun_image *image, int segment, uint32_t *count) {
+    // Le sezioni stanno subito dopo il loro segmento.
+    const uint8_t *next = image->file + sizeof(Header);
+    for (int seen = 0;;) {
+        const Command *command = (const Command *)next;
+        if (command->command == SEGMENT && seen++ == segment) { *count = ((const Segment *)next)->sections; return (const Section *)(next + sizeof(Segment)); }
+        next += command->size;
+    }
+}
+
+static const Section *section(const odrun_image *image, const char *name) {
+    for (int s = 0; s < image->segments; s++) {
+        uint32_t count;
+        const Section *list = sections(image, s, &count);
+        for (uint32_t i = 0; i < count; i++) if (!strncmp(list[i].name, name, 16)) return &list[i];
+    }
+    return NULL;
+}
+
+void *odrun_section(const odrun_image *image, const char *name, size_t *size) {
+    const Section *found = section(image, name);
+    *size = found ? found->size : 0;
+    return found ? at((odrun_image *)image, found->address, found->size) : NULL;
+}
+
+void *odrun_symbol(const odrun_image *image, const char *name) {
+    for (uint32_t i = 0; i < image->symbolCount; i++) {
+        const Symbol *symbol = &image->symbols[i];
+        // Definito in una sezione, e non una nota per il debugger.
+        if (symbol->type & 0xE0 || (symbol->type & 0x0E) != 0x0E || symbol->name >= image->namesSize) continue;
+        if (!strcmp(image->names + symbol->name, name)) return at((odrun_image *)image, symbol->value, 0);
+    }
+    return NULL;
+}
+
+void *odrun_entry(const odrun_image *image) { return image->entry ? image->memory + (image->entry - image->base) : NULL; }
+
+/// - ordinal: -3 per i simboli deboli di C++, che possono stare nella libreria stessa.
+static uint64_t bind(odrun_image *image, const char *name, int ordinal, bool optional) {
+    if (image->failed) return 0;
+    void *found = ordinal == -3 ? odrun_symbol(image, name) : NULL;
+    if (!found) found = image->resolver(name, image->context);
+    if (!found && ordinal != -3) found = odrun_symbol(image, name);
+    // I simboli si collegano tutti subito: a questo non si arriva mai.
+    if (!found && !optional && strcmp(name, "dyld_stub_binder")) fail(image, "manca %s", name);
+    return (uint64_t)found;
+}
+
+// MARK: Indirizzi
+
+static void chains(odrun_image *image, uint32_t offset, uint32_t size) {
+    typedef struct { uint32_t version, starts, imports, symbols, count, format, symbolsFormat; } Fixups;
+    const uint8_t *data = part(image, offset, size);
+    if (!data || size < sizeof(Fixups)) return;
+    const Fixups *head = (const Fixups *)data;
+    uint32_t width = head->format == 1 ? 4 : head->format == 2 ? 8 : head->format == 3 ? 16 : 0;
+    if (!width || head->symbolsFormat || head->imports > size || head->symbols > size || (uint64_t)head->count * width > size - head->imports || head->starts > size - 4) { fail(image, "il file usa indirizzi in un formato nuovo"); return; }
+    uint64_t *targets = calloc(head->count + 1, 8);
+    for (uint32_t i = 0; i < head->count && !image->failed; i++) {
+        const uint8_t *item = data + head->imports + i * width;
+        uint64_t name, addend = 0;
+        int ordinal;
+        bool weak;
+        if (width == 16) {
+            uint64_t bits = *(const uint64_t *)item;
+            ordinal = (int16_t)bits; weak = bits >> 16 & 1; name = bits >> 32; addend = *(const uint64_t *)(item + 8);
+        } else {
+            uint32_t bits = *(const uint32_t *)item;
+            ordinal = (int8_t)bits; weak = bits >> 8 & 1; name = bits >> 9;
+            if (width == 8) addend = (uint64_t)(int64_t)*(const int32_t *)(item + 4);
+        }
+        if (name >= size - head->symbols) { fail(image, "il file è rovinato"); break; }
+        uint64_t found = bind(image, (const char *)data + head->symbols + name, ordinal, weak);
+        targets[i] = found ? found + addend : 0;
+    }
+    const uint32_t *starts = (const uint32_t *)(data + head->starts);
+    for (uint32_t s = 0; s < starts[0] && !image->failed; s++) {
+        if (!starts[1 + s]) continue;
+        typedef struct { uint32_t size; uint16_t page, format; uint64_t offset; uint32_t maximum; uint16_t count, first[]; } __attribute__((packed)) Start;
+        const Start *start = (const Start *)(data + head->starts + starts[1 + s]);
+        if (start->format != 2 && start->format != 6) { fail(image, "il file usa indirizzi nel formato %d", start->format); break; }
+        for (uint32_t p = 0; p < start->count && !image->failed; p++) {
+            if (start->first[p] == 0xFFFF) continue;
+            uint64_t address = image->base + start->offset + (uint64_t)p * start->page + start->first[p];
+            for (;;) {
+                uint64_t *place = (uint64_t *)at(image, address, 8);
+                if (!place) break;
+                uint64_t value = *place;
+                if (value >> 63) {
+                    uint32_t index = value & 0xFFFFFF;
+                    if (index >= head->count) { fail(image, "il file è rovinato"); break; }
+                    *place = targets[index] ? targets[index] + (value >> 24 & 0xFF) : 0;
+                } else {
+                    uint64_t target = (value & 0xFFFFFFFFFull) + (start->format == 6 ? image->base : 0);
+                    *place = (target + image->slide) | (value >> 36 & 0xFF) << 56;
+                }
+                uint32_t next = value >> 51 & 0xFFF;
+                if (!next) break;
+                address += next * 4;
+            }
+        }
+    }
+    free(targets);
+}
+
+static uint64_t unsignedNumber(const uint8_t **next, const uint8_t *end) {
+    uint64_t value = 0;
+    for (int shift = 0; *next < end && shift < 64; shift += 7) { uint8_t byte = *(*next)++; value |= (uint64_t)(byte & 127) << shift; if (!(byte & 128)) break; }
+    return value;
+}
+static int64_t signedNumber(const uint8_t **next, const uint8_t *end) {
+    uint64_t value = 0;
+    int shift = 0;
+    uint8_t byte = 0;
+    while (*next < end && shift < 64) { byte = *(*next)++; value |= (uint64_t)(byte & 127) << shift; shift += 7; if (!(byte & 128)) break; }
+    if (byte & 64 && shift < 64) value |= ~(uint64_t)0 << shift;
+    return (int64_t)value;
+}
+
+/// Il formato più vecchio: istruzioni che dicono dove vanno gli indirizzi.
+static void opcodes(odrun_image *image, uint32_t offset, uint32_t size, bool rebase, int ordinal) {
+    const uint8_t *next = part(image, offset, size), *end = next + size;
+    if (!next) return;
+    uint64_t address = 0;
+    int64_t addend = 0;
+    const char *name = "";
+    bool weak = false;
+    uint64_t target = 0;
+    bool known = false;
+    #define WRITE do { uint64_t *place = (uint64_t *)at(image, address, 8); if (!place) return; \
+        if (rebase) *place += image->slide; else { if (!known) { target = bind(image, name, ordinal, weak); known = true; } *place = target ? target + addend : 0; } address += 8; } while (0)
+    while (next < end && !image->failed) {
+        uint8_t byte = *next++, low = byte & 15;
+        uint64_t count = 1, skip = 0;
+        switch (byte >> 4) {
+        case 0: if (rebase) return; continue;
+        case 1: if (!rebase) ordinal = low; continue;
+        case 2: if (rebase) goto segment; ordinal = (int)unsignedNumber(&next, end); continue;
+        case 3: if (rebase) { address += unsignedNumber(&next, end); continue; } ordinal = low ? (int8_t)(0xF0 | low) : 0; known = false; continue;
+        case 4:
+            if (rebase) { address += low * 8; continue; }
+            weak = low & 1; name = (const char *)next; known = false;
+            while (next < end && *next) next++;
+            next++;
+            continue;
+        case 5: if (rebase) { count = low; break; } continue;
+        case 6: if (rebase) { count = unsignedNumber(&next, end); break; } addend = signedNumber(&next, end); continue;
+        case 7:
+            if (rebase) { WRITE; address += unsignedNumber(&next, end); continue; }
+        segment:
+            if (low >= image->segments) { fail(image, "il file è rovinato"); return; }
+            address = image->segment[low].address + unsignedNumber(&next, end);
+            continue;
+        case 8: if (rebase) { count = unsignedNumber(&next, end); skip = unsignedNumber(&next, end); break; } address += unsignedNumber(&next, end); continue;
+        case 9: break;
+        case 10: WRITE; address += unsignedNumber(&next, end); continue;
+        case 11: WRITE; address += low * 8; continue;
+        case 12: count = unsignedNumber(&next, end); skip = unsignedNumber(&next, end); break;
+        default: fail(image, "il file usa indirizzi in un formato nuovo"); return;
+        }
+        for (uint64_t i = 0; i < count && !image->failed; i++) { WRITE; address += skip; }
+    }
+    #undef WRITE
+}
+
+// MARK: Valori dei thread
+
+__attribute__((used)) void *odrun_variable(Variable *variable) {
+    odrun_image *image = (odrun_image *)variable->key;
+    uint8_t *own = pthread_getspecific(image->key);
+    if (!own) {
+        own = calloc(1, image->templateSize + 16);
+        // La parte con un valore di partenza si copia, il resto è zero.
+        memcpy(own, image->memory + (image->templateStart - image->base), image->templateSize);
+        pthread_setspecific(image->key, own);
+    }
+    return own + variable->offset;
+}
+
+#ifdef __APPLE__
+#define NAME(name) "_" #name
+#else
+#define NAME(name) #name
+#endif
+void *odrun_variable_thunk(void *variable);
+/// Chi chiede un valore del thread si aspetta che cambi solo x0.
+__asm__(".text\n.p2align 2\n.globl " NAME(odrun_variable_thunk) "\n" NAME(odrun_variable_thunk) ":\n"
+" sub sp, sp, #528\n stp x29, x30, [sp]\n mov x29, sp\n stp x1, x2, [sp, #16]\n stp x3, x4, [sp, #32]\n stp x5, x6, [sp, #48]\n stp x7, x8, [sp, #64]\n stp x9, x10, [sp, #80]\n stp x11, x12, [sp, #96]\n stp x13, x14, [sp, #112]\n str x15, [sp, #128]\n"
+" stp q0, q1, [sp, #144]\n stp q2, q3, [sp, #176]\n stp q4, q5, [sp, #208]\n stp q6, q7, [sp, #240]\n stp q16, q17, [sp, #272]\n stp q18, q19, [sp, #304]\n stp q20, q21, [sp, #336]\n stp q22, q23, [sp, #368]\n stp q24, q25, [sp, #400]\n stp q26, q27, [sp, #432]\n stp q28, q29, [sp, #464]\n stp q30, q31, [sp, #496]\n"
+" bl " NAME(odrun_variable) "\n"
+" ldp q0, q1, [sp, #144]\n ldp q2, q3, [sp, #176]\n ldp q4, q5, [sp, #208]\n ldp q6, q7, [sp, #240]\n ldp q16, q17, [sp, #272]\n ldp q18, q19, [sp, #304]\n ldp q20, q21, [sp, #336]\n ldp q22, q23, [sp, #368]\n ldp q24, q25, [sp, #400]\n ldp q26, q27, [sp, #432]\n ldp q28, q29, [sp, #464]\n ldp q30, q31, [sp, #496]\n"
+" ldp x1, x2, [sp, #16]\n ldp x3, x4, [sp, #32]\n ldp x5, x6, [sp, #48]\n ldp x7, x8, [sp, #64]\n ldp x9, x10, [sp, #80]\n ldp x11, x12, [sp, #96]\n ldp x13, x14, [sp, #112]\n ldr x15, [sp, #128]\n ldp x29, x30, [sp]\n add sp, sp, #528\n ret\n");
+
+static void variables(odrun_image *image) {
+    const Section *data = section(image, "__thread_data"), *zero = section(image, "__thread_bss");
+    if (!data && !zero) return;
+    // I due pezzi stanno uno dopo l'altro.
+    image->templateStart = data ? data->address : zero->address;
+    image->templateSize = (zero ? zero->address + zero->size : data->address + data->size) - image->templateStart;
+    if (!at(image, image->templateStart, image->templateSize)) return;
+    if (pthread_key_create(&image->key, free)) { fail(image, "non ci sono più posti per i valori dei thread"); return; }
+    size_t size;
+    Variable *list = odrun_section(image, "__thread_vars", &size);
+    for (size_t i = 0; list && i < size / sizeof(Variable); i++) { list[i].thunk = odrun_variable_thunk; list[i].key = (uint64_t)image; }
+}
+
+// MARK: Tipi e classi
+
+static void *find(odrun_image *image, const char *name) { return image->resolver(name, image->context); }
+
+static void classes(odrun_image *image) {
+    size_t size;
+    const char **selectors = odrun_section(image, "__objc_selrefs", &size);
+    if (selectors && size) {
+        const char *(*sel)(const char *) = find(image, "_sel_registerName");
+        if (!sel) { fail(image, "manca _sel_registerName"); return; }
+        for (size_t i = 0; i < size / 8; i++) selectors[i] = sel(selectors[i]);
+    }
+    void **list = odrun_section(image, "__objc_classlist", &size);
+    size_t count = size / 8, left = count, infoSize;
+    if (!list || !count) return;
+    void *(*read)(void *, const void *) = find(image, "_objc_readClassPair");
+    const void *info = odrun_section(image, "__objc_imageinfo", &infoSize);
+    if (!read || !info) { fail(image, "le classi non si possono dichiarare"); return; }
+    // Prima quelle da cui le altre derivano.
+    bool *done = calloc(count, 1);
+    for (size_t before = left + 1; left && left < before;) {
+        before = left;
+        for (size_t i = 0; i < count; i++) {
+            void *parent = ((void **)list[i])[1];
+            bool waits = false;
+            for (size_t j = 0; j < count; j++) waits |= !done[j] && list[j] == parent;
+            if (done[i] || waits) continue;
+            if (!read(list[i], info)) { fail(image, "una classe non si può dichiarare"); free(done); return; }
+            done[i] = true;
+            left--;
+        }
+    }
+    free(done);
+}
+
+static void types(odrun_image *image) {
+    static const char *const known[][2] = {{"__swift5_types", "_swift_registerTypeMetadataRecords"}, {"__swift5_types2", "_swift_registerTypeMetadataRecords"}, {"__swift5_protos", "_swift_registerProtocols"}, {"__swift5_proto", "_swift_registerProtocolConformances"}};
+    for (int i = 0; i < 4 && !image->failed; i++) {
+        size_t size;
+        uint8_t *start = odrun_section(image, known[i][0], &size);
+        if (!start || !size) continue;
+        void (*add)(const void *, const void *) = find(image, known[i][1]);
+        if (!add) { fail(image, "manca %s", known[i][1]); return; }
+        add(start, start + size);
+    }
+}
+
+// MARK: Caricamento
+
+static bool read_commands(odrun_image *image) {
+    const Header *head = part(image, 0, sizeof(Header));
+    if (!head || head->magic != 0xFEEDFACF || head->cpu != 0x0100000C || (head->subtype & 0xFFFFFF) == 2) { fail(image, "non è una libreria per arm64"); return false; }
+    if (head->type != 6 && head->type != 2 && head->type != 8) { fail(image, "non è una libreria né un programma"); return false; }
+    if (!part(image, sizeof(Header), head->size)) return false;
+    uint64_t low = ~(uint64_t)0, high = 0, entry = 0;
+    const uint8_t *next = image->file + sizeof(Header), *end = next + head->size;
+    for (uint32_t i = 0; i < head->count; i++) {
+        const Command *command = (const Command *)next;
+        if (end - next < 8 || command->size < 8 || command->size > end - next) { fail(image, "il file è rovinato"); return false; }
+        if (command->command == SEGMENT) {
+            const Segment *segment = (const Segment *)next;
+            if (image->segments == MAX_SEGMENTS || command->size < sizeof(Segment) || segment->sections > (command->size - sizeof(Segment)) / sizeof(Section) || segment->bytes > segment->length || !part(image, segment->offset, segment->bytes)) { fail(image, "il file è rovinato"); return false; }
+            image->segment[image->segments++] = *segment;
+            if (strcmp(segment->name, "__PAGEZERO") && segment->length) {
+                if (segment->address < low) low = segment->address;
+                if (segment->address + segment->length > high) high = segment->address + segment->length;
+            }
+        } else if (command->command == SYMTAB) {
+            const uint32_t *table = (const uint32_t *)(next + 8);
+            image->symbols = part(image, table[0], (uint64_t)table[1] * sizeof(Symbol));
+            image->names = part(image, table[2], table[3]);
+            if (image->failed) return false;
+            // L'ultimo nome deve finire dentro al file.
+            image->symbolCount = table[3] && !image->names[table[3] - 1] ? table[1] : 0; image->namesSize = table[3];
+        } else if (command->command == MAIN) entry = *(const uint64_t *)(next + 8);
+        else if (command->command == ENCRYPTED && ((const uint32_t *)next)[4]) { fail(image, "il file è cifrato"); return false; }
+        next += command->size;
+    }
+    if (low >= high || high - low > (uint64_t)1 << 30) { fail(image, "il file è rovinato"); return false; }
+    image->base = low; image->length = high - low;
+    if (entry) image->entry = low + entry;
+    return true;
+}
+
+odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, void *context, char *message) {
+    message[0] = 0;
+    if (!odrun_is_available()) { snprintf(message, 256, "l'esecutore non è disponibile"); return NULL; }
+    odrun_image *image = calloc(1, sizeof *image);
+    image->file = data; image->size = size; image->resolver = resolver; image->context = context; image->message = message;
+    if (read_commands(image)) {
+        image->memory = mmap(NULL, image->length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (image->memory == MAP_FAILED) { image->memory = NULL; fail(image, "non c'è abbastanza memoria"); }
+    }
+    if (!image->failed) {
+        image->slide = (int64_t)((uint64_t)image->memory - image->base);
+        for (int i = 0; i < image->segments; i++) if (image->segment[i].bytes) memcpy(image->memory + (image->segment[i].address - image->base), image->file + image->segment[i].offset, image->segment[i].bytes);
+        const uint8_t *next = image->file + sizeof(Header);
+        for (uint32_t i = 0; i < ((const Header *)image->file)->count && !image->failed; i++) {
+            const uint32_t *words = (const uint32_t *)next;
+            if (words[0] == CHAINED) chains(image, words[2], words[3]);
+            if (words[0] == INFO || words[0] == INFO_ONLY) {
+                if (words[3]) opcodes(image, words[2], words[3], true, 0);
+                if (words[5]) opcodes(image, words[4], words[5], false, 0);
+                if (words[7]) opcodes(image, words[6], words[7], false, -3);
+                if (words[9]) opcodes(image, words[8], words[9], false, 0);
+            }
+            next += words[1];
+        }
+    }
+    if (!image->failed) variables(image);
+    // Prima si può eseguire, poi si dichiara: il sistema può chiamarne subito delle funzioni.
+    for (int s = 0; s < image->segments && !image->failed; s++) {
+        uint32_t count;
+        const Section *list = sections(image, s, &count);
+        // Le parti con il codice stanno vicine e saltano una nell'altra: sono un pezzo solo.
+        uint64_t low = ~(uint64_t)0, high = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            if (!(list[i].flags & 0x80000400) || !list[i].size) continue;
+            if (list[i].address < low) low = list[i].address;
+            if (list[i].address + list[i].size > high) high = list[i].address + list[i].size;
+        }
+        if (low >= high) continue;
+        uint8_t *code = at(image, low, high - low);
+        if (!code) break;
+        if (odrun_add_code(code, high - low)) image->code[image->codes++] = code; else fail(image, "c'è troppo codice");
+    }
+    if (!image->failed) classes(image);
+    if (!image->failed) types(image);
+    if (image->failed) {
+        for (int i = 0; i < image->codes; i++) odrun_remove_code(image->code[i]);
+        if (image->memory) munmap(image->memory, image->length);
+        free(image);
+        return NULL;
+    }
+    image->message = calloc(1, 256);
+    return image;
+}
+
+static void initialize(void *context) {
+    odrun_image *image = context;
+    static const char *const arguments[] = {"programma", NULL}, *const none[] = {NULL};
+    typedef void (*Initializer)(int, const char *const *, const char *const *, const char *const *, void *);
+    size_t size;
+    uint32_t *offsets = odrun_section(image, "__init_offsets", &size);
+    for (size_t i = 0; offsets && i < size / 4; i++) ((Initializer)(image->memory + offsets[i]))(1, arguments, none, none, NULL);
+    Initializer *list = odrun_section(image, "__mod_init_func", &size);
+    for (size_t i = 0; list && i < size / 8; i++) list[i](1, arguments, none, none, NULL);
+}
+
+odrun_result odrun_initialize(odrun_image *image) { return odrun_protect(initialize, image); }
+
+#else
+
+odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, void *context, char *message) {
+    (void)data; (void)size; (void)resolver; (void)context;
+    snprintf(message, 256, "serve un processore arm64");
+    return NULL;
+}
+odrun_result odrun_initialize(odrun_image *image) { (void)image; return odrun_call(NULL, NULL, 0); }
+void *odrun_symbol(const odrun_image *image, const char *name) { (void)image; (void)name; return NULL; }
+void *odrun_entry(const odrun_image *image) { (void)image; return NULL; }
+void *odrun_section(const odrun_image *image, const char *name, size_t *size) { (void)image; (void)name; *size = 0; return NULL; }
+#endif

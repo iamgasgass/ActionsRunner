@@ -37,6 +37,8 @@ public struct ValidatedTarget: Equatable, Sendable {
         case clang
         /// Un framework già compilato.
         case binary
+        /// Codice che gira durante la compilazione e ne scrive altro: non finisce nell'app.
+        case macro
     }
     public let target: PackageManifest.Target
     public let kind: Kind
@@ -55,6 +57,8 @@ public struct ValidatedTarget: Equatable, Sendable {
     var moduleMap: String?
     /// Tutti i file da cui dipende il risultato.
     var inputs: [URL] = []
+    /// Serve a una macro, non all'app.
+    var isHost = false
 }
 
 /// A product of another package that the closure needs.
@@ -62,7 +66,10 @@ public struct ExternalDependency: Equatable, Sendable {
     public let product: String
     /// The package named in `.product(name:package:)`; nil for a bare string that isn't a local target.
     public let package: String?
-    public init(product: String, package: String?) { self.product = product; self.package = package }
+    /// Serve a una macro, non all'app.
+    let isHost: Bool
+    public init(product: String, package: String?) { self.init(product: product, package: package, isHost: false) }
+    init(product: String, package: String?, isHost: Bool) { self.product = product; self.package = package; self.isHost = isHost }
 }
 
 public struct ValidatedClosure: Equatable, Sendable {
@@ -83,13 +90,20 @@ public enum TargetValidator {
     /// Validates the closure of targets reachable from the library `products` of `manifest`, whose sources are under `root`.
     public static func validate(manifest: PackageManifest, root: URL, products: [String],
                                 limits: PackageLimits = .standard) throws -> ValidatedClosure {
+        try validate(manifest: manifest, root: root, products: products, isHost: false, limits: limits)
+    }
+
+    /// - isHost: i prodotti servono a una macro di un altro pacchetto.
+    static func validate(manifest: PackageManifest, root: URL, products: [String], isHost: Bool,
+                         limits: PackageLimits = .standard) throws -> ValidatedClosure {
         var order: [ValidatedTarget] = []
         var external: [ExternalDependency] = []
-        var done = Set<String>()
+        var done: [Bool: Set<String>] = [:]
         var visiting: [String] = []
 
-        func visit(_ name: String) throws {
-            if done.contains(name) { return }
+        func visit(_ name: String, isHost: Bool) throws {
+            let isHost = isHost || manifest.target(named: name)?.kind == .macro
+            if done[isHost]?.contains(name) == true { return }
             if visiting.contains(name) {
                 throw TargetRejection(target: name, localized: "i target dipendono l'uno dall'altro in modo circolare (\((visiting + [name]).joined(separator: " → ")))")
             }
@@ -97,27 +111,32 @@ public enum TargetValidator {
                 throw TargetRejection(target: name, localized: "non è dichiarato in Package.swift")
             }
             visiting.append(name)
-            let validated = try validate(target, manifest: manifest, root: root, limits: limits)
+            var validated = try validate(target, manifest: manifest, root: root, limits: limits)
+            validated.isHost = isHost
             for dependency in target.dependencies {
                 switch dependency {
-                case .target(let local): try visit(local)
+                case .target(let local): try visit(local, isHost: isHost)
                 case .byName(let n):
-                    if manifest.target(named: n) != nil { try visit(n) } else { addExternal(.init(product: n, package: nil)) }
-                case .product(let product, let package): addExternal(.init(product: product, package: package))
+                    if manifest.target(named: n) != nil { try visit(n, isHost: isHost) } else { addExternal(.init(product: n, package: nil, isHost: isHost)) }
+                case .product(let product, let package): addExternal(.init(product: product, package: package, isHost: isHost))
                 }
             }
             visiting.removeLast()
-            done.insert(name)
+            done[isHost, default: []].insert(name)
             order.append(validated)
         }
-        func addExternal(_ e: ExternalDependency) { if !external.contains(e) { external.append(e) } }
+        func addExternal(_ e: ExternalDependency) {
+            // Le macro usano lo swift-syntax incluso nell'app, qualunque versione chieda il pacchetto.
+            if e.isHost, SwiftSyntaxPackage.provides(e, in: manifest) { return }
+            if !external.contains(e) { external.append(e) }
+        }
 
         for productName in products {
             guard let product = manifest.products.first(where: { $0.name == productName && $0.kind == .library }) else {
                 throw TargetRejection(target: productName,
                                       localized: "\(manifest.name) non ha una libreria di nome \(productName)")
             }
-            for name in product.targets { try visit(name) }
+            for name in product.targets { try visit(name, isHost: isHost) }
         }
         return ValidatedClosure(targets: order, external: external)
     }
@@ -129,11 +148,10 @@ public enum TargetValidator {
             TargetRejection(target: target.name, localized: reason)
         }
         switch target.kind {
-        case .regular: break
+        case .regular, .macro: break
         case .executable: throw reject("è un eseguibile, non una libreria")
         case .test: throw reject("è un target di test")
         case .binary: return ValidatedTarget(target: target, kind: .binary, directory: root, sourceFiles: [], includeDirectory: nil, headers: [])
-        case .macro: throw reject("è una macro, e le macro non si possono compilare sul dispositivo")
         case .plugin: throw reject("è un plugin di build")
         case .systemLibrary: return try systemLibrary(target, directory: try sourceDirectory(of: target, root: root), reject: reject)
         }
@@ -157,11 +175,12 @@ public enum TargetValidator {
             // Un header isolato non conta: SwiftPM lo ignora.
             guard !native.contains(where: { NativeLanguage(URL(fileURLWithPath: "/" + $0)) != nil }) else { throw reject("mescola Swift e C, C++ o Objective-C nello stesso target") }
             let sources = swift.map { directory.appendingPathComponent($0) }
-            var result = ValidatedTarget(target: target, kind: .swift, directory: directory, sourceFiles: sources, includeDirectory: nil, headers: [],
+            var result = ValidatedTarget(target: target, kind: target.kind == .macro ? .macro : .swift, directory: directory, sourceFiles: sources, includeDirectory: nil, headers: [],
                                          resources: resources, inputs: sources)
             result.compiled = compiled
             return result
         }
+        guard target.kind != .macro else { throw reject("è una macro senza codice Swift") }
         var result = try headerOnlyShim(target, directory: directory, native: native, reject: reject)
             ?? clang(target, manifest: manifest, directory: directory, native: native, reject: reject)
         result.resources = resources
