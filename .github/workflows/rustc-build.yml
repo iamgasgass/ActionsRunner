@@ -27,6 +27,8 @@ jobs:
           for tool in cmake ninja; do command -v $tool || brew install $tool; done
           OnDevice/rust/fetch.sh rust
           OnDevice/rust/build.sh rust rust-pronto/rustc
+      # Se fallisce solo ciò che viene dopo la compilazione, il risultato non va perso.
+      - {if: "${{ failure() }}", uses: actions/upload-artifact@v6, with: {name: rustc-non-finito, path: "rust/rustc-1.101.0-src/build/aarch64-apple-ios/stage2/lib/librustc_driver-*.dylib\nrust/rustc-1.101.0-src/build/aarch64-apple-darwin/stage2/lib/rustlib/aarch64-apple-ios/lib", if-no-files-found: ignore, retention-days: 3}}
       - name: LLVM finite
         id: ready
         if: ${{ !cancelled() && steps.done.outputs.cache-hit != 'true' }}

@@ -41,10 +41,14 @@ strip = true
 EOF
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 python3 x.py build --stage 2 compiler library
-sysroot="build/$IOS/stage2"
-ls -la "$sysroot" "$sysroot/lib" "$sysroot/lib/rustlib"/*/lib
+# Solo ciò che va nell'app: il resto è per il Mac, e contiene collegamenti che tornano ai sorgenti. La libreria standard sta con il
+# compilatore che la userebbe dal Mac.
+libraries="lib/rustlib/$IOS/lib"
+ls -la "build/$IOS/stage2/lib" "build/aarch64-apple-darwin/stage2/$libraries"
 rm -rf "$OUT/rust"
-cp -RL "$sysroot" "$OUT/rust"
+mkdir -p "$OUT/rust/$libraries"
+cp -L "build/$IOS/stage2/lib"/librustc_driver-*.dylib "$OUT/rust/lib/"
+cp -L "build/aarch64-apple-darwin/stage2/$libraries"/*.rlib "build/aarch64-apple-darwin/stage2/$libraries"/*.rmeta "$OUT/rust/$libraries/"
 du -sh "$OUT/rust"
 driver=$(ls "$OUT"/rust/lib/librustc_driver-*.dylib)
 nm -gU "$driver" | grep -E ' _odk_(rustc|set_hooks)$'

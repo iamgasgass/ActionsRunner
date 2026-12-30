@@ -21,8 +21,9 @@ done
 # La libreria standard, nella cartella dove il compilatore la cerca.
 libraries="rust/lib/rustlib/$TARGET/lib"
 mkdir -p "$WORK/$libraries"
-cp "$FROM/rustc/$libraries"/*.rlib "$WORK/$libraries/"
-for name in std core alloc proc_macro; do ls "$WORK/$libraries"/lib$name-*.rlib > /dev/null; done
+# I tipi stanno in un file (.rmeta) e il codice in un altro (.rlib).
+cp "$FROM/rustc/$libraries"/*.rlib "$FROM/rustc/$libraries"/*.rmeta "$WORK/$libraries/"
+for name in std core alloc proc_macro; do ls "$WORK/$libraries"/lib$name-*.{rlib,rmeta} > /dev/null; done
 COPYFILE_DISABLE=1 tar -C "$WORK" --format ustar -czf "$OUT/rust.tar.gz" rust
 security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain > "$OUT/certificati.pem"
 grep -q 'BEGIN CERTIFICATE' "$OUT/certificati.pem"
