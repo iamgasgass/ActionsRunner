@@ -295,3 +295,58 @@ import OnDeviceRun
         #expect(RustToolchain.extraTurns(processors: 6, memory: 8 << 30, available: 3 << 30) == 3 && RustToolchain.extraTurns(processors: 6, memory: 8 << 30, available: 1500 << 20) == 1 && RustToolchain.extraTurns(processors: 6, memory: 8 << 30, available: 300 << 20) == 0)
     }
 }
+
+#if canImport(Darwin)
+/// Il compilatore di Rust e cargo che vanno nell'app, gli stessi file, eseguiti sul Mac: `ONDEVICE_RUST_PHONE` è la cartella creata da `pack.sh … macos`.
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_RUST_PHONE"] != nil)) struct RustPhoneTests {
+    @Test func buildsWithTheCompilerOfThePhone() throws {
+        guard odrun_is_available() else { return }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        let temp = try TempProject([
+            "p/Cargo.toml": "[package]\nname = \"nucleo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\ncrate-type = [\"staticlib\"]\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\nserde_json = \"1\"\n[build-dependencies]\ncc = \"1\"\n",
+            "p/build.rs": "fn main() { cc::Build::new().file(\"src/due.c\").compile(\"due\"); println!(\"cargo:rustc-env=NOME=da {}\", std::env::var(\"TARGET\").unwrap()); }",
+            "p/src/due.c": "int due(int n) { return n * 2; }\n",
+            "p/src/lib.rs": """
+            #[derive(serde::Serialize, serde::Deserialize)] struct Dato { valore: i32 }
+            extern "C" { fn due(n: i32) -> i32; }
+            #[no_mangle] pub extern "C" fn risposta(n: i32) -> i32 { let t = serde_json::to_string(&Dato { valore: n }).unwrap(); unsafe { due(serde_json::from_str::<Dato>(&t).unwrap().valore) } }
+            #[no_mangle] pub extern "C" fn nome() -> usize { env!("NOME").len() }
+            """,
+            "errore/Cargo.toml": "[package]\nname = \"errore\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\ncrate-type = [\"staticlib\"]\n",
+            "errore/src/lib.rs": "pub fn uno() -> i32 { mancante }",
+        ])
+        let phone = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ONDEVICE_RUST_PHONE"]!), fm = FileManager.default
+        #expect(odrun_report_to(temp.root.appendingPathComponent("registro.txt").path))
+        RustRuntime.use(standard: phone.appendingPathComponent("rust.tar.gz"), rustc: phone.appendingPathComponent("libodkrustc.dylib"), cargo: phone.appendingPathComponent("libodkcargo.dylib"),
+                        certificates: phone.appendingPathComponent("certificati.pem"), support: temp.root.appendingPathComponent("rust"))
+        func ask(_ words: [String]) throws -> String { try Tool.run("xcrun", words).output.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let sdk = try ask(["--sdk", "iphoneos", "--show-sdk-path"]), resources = temp.root.appendingPathComponent("res"), clang = try ask(["clang", "-print-resource-dir"])
+        try fm.createDirectory(at: resources.appendingPathComponent("c++"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: resources.path + "/clang", withDestinationPath: clang)
+        try fm.createSymbolicLink(atPath: resources.path + "/c++/v1", withDestinationPath: sdk + "/usr/include/c++/v1")
+        let env = BuildEnvironment(triple: "arm64-apple-ios17.0", sdk: sdk, resourceDir: resources.path, moduleCachePath: temp.root.path + "/moduli", pluginServerPath: "", pluginPath: "", linkPlatform: "ios", minOS: "17.0", sdkVersion: "27.2",
+                                   clangRuntime: clang + "/lib/darwin/libclang_rt.ios.a", compilerID: "prova")
+        @Sendable func tool(_ name: String, _ words: [String]) -> ToolResult {
+            guard let done = try? Tool.run("xcrun", ["--sdk", "iphoneos", name] + words) else { return .init(exitCode: 127, log: "\(name) non parte") }
+            return .init(exitCode: done.code, log: done.output)
+        }
+        let commands = CompilerCommands(env: env, clang: { tool("clang", $0) }, link: { tool("ld", $0) }, scratch: temp.root.appendingPathComponent("tmp"))
+        let tools = try RustRuntime.toolchain(commands), place = try #require(RustRuntime.current)
+        let environment = try RustToolchain.environment(home: place.home, sdk: sdk, certificates: place.certificates?.path).merging(["IPHONEOS_DEPLOYMENT_TARGET": "17.0"]) { $1 }
+        func run(_ words: [String], in folder: String) throws -> RustToolchain.Outcome { try tools.cargo(words, folder: temp.root.appendingPathComponent(folder), environment: environment) { print($0) } }
+        let version = try tools.run(RustToolchain.rustcPath, ["-vV"], folder: temp.root, environment: environment) { print($0) }
+        #expect(version.code == 0 && version.output.contains("host: aarch64-apple-ios"), "\(version)")
+        let result = try run(["build", "--release", "--target", "aarch64-apple-ios"], in: "p")
+        #expect(result.code == 0, "\(result.messages.suffix(6000))")
+        if result.code == 0 {
+            let file = try MachOFile(temp.root.appendingPathComponent("p/target/aarch64-apple-ios/release/libnucleo.a"))
+            #expect(try file.symbols().defined.contains("_risposta") && file.system == "ios")
+        }
+        // Un errore nel codice si spiega, e il compilatore resta utilizzabile.
+        let wrong = try run(["build", "--target", "aarch64-apple-ios"], in: "errore")
+        #expect(wrong.code == 101 && wrong.messages.contains("cannot find value `mancante`"), "\(wrong)")
+        #expect(try run(["build", "--release", "--target", "aarch64-apple-ios"], in: "p").code == 0)
+        odrun_report_to(nil)
+    }
+}
+#endif

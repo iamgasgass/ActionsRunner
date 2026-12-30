@@ -26,6 +26,7 @@ public enum RustRuntime {
         guard let archive = place.archive else { return }
         let fm = FileManager.default, note = place.root.appendingPathComponent(".versione"), stamp = ToolchainInfo.fileStamp(archive)
         guard (try? String(contentsOf: note, encoding: .utf8)) != stamp else { return }
+        BuildLog.note("estraggo la libreria standard di Rust")
         try fm.createDirectory(at: place.root.deletingLastPathComponent(), withIntermediateDirectories: true)
         _ = try PackageArchive.extract(archive: archive, to: place.root, limits: PackageLimits(compressedBytes: 400 << 20, extractedBytes: 1 << 30))
         try stamp.write(to: note, atomically: true, encoding: .utf8)

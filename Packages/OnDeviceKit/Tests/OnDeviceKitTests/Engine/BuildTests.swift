@@ -163,7 +163,8 @@ import FoundationNetworking
         let folders = BuildFolders(root: try TempProject().root)
         try FileManager.default.createDirectory(at: folders.root, withIntermediateDirectories: true)
         BuildMarker.write(project: "App", step: "Core", in: folders)
-        #expect(BuildMarker.takeInterrupted(folders)?.step == "Core")
+        let marker = BuildMarker.takeInterrupted(folders)
+        #expect(marker?.step == "Core" && marker?.isCrash == false)
         #expect(BuildMarker.takeInterrupted(folders) == nil)
     }
 }

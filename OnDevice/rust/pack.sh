@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepara per l'app ciò che hanno creato build.sh e build-cargo.sh.
 #
-# uso: pack.sh <cartella con rustc/ e cargo/> <cartella di uscita> [ios|iossim]
+# uso: pack.sh <cartella con rustc/ e cargo/> <cartella di uscita> [ios|iossim|macos]
 set -euo pipefail
 FROM=$1 OUT=$(mkdir -p "$2" && cd "$2" && pwd) KIND=${3:-ios} TARGET=aarch64-apple-ios
 WORK=$(mktemp -d)
@@ -13,6 +13,8 @@ for name in rustc cargo; do
   file="$OUT/libodk$name.dylib"
   # Nel simulatore gira lo stesso codice: cambia solo il sistema dichiarato.
   if [ "$KIND" = iossim ]; then xcrun vtool -set-build-version iossim 17.0 27.2 -replace -output "$file" "$file"; fi
+  # Per provarli sul Mac: vedi RustPhoneTests.
+  if [ "$KIND" = macos ]; then xcrun vtool -set-build-version macos 14.0 27.2 -replace -output "$file" "$file"; fi
   install_name_tool -id "@rpath/libodk$name.dylib" "$file"
   codesign -f -s - "$file"
   # Tutto ciò che non è del sistema dovrebbe viaggiare nell'app: non deve esserci.

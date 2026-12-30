@@ -165,6 +165,7 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         if (address) { REGISTER(u, 0) = address; REGISTER_PC(u) = (uint64_t)unavailable; errno = saved; return; }
     }
     if (thread && thread->current) { REGISTER_PC(u) = (uint64_t)(number == SIGSEGV || number == SIGBUS ? bad_access : trapped); errno = saved; return; }
+    odrun_record(number, info, context);
     struct sigaction *next = &old[number];
     if (next->sa_flags & SA_SIGINFO) { next->sa_sigaction(number, info, context); return; }
     if (next->sa_handler != SIG_DFL && next->sa_handler != SIG_IGN) { next->sa_handler(number); return; }

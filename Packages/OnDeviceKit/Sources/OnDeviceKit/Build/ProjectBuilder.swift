@@ -1,4 +1,5 @@
 import Foundation
+import OnDeviceRun
 
 public enum BuildStage: String, Sendable, CaseIterable, Codable {
     case prepare, packages, resources, compile, link, package
@@ -49,19 +50,32 @@ public struct BuildFolders: Sendable {
 public struct BuildMarker: Codable, Sendable {
     public let project: String
     public let step: String
+    /// Le ultime righe del registro: a che punto era e, se si è chiusa per un errore, dove.
+    public var log: String?
+    /// Vero se si è chiusa per un errore. Altrimenti di solito è iOS, per la memoria.
+    public var isCrash: Bool { log?.contains(ODRUN_CRASHED) == true }
 
     static func file(_ folders: BuildFolders) -> URL { folders.root.appendingPathComponent("in-progress.json") }
 
     static func write(project: String, step: String, in folders: BuildFolders) {
         try? JSONEncoder().encode(BuildMarker(project: project, step: step)).write(to: file(folders), options: .atomic)
+        BuildLog.open(log(folders))
+        BuildLog.note("\(project) · \(step)")
     }
 
-    static func clear(_ folders: BuildFolders) { try? FileManager.default.removeItem(at: file(folders)) }
+    private static func log(_ folders: BuildFolders) -> URL { folders.root.appendingPathComponent("registro.txt") }
+
+    static func clear(_ folders: BuildFolders) {
+        BuildLog.close()
+        for file in [file(folders), log(folders)] { try? FileManager.default.removeItem(at: file) }
+    }
 
     /// L'ultima compilazione interrotta dalla chiusura dell'app, se c'è. La lettura la cancella.
     public static func takeInterrupted(_ folders: BuildFolders) -> BuildMarker? {
         defer { clear(folders) }
-        return (try? Data(contentsOf: file(folders))).flatMap { try? JSONDecoder().decode(BuildMarker.self, from: $0) }
+        var marker = (try? Data(contentsOf: file(folders))).flatMap { try? JSONDecoder().decode(BuildMarker.self, from: $0) }
+        marker?.log = (try? Data(contentsOf: log(folders))).map { String(decoding: $0.suffix(8 << 10), as: UTF8.self) }
+        return marker
     }
 }
 

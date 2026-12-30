@@ -147,6 +147,7 @@ final class ProcessTable: @unchecked Sendable {
             condition.unlock()
             return
         }
+        BuildLog.note("\(stack.count) avvio \((entry.launch.program as NSString).lastPathComponent) \(entry.launch.arguments.dropFirst().prefix(6).joined(separator: " "))")
         enter(entry)
         stack.append(entry)
         condition.unlock()
@@ -159,6 +160,7 @@ final class ProcessTable: @unchecked Sendable {
         defer { condition.unlock() }
         // Può averlo già fatto `leave`.
         guard entry.status == nil else { return }
+        BuildLog.note("\(stack.count - 1) fine \((entry.launch.program as NSString).lastPathComponent), codice \(status >> 8 & 0xFF)")
         // Chi finisce lascia indietro, come nel sistema, ciò che aveva avviato senza aspettarlo.
         while let top = stack.last {
             stack.removeLast()
@@ -195,11 +197,19 @@ final class ProcessTable: @unchecked Sendable {
         Self.set(saved.environment)
     }
 
-    /// La cartella dell'app e quella dei file temporanei restano le sue: in altre non si può scrivere.
+    /// Le variabili con cui è partita l'app.
+    private static let own = ProcessInfo.processInfo.environment
+
+    /// Quelle dell'app restano: LiveContainer e il sistema ci tengono le sue cartelle, e le rileggono mentre un programma lavora. Un programma le può
+    /// cambiare per sé, tranne la cartella dell'app e quella dei file temporanei: in altre non si può scrivere.
+    static func variables(_ wanted: [String: String], over own: [String: String]) -> [String: String] {
+        own.merging(wanted.filter { !["HOME", "TMPDIR", "CFFIXED_USER_HOME"].contains($0.key) && !$0.key.hasPrefix("LC_HOME") && !$0.key.hasPrefix("LP_HOME") && !$0.key.isEmpty && !$0.key.contains("=") }) { $1 }
+    }
+
     private static func set(_ wanted: [String: String]) {
-        let now = ProcessInfo.processInfo.environment, own: Set<String> = ["HOME", "TMPDIR"]
-        for key in now.keys where wanted[key] == nil && !own.contains(key) { unsetenv(key) }
-        for (key, value) in wanted where now[key] != value && !own.contains(key) && !key.isEmpty && !key.contains("=") { setenv(key, value, 1) }
+        let now = ProcessInfo.processInfo.environment, wanted = variables(wanted, over: own)
+        for key in now.keys where wanted[key] == nil { unsetenv(key) }
+        for (key, value) in wanted where now[key] != value { setenv(key, value, 1) }
     }
 }
 

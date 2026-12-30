@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <signal.h>
 #include "RustHost.h"
 
 /// Vero se l'app gira su un processore arm64.
@@ -118,6 +119,16 @@ void odrun_set_starters(const odrun_starters *starters);
 /// `fork` e ciò che un programma chiama tra quella e `exec`, scritto come nel file (`_fork`), oppure NULL. La copia non esiste davvero:
 /// lo stesso thread fa prima la sua parte, e quando avvia l'altro programma torna a `fork` con il suo numero e la memoria di allora.
 void *odrun_fork_function(const char *name);
+
+// MARK: Registro
+
+/// Da qui in poi, se l'app si chiude per un errore, dove è successo finisce in questo file, che si svuota. NULL: basta così.
+bool odrun_report_to(const char *path);
+/// Aggiunge una riga al registro, subito: se l'app si chiude resta.
+void odrun_note(const char *text);
+/// Come comincia la riga di un errore che ha chiuso l'app.
+#define ODRUN_CRASHED "ARRESTO:"
+void odrun_record(int number, siginfo_t *info, void *context);
 
 /// Istruzioni eseguite dal thread, per le prove.
 uint64_t odrun_count(void);

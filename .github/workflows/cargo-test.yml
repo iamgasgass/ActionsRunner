@@ -17,9 +17,27 @@ jobs:
       - {id: start, run: 'echo started=true >> "$GITHUB_OUTPUT"'}
       - uses: actions/checkout@v6
       - {uses: actions/download-artifact@v6, with: {name: cargo-mac, path: rust-pronto/cargo-mac}}
+      - {name: Rust, id: rustc, uses: actions/cache/restore@v4, with: {path: rust-pronto/rustc, key: "rust-rustc-${{ hashFiles('OnDevice/rust/build.sh', 'OnDevice/rust/driver.rs', 'OnDevice/rust/host.rs') }}"}}
+      - {uses: actions/download-artifact@v6, with: {name: cargo-ios, path: rust-pronto/cargo}}
+      - name: Prova il compilatore del telefono, lo stesso che va nell'app
+        if: steps.rustc.outputs.cache-hit == 'true'
+        run: |
+          OnDevice/rust/pack.sh rust-pronto "$RUNNER_TEMP/telefono" macos
+          otool -L "$RUNNER_TEMP"/telefono/*.dylib; nm -um "$RUNNER_TEMP/telefono/libodkrustc.dylib" | grep -v 'from libSystem\|from libc++' | head -40
+          # In debug, se si ferma, restano le chiamate e lo stato dei thread.
+          swift build --package-path Packages/OnDeviceKit --build-tests
+          ulimit -c 0
+          ONDEVICE_RUST_PHONE="$RUNNER_TEMP/telefono" swift test --package-path Packages/OnDeviceKit --skip-build --filter RustPhoneTests || code=$?
+          if [ "${code:-0}" != 0 ]; then
+            sleep 5
+            for file in ~/Library/Logs/DiagnosticReports/*.ips; do [ -f "$file" ] || continue; echo "=== $file"; head -c 60000 "$file"; done
+            exit "$code"
+          fi
       - name: Installa Rust
+        if: ${{ !cancelled() }}
         run: |
           command -v rustup || { brew install rustup; echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"; export PATH="$(brew --prefix rustup)/bin:$PATH"; }
           rustup toolchain install 1.101.0 --profile minimal --target aarch64-apple-ios --target aarch64-apple-darwin
       - name: Prova cargo, i build script e le macro
+        if: ${{ !cancelled() }}
         run: ONDEVICE_NETWORK=1 ONDEVICE_CARGO="$PWD/rust-pronto/cargo-mac/libcargo.dylib" swift test --package-path Packages/OnDeviceKit --filter RustToolchainTests

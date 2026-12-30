@@ -45,9 +45,13 @@ struct RootView: View {
         }
         .onAppear { AppAppearance.apply(appearance) }
         .alert("Compilazione interrotta", isPresented: Binding(get: { engine.interrupted != nil }, set: { if !$0 { engine.interrupted = nil } })) {
+            if let marker = engine.interrupted, let log = marker.log {
+                Button("Copia i dettagli") { UIPasteboard.general.string = "ActionsRunner \(AppInfo.version) · iOS \(UIDevice.current.systemVersion)\n\(log)" }
+            }
             Button("OK", role: .cancel) {}
         } message: {
-            Text("L'app si è chiusa mentre compilava \(engine.interrupted?.step ?? "") di \(engine.interrupted?.project ?? ""), probabilmente per la memoria. Chiudi le altre app e riprova: i moduli già compilati non si rifanno.")
+            Text("L'app si è chiusa mentre compilava \(engine.interrupted?.step ?? "") di \(engine.interrupted?.project ?? ""), "
+                + (engine.interrupted?.isCrash == true ? "per un errore del motore. Copia i dettagli per segnalarlo: dicono dove è successo." : "probabilmente per la memoria. Chiudi le altre app e riprova: i moduli già compilati non si rifanno."))
         }
         .onChange(of: appearance) { _, newValue in AppAppearance.apply(newValue) }
     }

@@ -149,3 +149,13 @@ import Testing
         #expect(!box.table.isBusy)
     }
 }
+
+@Suite struct ProgramEnvironmentTests {
+    /// Quelle con cui è partita l'app non spariscono mai: LiveContainer le rilegge in ogni momento.
+    @Test func keepsTheVariablesOfTheApp() {
+        let own = ["HOME": "/app", "TMPDIR": "/tmp/app", "LC_HOME_PATH": "/lc", "CFFIXED_USER_HOME": "/app", "PATH": "/bin"]
+        let now = ProcessTable.variables(["HOME": "/altra", "TMPDIR": "/x", "LC_HOME_PATH": "/x", "CFFIXED_USER_HOME": "/x", "PATH": "/usr/bin", "CARGO": "c", "A=B": "no", "": "no"], over: own)
+        #expect(now == ["HOME": "/app", "TMPDIR": "/tmp/app", "LC_HOME_PATH": "/lc", "CFFIXED_USER_HOME": "/app", "PATH": "/usr/bin", "CARGO": "c"])
+        #expect(ProcessTable.variables([:], over: own) == own)
+    }
+}
