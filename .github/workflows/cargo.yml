@@ -4,7 +4,7 @@ name: cargo per iOS
 on:
   push:
     branches: [wright]
-    paths: ["OnDevice/rust/build-cargo.sh", "OnDevice/rust/cargo.rs", "OnDevice/rust/host.rs", "OnDevice/rust/fetch.sh", "Packages/OnDeviceKit/Sources/OnDeviceKit/Rust/**", "Packages/OnDeviceKit/Sources/OnDeviceRun/**", "Packages/OnDeviceKit/Tests/OnDeviceKitTests/Engine/RustToolchainTests.swift", ".github/workflows/cargo.yml"]
+    paths: ["OnDevice/rust/build-cargo.sh", "OnDevice/rust/cargo.rs", "OnDevice/rust/host.rs", "OnDevice/rust/fetch.sh", "Packages/OnDeviceKit/Sources/OnDeviceKit/Rust/**", "Packages/OnDeviceKit/Sources/OnDeviceRun/**", "Packages/OnDeviceKit/Tests/OnDeviceKitTests/Engine/RustToolchainTests.swift", ".github/workflows/cargo.yml", ".github/workflows/cargo-test.yml"]
   workflow_dispatch:
 permissions: {contents: read}
 concurrency: {group: cargo, cancel-in-progress: true}
