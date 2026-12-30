@@ -245,7 +245,11 @@ disponibili sull'iPhone, gli elementi di storyboard e `.xib` che il motore non s
 - **Prepara con GitHub**: carica una copia nel branch `actionsrunner-frameworks`. Un Mac esegue i passaggi del
   workflow del progetto fino alla compilazione, saltando quelli che pubblicano, e al termine l'app importa il
   risultato. Si fa una volta: poi il codice Swift si compila sempre sul dispositivo e l'IPA contiene tutto;
-- **Importa da uno zip**: l'artifact di una preparazione, oppure un framework già pronto.
+- **Importa da uno zip**: l'artifact di una preparazione, oppure un framework già pronto, anche per aggiornarne uno
+  già importato. Lo cerca a qualunque profondità, anche in uno zip dentro lo zip.
+
+Se manca solo una parte non indispensabile, **Compila** chiede una volta se procedere senza. Il numero della copia di
+ActionsRunner installata è in fondo a quella schermata: corrisponde al numero dell'esecuzione del workflow.
 
 > I passaggi eseguiti possono usare i secrets del repository. Il risultato resta su GitHub per 7 giorni e, se il
 > repository è pubblico, chiunque abbia un account può scaricarlo, compresi i file creati a partire da un secret.

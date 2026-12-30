@@ -55,25 +55,22 @@ public struct BinaryStore: Sendable {
 
     public func remove(_ name: String) throws { try FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
 
-    /// Prende da `directory` i framework in `names`, a qualunque profondità, dopo averli controllati.
-    public func install(_ names: [String], from directory: URL) throws {
+    /// Copia un framework dopo averlo controllato.
+    func install(_ source: URL, as name: String) throws {
         let fm = FileManager.default
-        for name in names {
-            let candidates = [directory].filter { $0.lastPathComponent == name } + Self.find(name, in: directory)
-            guard let source = candidates.first else { throw OnDeviceError("Nel file scelto non c'è \(name).") }
-            _ = try ResolvedBinary(source, platform: .device)
-            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-            let staged = folder.appendingPathComponent(".nuovo-\(name)"), target = folder.appendingPathComponent(name)
-            try? fm.removeItem(at: staged)
-            try fm.copyItem(at: source, to: staged)
-            try? fm.removeItem(at: target)
-            try fm.moveItem(at: staged, to: target)
-            // La copia conserva la data originale: qui interessa quando è stato importato.
-            try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
-        }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Il controllo usa il nome, che può essere diverso da quello del file scelto: va fatto sulla copia.
+        let staging = folder.appendingPathComponent(".nuovo", isDirectory: true), staged = staging.appendingPathComponent(name), target = folder.appendingPathComponent(name)
+        try? fm.removeItem(at: staging)
+        defer { try? fm.removeItem(at: staging) }
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        try fm.copyItem(at: source, to: staged)
+        _ = try ResolvedBinary(staged, platform: .device)
+        try? fm.removeItem(at: target)
+        try fm.moveItem(at: staged, to: target)
+        // La copia conserva la data originale: qui interessa quando è stato importato.
+        try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: target.path)
     }
 
-    private static func find(_ name: String, in directory: URL) -> [URL] {
-        FileTree.items(in: directory, root: directory).map(\.1).filter { $0.lastPathComponent == name }.sorted { $0.pathComponents.count < $1.pathComponents.count }
-    }
+    func date(_ name: String) -> Date? { url(name).flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date } }
 }

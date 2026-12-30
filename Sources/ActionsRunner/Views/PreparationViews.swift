@@ -23,20 +23,20 @@ struct PreparationCard: View {
     let target: String
     /// Cambia quando il progetto viene riletto.
     let revision: Int
-    /// Vero se compilando adesso l'app sarebbe incompleta e nessuno l'ha accettato.
-    @Binding var isIncomplete: Bool
+    /// Ciò che manca all'app: chi compila lo chiede o lo spiega.
+    @Binding var gaps: [ProjectGap]
     /// Da chiamare quando i file preparati cambiano: il progetto va riletto.
     let onChange: () -> Void
     @Environment(RunCenter.self) private var runs
-    @State private var gaps: [ProjectGap] = []
-    @State private var missing: [String] = []
+    /// I framework che il progetto usa ma non contiene, importati o no.
+    @State private var external: [String] = []
     @State private var installed: [(name: String, date: Date)] = []
     @State private var prepared: Date?
     @State private var hasApp = false
     @State private var error: String?
     @State private var isImporting = false
+    @State private var imported: String?
     @State private var showImporter = false
-    @State private var acceptsIncomplete = false
 
     private var run: CloudRunModel? { runs.cloudRuns.first { $0.projectId == project.id && $0.workflowPath == BinaryRecipe.workflowPath } }
     /// La run da cui importare: finita e non ancora usata.
@@ -45,8 +45,6 @@ struct PreparationCard: View {
               run.artifacts.contains(where: { $0.name == BinaryRecipe.artifact }) else { return nil }
         return id
     }
-    private var isBlocked: Bool { gaps.contains(where: \.isBlocking) }
-    private var acceptKey: String { "ondevice.incomplete.\(project.id.uuidString)" }
 
     var body: some View {
         // Un contenitore sempre presente, così `task` parte anche quando non c'è nulla da mostrare.
@@ -55,15 +53,8 @@ struct PreparationCard: View {
         }
         .task(id: "\(revision)\(target)") { await refresh() }
         .task(id: ready) { if let ready { await importRun(ready) } }
-        .onAppear {
-            acceptsIncomplete = UserDefaults.standard.bool(forKey: acceptKey)
-            if let run, run.artifacts.isEmpty { runs.refreshCloud(run) }
-        }
-        .onChange(of: acceptsIncomplete) { _, value in
-            UserDefaults.standard.set(value, forKey: acceptKey)
-            update()
-        }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.zip, .folder]) { if case .success(let url) = $0 { Task { await importFile(url) } } }
+        .onAppear { if let run, run.artifacts.isEmpty { runs.refreshCloud(run) } }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.zip, .folder, .package]) { importPicked($0) }
     }
 
     private var card: some View {
@@ -81,7 +72,7 @@ struct PreparationCard: View {
             }
             ForEach(installed, id: \.name) { framework in item(framework.name, framework.date) { try project.binaries.remove(framework.name) } }
             actions
-            if let error { GlassErrorText(message: error) }
+            if let error { GlassErrorText(message: error) } else if let imported { note(imported) }
         }
         .glassSection()
     }
@@ -113,13 +104,10 @@ struct PreparationCard: View {
             .buttonStyle(LiquidGlassButtonStyle(prominent: !gaps.isEmpty))
             .disabled(isImporting)
         }
-        if !gaps.isEmpty || isImporting {
+        if !gaps.isEmpty || !external.isEmpty || isImporting {
             Button { showImporter = true } label: { Label(isImporting ? "Importazione…" : "Importa da uno zip", systemImage: "folder") }
                 .buttonStyle(LiquidGlassButtonStyle())
                 .disabled(isImporting)
-        }
-        if !gaps.isEmpty, !isBlocked {
-            Toggle(isOn: $acceptsIncomplete) { Text("Compila anche senza queste parti").font(.subheadline) }.tint(Color.glassInk)
         }
     }
 
@@ -127,70 +115,83 @@ struct PreparationCard: View {
         Text(text).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
-    private func update() { isIncomplete = isBlocked || (!gaps.isEmpty && !acceptsIncomplete) }
-
     private func refresh() async {
         let loaded = loaded, target = target, binaries = project.binaries, store = project.prepared
         // Il confronto legge i file del progetto.
         let found = await Task.detached(priority: .userInitiated) {
-            (loaded.gaps(for: target, binaries: binaries, prepared: store), loaded.missingBinaries(for: target, store: binaries).map(\.name))
+            (loaded.gaps(for: target, binaries: binaries, prepared: store), loaded.externalBinaries(for: target))
         }.value
         guard !Task.isCancelled else { return }
-        (gaps, missing) = found
+        (gaps, external) = found
         installed = binaries.installed
         prepared = store.date
         hasApp = store.hasApp
-        update()
     }
 
     private func importRun(_ id: Int) async {
         guard let run, let engine = runs.engine(for: run), let artifact = run.artifacts.first(where: { $0.name == BinaryRecipe.artifact }) else { return }
         await importing {
             let zip = try await engine.download(artifact)
-            let project = project
-            try await Task.detached(priority: .userInitiated) { try Self.install(nil, from: zip, into: project) }.value
+            let loaded = loaded, target = target, project = project
+            let message = try await Task.detached(priority: .userInitiated) { try Self.install(from: zip, for: loaded.externalBinaries(for: target), into: project) }.value
             project.importedRun = id
             // Può pesare più di 100 MB e non serve più.
             run.artifactFiles[artifact.id] = nil
             try? FileManager.default.removeItem(at: zip)
+            return message
+        }
+    }
+
+    private func importPicked(_ result: Result<URL, Error>) {
+        switch result {
+        case .success(let url): Task { await importFile(url) }
+        case .failure(let error): self.error = OnDeviceError.describe(error)
         }
     }
 
     private func importFile(_ url: URL) async {
-        let names = missing, project = project
+        let loaded = loaded, target = target, project = project
         await importing {
             try await Task.detached(priority: .userInitiated) {
                 let access = url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
-                try Self.install(names, from: url, into: project)
+                return try Self.install(from: url, for: loaded.externalBinaries(for: target), into: project)
             }.value
         }
     }
 
-    private func importing(_ work: () async throws -> Void) async {
+    /// - work: restituisce che cosa è stato importato.
+    private func importing(_ work: () async throws -> String) async {
         isImporting = true
         defer { isImporting = false }
         do {
-            try await work()
+            imported = try await work()
             error = nil
         } catch { self.error = OnDeviceError.describe(error) }
         onChange()
     }
 
-    /// Una preparazione intera, oppure soltanto i framework in `names`.
-    /// - names: nil per prendere tutto ciò che contiene lo zip creato da una versione precedente del nostro workflow.
-    nonisolated private static func install(_ names: [String]?, from url: URL, into project: Project) throws {
+    /// Una preparazione intera, oppure i framework che servono al progetto.
+    /// - names: i framework che il progetto usa e non contiene, compresi quelli già importati.
+    nonisolated private static func install(from url: URL, for names: [String], into project: Project) throws -> String {
         let fm = FileManager.default
         // Nella cartella delle cache, sullo stesso volume del progetto: poi basta spostare i file.
-        let folder = AppPaths.caches.appendingPathComponent("prepared-\(UUID().uuidString)", isDirectory: true)
-        defer { try? fm.removeItem(at: folder) }
-        if url.pathExtension.lowercased() == "zip" { try ZipUtil.unzip(url, to: folder) }
-        else if PreparedStore.isPreparation(url) { try fm.copyItem(at: url, to: folder) }
-        else { return try project.binaries.install(names ?? [], from: url) }
-        if PreparedStore.isPreparation(folder) { return try project.prepared.install(from: folder) }
-        let found = try names ?? fm.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") }
-        guard !found.isEmpty else { throw OnDeviceError(names == nil ? "Lo zip è vuoto." : "Lo zip non contiene una preparazione creata da ActionsRunner.") }
-        try project.binaries.install(found, from: folder)
+        let folder = AppPaths.caches.appendingPathComponent("prepared-\(UUID().uuidString)", isDirectory: true), scratch = folder.appendingPathExtension("zip")
+        defer { for url in [folder, scratch] { try? fm.removeItem(at: url) } }
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else { throw OnDeviceError("Il file scelto non si può leggere. Se è su iCloud, scaricalo prima nell'app File.") }
+        if !isDirectory.boolValue { try ZipUtil.unzip(url, to: folder) }
+        let chosen = isDirectory.boolValue ? url : folder
+        switch try ImportedContent.find(in: chosen, name: isDirectory.boolValue ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent, scratch: scratch, unzip: { try ZipUtil.unzip($0, to: $1) }) {
+        case .preparation(let found):
+            // Una cartella scelta dall'utente resta dov'è.
+            var source = found
+            if isDirectory.boolValue, found.standardizedFileURL.path.hasPrefix(url.standardizedFileURL.path) { try fm.copyItem(at: found, to: folder); source = folder }
+            try project.prepared.install(from: source)
+            return "Preparazione importata."
+        case .binaries(let found):
+            return "Importato: \(try project.binaries.install(found, for: names).joined(separator: ", "))."
+        }
     }
 }
 

@@ -126,6 +126,13 @@ extension AppProject {
         return (libraries + modules.flatMap(\.missing)).map { ProjectPaths.relative($0, to: root) }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
+    /// I framework che `name` e le sue estensioni usano e che il progetto non contiene, importati o no.
+    public func externalBinaries(for name: String) -> [String] {
+        guard let target = targets.first(where: { $0.name == name }), let parts = try? parts(of: target) else { return [] }
+        return parts.flatMap(\.modules).flatMap(\.binaries).filter { !(FileManager.default.fileExists(atPath: $0.url.path) && ProjectPaths.isInside($0.url, root: root)) && AssetName.isPlainName($0.name) }
+            .map(\.name).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
     /// Ciò che manca per avere un'app uguale a quella compilata su GitHub.
     public func gaps(for name: String, binaries: BinaryStore?, prepared: PreparedStore?) -> [ProjectGap] {
         guard let target = targets.first(where: { $0.name == name }), let parts = try? parts(of: target) else { return [] }

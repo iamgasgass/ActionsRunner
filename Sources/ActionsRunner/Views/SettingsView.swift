@@ -95,7 +95,7 @@ struct SettingsView: View {
                     GlassStatusPill(title: m, symbol: "checkmark.circle.fill")
                 }
                 GlassDivider()
-                GlassDetailRow(title: "Versione", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0", symbol: "info.circle")
+                GlassDetailRow(title: "Versione", value: AppInfo.version, symbol: "info.circle")
                 NavigationLink { LicensesView() } label: { Label("Licenze e codice di terze parti", systemImage: "doc.text") }
                     .buttonStyle(LiquidGlassButtonStyle())
             }

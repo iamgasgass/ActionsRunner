@@ -238,3 +238,11 @@ extension Project {
         githubBranch = try c.decodeIfPresent(String.self, forKey: .githubBranch)
     }
 }
+
+enum AppInfo {
+    /// Con il numero della build: due copie con la stessa versione possono essere diverse.
+    static var version: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        return "\(info["CFBundleShortVersionString"] as? String ?? "1.0") (\(info["CFBundleVersion"] as? String ?? "?"))"
+    }
+}

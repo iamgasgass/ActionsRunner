@@ -172,8 +172,9 @@ private enum Tool {
         let artifact = try TempProject()
         try Self.makeFramework(in: artifact, at: "dentro/Motore.xcframework")
         let store = BinaryStore(folder: setup.engine.root.appendingPathComponent("binari"))
-        #expect(throws: OnDeviceError.self) { try store.install(["Altro.xcframework"], from: artifact.root) }
-        try store.install(["Motore.xcframework"], from: artifact.root)
+        let found = try Self.find(in: artifact.root)
+        #expect(throws: OnDeviceError.self) { try store.install(found, for: ["Altro.xcframework"]) }
+        try store.install(found, for: ["Motore.xcframework"])
         _ = try await setup.build(target: "A", binaries: store)
         let headers = store.folder.appendingPathComponent("Motore.xcframework/ios-arm64/Headers").path
         #expect(setup.fake.calls.first?.contains(headers) == true)
@@ -187,5 +188,67 @@ private enum Tool {
         try Data("int altro(void);\n".utf8).write(to: URL(fileURLWithPath: headers + "/motore.h"))
         _ = try await setup.build(target: "A", binaries: store)
         #expect(setup.fake.modules.count == count + 1)
+    }
+
+    /// Gli "zip" di queste prove sono file che contengono il percorso di una cartella.
+    private static func find(in folder: URL, name: String = "archivio") throws -> [ImportedContent.Binary] {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        guard case .binaries(let list) = try ImportedContent.find(in: folder, name: name, scratch: scratch, unzip: { zip, target in
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(atPath: String(contentsOf: zip, encoding: .utf8), toPath: target.path)
+        }) else { return [] }
+        return list
+    }
+
+    @Test(.enabled(if: Tool.hasClang)) func findsFrameworksHoweverTheyWereZipped() throws {
+        let temp = try TempProject(), name = "Motore.xcframework"
+        func installed(_ folder: String, _ zip: String = "archivio", for used: [String] = ["Motore.xcframework"]) throws -> [String] {
+            let store = BinaryStore(folder: temp.root.appendingPathComponent("importati/\(UUID().uuidString)"))
+            let names = try store.install(try Self.find(in: temp.root.appendingPathComponent(folder), name: zip), for: used)
+            #expect(store.installed.map(\.name) == names)
+            return names
+        }
+        // Subito dentro, con accanto ciò che aggiunge il Mac.
+        try Self.makeFramework(in: temp, at: "a/\(name)")
+        try temp.write("a/__MACOSX/\(name)/._Info.plist", "")
+        #expect(try installed("a") == [name])
+        // Il framework stesso, oppure solo il suo contenuto.
+        #expect(try installed("a/\(name)") == [name])
+        try FileManager.default.copyItem(at: temp.root.appendingPathComponent("a/\(name)"), to: temp.root.appendingPathComponent("b"))
+        #expect(try installed("b", name) == [name])
+        #expect(try installed("b", "Senza titolo") == [name])
+        #expect(throws: OnDeviceError.self) { try installed("b", "Senza titolo", for: ["Uno.xcframework", "Due.xcframework"]) }
+        // Uno zip dentro lo zip, come negli artifact di GitHub.
+        try temp.write("c/build/\(name).zip", temp.root.appendingPathComponent("a").path)
+        #expect(try installed("c") == [name])
+        try temp.write("d/\(name).zip", temp.root.appendingPathComponent("b").path)
+        #expect(try installed("d") == [name])
+        // Con altri file, e solo una parte di ciò che serve.
+        #expect(try installed("a", for: ["Altro.xcframework", name]) == [name])
+
+        try temp.write("vuoto/leggimi.txt", "")
+        #expect(throws: OnDeviceError("Nel file scelto non ci sono framework (.xcframework, .framework, .a, .dylib) né una preparazione di ActionsRunner.")) { try installed("vuoto") }
+        #expect(throws: OnDeviceError("Il file contiene Motore.xcframework, ma il progetto usa Altro.xcframework.")) { try installed("a", for: ["Altro.xcframework"]) }
+        // Un framework non valido non sostituisce quello che c'era.
+        let store = BinaryStore(folder: temp.root.appendingPathComponent("importati/x"))
+        try store.install(try Self.find(in: temp.root.appendingPathComponent("a")), for: [name])
+        try temp.write("rotto/\(name)/Info.plist", "")
+        #expect(throws: OnDeviceError.self) { try store.install(try Self.find(in: temp.root.appendingPathComponent("rotto")), for: [name]) }
+        #expect(throws: Never.self) { try ResolvedBinary(#require(store.url(name)), platform: .device) }
+        #expect(store.installed.map(\.name) == [name])
+    }
+
+    @Test(.enabled(if: Tool.hasClang)) func anImportedFrameworkCanBeUpdated() throws {
+        let temp = try TempProject(["project.yml": Self.spec, "App/A.swift": "import Motore\n@main struct A {}"]), other = try TempProject()
+        try Self.makeFramework(in: other)
+        let project = try temp.load(), store = BinaryStore(folder: other.root.appendingPathComponent("importati"))
+        for _ in 0..<2 {
+            // Anche quando c'è già, il progetto continua a chiederlo per nome.
+            #expect(project.externalBinaries(for: "A") == ["Motore.xcframework"])
+            try store.install(try Self.find(in: other.root), for: project.externalBinaries(for: "A"))
+            #expect(project.missingBinaries(for: "A", store: store).isEmpty)
+        }
+        try Self.makeFramework(in: temp)
+        #expect(project.externalBinaries(for: "A").isEmpty)
     }
 }

@@ -47,12 +47,14 @@ public struct AppProject: Sendable {
         }
     }
 
-    /// Prima il file del progetto, poi quello creato o importato dall'app.
+    /// Prima il file del progetto, poi il più recente tra quello preparato su GitHub e quello importato a mano.
     func locate(_ binary: BinaryReference, store: BinaryStore?) -> URL? {
         if let created = ProjectPaths.prepared(binary.url, root: root, overlay: scripted) { return created }
         if FileManager.default.fileExists(atPath: binary.url.path), ProjectPaths.isInside(binary.url, root: root) { return binary.url }
-        if let prepared = ProjectPaths.prepared(binary.url, root: root, overlay: overlay) { return prepared }
-        return AssetName.isPlainName(binary.name) ? store?.url(binary.name) : nil
+        let imported = AssetName.isPlainName(binary.name) ? store?.url(binary.name) : nil
+        guard let overlay, let prepared = ProjectPaths.prepared(binary.url, root: root, overlay: overlay) else { return imported }
+        if let imported, let date = store?.date(binary.name), date > PreparedStore(folder: overlay.deletingLastPathComponent()).date ?? .distantPast { return imported }
+        return prepared
     }
 
     /// Come mostrarlo nell'interfaccia.

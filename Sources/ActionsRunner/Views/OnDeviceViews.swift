@@ -16,7 +16,9 @@ struct LocalBuildView: View {
     @State private var loadError: String?
     @State private var isLoading = true
     @State private var showLog = false
-    @State private var isIncomplete = false
+    /// Ciò che manca all'app, trovato da `PreparationCard`.
+    @State private var gaps: [ProjectGap] = []
+    @State private var confirmsIncomplete = false
     /// Aumenta a ogni lettura del progetto, per aggiornare ciò che ne dipende.
     @State private var revision = 0
     @AppStorage("ondevice.configuration") private var configuration = "Debug"
@@ -38,13 +40,14 @@ struct LocalBuildView: View {
                 }
                 options(model)
                 if let loaded, !target.isEmpty {
-                    PreparationCard(project: project, loaded: loaded, target: target, revision: revision, isIncomplete: $isIncomplete) { Task { await load() } }
+                    PreparationCard(project: project, loaded: loaded, target: target, revision: revision, gaps: $gaps) { Task { await load() } }
                         .disabled(model.isRunning)
                 }
                 if model.state != .idle { progress(model) }
                 if case .succeeded(let output) = model.state { result(output) }
                 if !model.diagnostics.isEmpty { problems(model.diagnostics) }
                 if !model.log.isEmpty { log(model) }
+                Text("ActionsRunner \(AppInfo.version)").font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity)
             }
         }
         .navigationTitle("Compila sul dispositivo")
@@ -98,15 +101,40 @@ struct LocalBuildView: View {
                 .disabled(model.isCancelling)
             } else {
                 Button {
-                    engine.start(project, source: source ?? loaded?.source, target: target, configuration: configuration)
+                    // Si chiede una volta per ogni parte che manca, non a ogni compilazione.
+                    if optionalGaps.isSubset(of: accepted) { start() } else { confirmsIncomplete = true }
                 } label: {
                     Label("Compila", systemImage: "hammer.fill")
                 }
                 .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                .disabled(target.isEmpty || isLoading || isIncomplete || !engine.sdk.isInstalled || engine.isBuilding)
+                .disabled(obstacle != nil || target.isEmpty || isLoading)
+                .confirmationDialog("Compilare un'app incompleta?", isPresented: $confirmsIncomplete, titleVisibility: .visible) {
+                    Button("Compila comunque") {
+                        accepted.formUnion(optionalGaps)
+                        start()
+                    }
+                    Button("Annulla", role: .cancel) {}
+                } message: { Text("Mancheranno: \(gaps.filter { !$0.isBlocking }.map(\.message).joined(separator: "; ")). Il resto dell'app funziona.") }
+                if !isLoading, loadError == nil, let obstacle { Text(obstacle).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
         }
         .glassSection()
+    }
+
+    private func start() { engine.start(project, source: source ?? loaded?.source, target: target, configuration: configuration) }
+
+    /// Perché adesso non si può compilare.
+    private var obstacle: String? {
+        if !engine.sdk.isInstalled { return "Per compilare serve l'SDK di iOS: installalo qui sopra." }
+        if engine.isBuilding { return "È in corso la compilazione di un altro progetto." }
+        return gaps.first(where: \.isBlocking).map { "Per compilare manca ancora qualcosa. \($0.message)." }
+    }
+
+    private var optionalGaps: Set<String> { Set(gaps.filter { !$0.isBlocking }.map(\.id)) }
+    /// Le parti di cui è già stato accettato di fare a meno in questo progetto.
+    private var accepted: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "ondevice.accepted.\(project.id.uuidString)") ?? []) }
+        nonmutating set { UserDefaults.standard.set(newValue.sorted(), forKey: "ondevice.accepted.\(project.id.uuidString)") }
     }
 
     private func menu<Value: Hashable>(_ title: String, selection: Binding<Value>, items: [(Value, String)]) -> some View {
