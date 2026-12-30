@@ -112,6 +112,9 @@ final class ProcessTable: @unchecked Sendable {
         condition.unlock()
     }
 
+    /// Il programma che sta lavorando.
+    var current: Launch? { condition.lock(); defer { condition.unlock() }; return stack.last?.launch }
+
     /// Vero se qualcuno sta ancora lavorando.
     var isBusy: Bool { condition.lock(); defer { condition.unlock() }; return !stack.isEmpty }
 

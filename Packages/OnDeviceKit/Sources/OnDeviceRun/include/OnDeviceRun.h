@@ -89,6 +89,8 @@ bool odrun_contains(const odrun_image *image, const void *address, void **base);
 
 /// Ferma appena possibile i programmi in corso, se il valore non è zero.
 extern volatile int odrun_stop;
+/// Se c'è, si chiama quando del codice si ferma su un thread che nessuno ha protetto con `odrun_protect`. Con vero, quel thread resta fermo per sempre.
+extern bool (*volatile odrun_fallback)(int status, const char *message);
 
 /// Al posto delle funzioni che aspettano per sempre che lavorino gli altri thread, come `dispatch_main`.
 _Noreturn void odrun_wait(void);

@@ -178,7 +178,7 @@ public enum BuildArgs {
 
     static func assembled(_ source: String, env: BuildEnvironment, object: String) -> [String] { base(env) + ["-c", source, "-o", object] }
 
-    private static func base(_ env: BuildEnvironment) -> [String] {
+    static func base(_ env: BuildEnvironment) -> [String] {
         ["-target", env.triple, "-isysroot", env.sdk, "-resource-dir", env.resourceDir + "/clang", "-fno-color-diagnostics", "-fpascal-strings"] + otherHeaders(env)
     }
 

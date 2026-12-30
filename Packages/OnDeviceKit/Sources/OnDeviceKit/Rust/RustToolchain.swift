@@ -1,0 +1,158 @@
+import CryptoKit
+import Foundation
+import OnDeviceRun
+
+/// rustc e cargo dentro all'app: si comportano come se si avviassero a vicenda, e avviano il compilatore C del motore e i programmi appena compilati.
+final class RustToolchain: @unchecked Sendable {
+    /// La cartella `rust` dell'app, con la libreria standard già compilata. rustc la trova da `--sysroot`.
+    let root: URL
+    let table: ProcessTable
+    private let starters: [String: UnsafeMutableRawPointer]
+    private static let lock = NSLock()
+    /// Le due librerie non si possono caricare due volte: una volta caricate restano.
+    nonisolated(unsafe) private static var loaded: [String: RustLibrary] = [:]
+
+    struct Outcome { let code: Int32; let output: String }
+
+    /// Dove cargo crede che stiano i programmi. Non esistono come file eseguibili: li riconosce `table`.
+    static let rustcPath = "/usr/bin/rustc", cargoPath = "/usr/bin/cargo"
+
+    /// Ciò che cargo e i build script trovano nell'ambiente.
+    /// - home: dove restano i pacchetti scaricati.
+    static func environment(home: URL, sdk: String?, certificates: String? = nil) throws -> [String: String] {
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        // Cargo dice così a chi avvia quanti lavori può fare insieme. Con un file di questo tipo lo comunica senza bisogno di `fork`, che qui non c'è.
+        // È vuoto: un lavoro alla volta.
+        let turns = home.appendingPathComponent("turni")
+        if mkfifo(turns.path, 0o600) != 0, errno != EEXIST { throw OnDeviceError("Non si può preparare cargo: \(String(cString: strerror(errno)))") }
+        var result = ["CARGO_HOME": home.path, "CARGO": cargoPath, "RUSTC": rustcPath, "PATH": "/usr/bin:/bin", "MAKEFLAGS": "-j --jobserver-auth=fifo:\(turns.path)",
+                      "CARGO_TERM_COLOR": "never", "CARGO_TERM_PROGRESS_WHEN": "never", "CARGO_INCREMENTAL": "0", "LANG": "en_US.UTF-8"]
+        result["SDKROOT"] = sdk
+        result["CARGO_HTTP_CAINFO"] = certificates
+        return result
+    }
+
+    static func load(_ file: URL, entry: String) throws -> RustLibrary {
+        try lock.withLock {
+            if let ready = loaded[file.path] { return ready }
+            let library = try RustLibrary(file, entry: entry)
+            loaded[file.path] = library
+            return library
+        }
+    }
+
+    /// - rustc: il compilatore, a cui si aggiunge da sé la cartella della libreria standard.
+    init(root: URL, cargo: RustLibrary, rustc: ProcessTable.Program, commands: CompilerCommands, built: @escaping @Sendable (URL) -> ProcessTable.Program? = RustToolchain.built) {
+        self.root = root
+        starters = cargo.starters
+        let cargo = cargo.program, compiler = commands.program
+        let compile = ProcessTable.Program(startsOthers: true) { launch, isCancelled in
+            var launch = launch
+            if !launch.arguments.contains(where: { $0.hasPrefix("--sysroot") }) { launch.arguments.insert("--sysroot=" + root.path, at: min(1, launch.arguments.count)) }
+            return rustc.run(launch, isCancelled)
+        }
+        table = ProcessTable { launch in
+            switch launch.program {
+            case Self.rustcPath, "rustc": return compile
+            case Self.cargoPath, "cargo": return cargo
+            case _ where CompilerCommands.isKnown(launch.program): return compiler
+            default:
+                // Un build script, o un altro programma appena compilato.
+                let folder = URL(fileURLWithPath: launch.folder ?? FileManager.default.currentDirectoryPath, isDirectory: true)
+                let file = launch.program.hasPrefix("/") ? URL(fileURLWithPath: launch.program) : folder.appendingPathComponent(launch.program)
+                return launch.program.contains("/") ? built(file) : nil
+            }
+        }
+        RustLibrary.answer(with: table, plugins: Self.plugins)
+    }
+
+    /// Un programma per arm64 appena creato, che iOS non avvierebbe.
+    static func built(_ file: URL) -> ProcessTable.Program? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 16), ProgramRunner.isProgram(head) else { return nil }
+        return .init(startsOthers: true) { launch, isCancelled in ProgramRunner.run(file, arguments: launch.arguments, isCancelled: isCancelled) }
+    }
+
+    /// Esegue cargo in una cartella. `onLine` riceve ogni riga appena scritta.
+    func cargo(_ arguments: [String], folder: URL, environment: [String: String], onLine: @escaping @Sendable (String) -> Void) throws -> Outcome {
+        ProgramSymbols.setStarters(starters)
+        defer { ProgramSymbols.setStarters([:]) }
+        // Se una macro si ferma con un errore, il compilatore che la usava non può andare avanti.
+        odrun_fallback = { _, message in RustToolchain.abandon(message.map { String(cString: $0) } ?? "") }
+        defer { odrun_fallback = nil }
+        var ends: [Int32] = [0, 0]
+        guard pipe(&ends) == 0 else { throw OnDeviceError("Non si può avviare cargo: \(String(cString: strerror(errno)))") }
+        let number = table.spawn(.init(program: Self.cargoPath, arguments: [Self.cargoPath] + arguments, environment: environment, folder: folder.path), files: [-1, ends[1], ends[1]])
+        close(ends[1])
+        guard number > 0 else { close(ends[0]); throw OnDeviceError("Non si può avviare cargo: \(String(cString: strerror(-number)))") }
+        let reader = Reader(ends[0], onLine: onLine)
+        while true {
+            let end = table.wait(number, options: WNOHANG)
+            if end.result != 0 {
+                let output = reader.finish()
+                if Task.isCancelled { throw CancellationError() }
+                return Outcome(code: end.status & 0x7F == 0 ? end.status >> 8 & 0xFF : 128 + end.status & 0x7F, output: output)
+            }
+            if Task.isCancelled { table.stop() }
+            usleep(20_000)
+        }
+    }
+
+    /// Legge l'uscita mentre cargo lavora: altrimenti, riempito il tubo, si fermerebbe.
+    private final class Reader: @unchecked Sendable {
+        private let done = DispatchSemaphore(value: 0)
+        private var text = Data()
+        private static let limit = 4 << 20
+        init(_ file: Int32, onLine: @escaping @Sendable (String) -> Void) {
+            Thread { [self] in
+                var line = Data(), bytes = [UInt8](repeating: 0, count: 1 << 14)
+                while true {
+                    let count = read(file, &bytes, bytes.count)
+                    if count < 0, errno == EINTR { continue }
+                    guard count > 0 else { break }
+                    if text.count < Self.limit { text.append(contentsOf: bytes[..<count]) }
+                    for byte in bytes[..<count] {
+                        if byte == UInt8(ascii: "\n") { onLine(String(decoding: line, as: UTF8.self)); line.removeAll(keepingCapacity: true) } else { line.append(byte) }
+                    }
+                }
+                if !line.isEmpty { onLine(String(decoding: line, as: UTF8.self)) }
+                close(file)
+                done.signal()
+            }.start()
+        }
+        func finish() -> String { done.wait(); return String(decoding: text, as: UTF8.self) }
+    }
+
+    // MARK: Macro procedurali
+
+    private static func abandon(_ message: String) -> Bool {
+        guard let table = RustLibrary.currentTable, let name = table.current?.program, name == rustcPath || name == "rustc" else { return false }
+        FileHandle.standardError.write(Data("error: una macro procedurale si è fermata: \(message)\n".utf8))
+        table.leave(134)
+        return true
+    }
+
+    private static let macros = Macros()
+    /// Restano in memoria: il compilatore non le toglie mai, e la stessa macro serve a molti pacchetti.
+    private final class Macros: @unchecked Sendable {
+        private let lock = NSLock()
+        private var images: [String: OpaquePointer] = [:]
+
+        func open(_ path: String) throws -> UnsafeMutableRawPointer {
+            lock.lock()
+            defer { lock.unlock() }
+            let data = try Data(contentsOf: URL(fileURLWithPath: path)), key = "\(path) \(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())"
+            if let ready = images[key] { return UnsafeMutableRawPointer(ready) }
+            guard odrun_is_available() else { throw OnDeviceError("Le macro procedurali si eseguono solo su un processore arm64.") }
+            var message = [CChar](repeating: 0, count: 256)
+            let image = data.withUnsafeBytes { odrun_load($0.baseAddress, data.count, { symbol, _ in symbol.flatMap { ProgramSymbols.address(of: $0) } }, nil, &message) }
+            guard let image else { throw OnDeviceError(message.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }) }
+            if let problem = MacroHost.problem(odrun_initialize(image)) { throw OnDeviceError(problem) }
+            images[key] = image
+            return UnsafeMutableRawPointer(image)
+        }
+    }
+
+    private static let plugins = RustLibrary.Plugins(open: { try macros.open($0) }, symbol: { odrun_symbol(OpaquePointer($0), "_" + $1) })
+}

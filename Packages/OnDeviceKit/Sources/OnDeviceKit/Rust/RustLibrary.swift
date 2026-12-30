@@ -11,11 +11,15 @@ struct RustLibrary: @unchecked Sendable {
 
     typealias Main = @convention(c) (Int32, UnsafePointer<UnsafePointer<CChar>?>?) -> Int32
     private let main: Main
+    /// Le funzioni che la libreria offre anche ai programmi appena compilati, che così ne avviano altri allo stesso modo.
+    let starters: [String: UnsafeMutableRawPointer]
 
     /// Le funzioni in C non possono portarsi dietro niente: chi risponde è uno solo per tutta l'app.
     private static let lock = NSLock()
     nonisolated(unsafe) private static var current: (table: ProcessTable, plugins: Plugins)?
     private static var answering: (table: ProcessTable, plugins: Plugins)? { lock.withLock { current } }
+
+    static var currentTable: ProcessTable? { answering?.table }
 
     /// Da qui in poi le richieste vanno a `table`.
     static func answer(with table: ProcessTable, plugins: Plugins) { lock.withLock { current = (table, plugins) } }
@@ -26,6 +30,7 @@ struct RustLibrary: @unchecked Sendable {
         guard let handle = dlopen(file.path, RTLD_NOW | RTLD_LOCAL) else { throw OnDeviceError("\(file.lastPathComponent) non si carica: \(dlerror().map { String(cString: $0) } ?? "")") }
         guard let start = dlsym(handle, entry), let set = dlsym(handle, "odk_set_hooks") else { throw OnDeviceError("\(file.lastPathComponent) non contiene \(entry).") }
         main = unsafeBitCast(start, to: Main.self)
+        starters = Dictionary(uniqueKeysWithValues: ProgramSymbols.starters.compactMap { name in dlsym(handle, name).map { (name, $0) } })
         var hooks = odk_hooks(
             spawn: { request in
                 guard let request, let table = RustLibrary.answering?.table else { return -ENOSYS }

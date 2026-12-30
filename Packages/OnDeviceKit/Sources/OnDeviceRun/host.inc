@@ -335,6 +335,14 @@ static _Noreturn void stop(int status, int code, const char *message) {
         else { root->result->status = status; root->result->code = code; snprintf(root->result->message, sizeof root->result->message, "%s", message); }
         _longjmp(root->back, 1);
     }
+    // Una libreria usata da un compilatore dell'app, su un thread di quest'ultimo: non può continuare senza la sua risposta.
+    bool (*fallback)(int, const char *) = odrun_fallback;
+    if (thread && thread->current && fallback) {
+        CPU *current = thread->current;
+        thread->current = NULL;
+        if (fallback(status, message)) { leave_program(thread); for (;;) pause(); }
+        thread->current = current;
+    }
     // Un thread creato dal programma, o prestato dal sistema: il motivo lo legge chi ha avviato il programma.
     bool is_old = thread && thread->current && thread->generation != atomic_load(&generation);
     pthread_mutex_lock(&code_lock);

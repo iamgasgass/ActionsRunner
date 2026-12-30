@@ -2,6 +2,7 @@
 #include <string.h>
 
 volatile int odrun_stop = 0;
+bool (*volatile odrun_fallback)(int status, const char *message);
 
 #if defined(__aarch64__) && !defined(__arm64e__)
 #include <dlfcn.h>

@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
 /// Un programma da avviare. I testi valgono solo durante la chiamata.
 #[repr(C)]
@@ -154,7 +154,7 @@ pub unsafe extern "C" fn posix_spawnp(
     environment: *const *const c_char,
 ) -> c_int {
     let Some(hooks) = hooks() else { return ENOSYS };
-    let mut request = Request { program, arguments, environment, folder: null(), files: [0, 1, 2] };
+    let mut request = Request { program, arguments, environment, folder: null(), files: [0, own(1), own(2)] };
     if let Some(actions) = unsafe { actions.as_ref().and_then(|actions| actions.as_ref()) } {
         // Nell'ordine in cui sono state chieste: una può leggere ciò che ha cambiato quella prima.
         for &(from, to) in &actions.files {
@@ -214,6 +214,16 @@ pub unsafe extern "C" fn waitpid(pid: c_int, status: *mut c_int, options: c_int)
     result
 }
 
+/// Cargo la usa per sapere quanta memoria ha usato un programma: qui non si può misurare.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wait4(pid: c_int, status: *mut c_int, options: c_int, usage: *mut c_void) -> c_int {
+    if !usage.is_null() {
+        // `struct rusage`, 144 byte su tutti i sistemi a 64 bit.
+        unsafe { std::ptr::write_bytes(usage.cast::<u8>(), 0, 144) };
+    }
+    unsafe { waitpid(pid, status, options) }
+}
+
 /// I segnali per sé stessi fermerebbero l'app.
 #[unsafe(no_mangle)]
 pub extern "C" fn kill(pid: c_int, signal: c_int) -> c_int {
@@ -229,6 +239,7 @@ pub extern "C" fn kill(pid: c_int, signal: c_int) -> c_int {
 /// LLVM esce così quando trova un errore da cui non sa riprendersi: chiuderebbe l'app.
 #[unsafe(no_mangle)]
 pub extern "C" fn exit(code: c_int) -> ! {
+    close_outputs();
     if let Some(hooks) = hooks() {
         unsafe { (hooks.leave)(code) };
     }
@@ -245,6 +256,124 @@ pub extern "C" fn _exit(code: c_int) -> ! {
 #[unsafe(no_mangle)]
 pub extern "C" fn abort() -> ! {
     exit(134)
+}
+
+// MARK: Uscite
+
+/// Le copie delle uscite del programma in corso. Mentre ne lavora un altro avviato da lui, i numeri 1 e 2 sono dell'altro:
+/// cargo però continua a scrivere i suoi messaggi.
+static OUTPUTS: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
+
+unsafe extern "C" {
+    fn dup(file: c_int) -> c_int;
+    fn close(file: c_int) -> c_int;
+}
+
+/// Da chiamare all'inizio di un programma.
+pub fn open_outputs() {
+    close_outputs();
+    for (index, output) in OUTPUTS.iter().enumerate() {
+        output.store(unsafe { dup(index as c_int + 1) }, Ordering::Release);
+    }
+}
+
+/// Da chiamare alla fine: chi legge l'uscita aspetta che si chiuda l'ultima copia.
+pub fn close_outputs() {
+    for output in &OUTPUTS {
+        let file = output.swap(-1, Ordering::AcqRel);
+        if file >= 0 {
+            unsafe { close(file) };
+        }
+    }
+}
+
+fn own(file: c_int) -> c_int {
+    match file {
+        1 | 2 => match OUTPUTS[file as usize - 1].load(Ordering::Acquire) {
+            copy if copy >= 0 => copy,
+            _ => file,
+        },
+        _ => file,
+    }
+}
+
+/// La funzione del sistema con questo nome, cercata una volta sola.
+fn system(name: &CStr, place: &AtomicPtr<c_void>) -> *mut c_void {
+    let known = place.load(Ordering::Acquire);
+    if !known.is_null() {
+        return known;
+    }
+    #[cfg(target_vendor = "apple")]
+    const EVERYWHERE: isize = -2;
+    #[cfg(not(target_vendor = "apple"))]
+    const EVERYWHERE: isize = 0;
+    let found = hooks().map_or(null_mut(), |hooks| unsafe { (hooks.system_symbol)(EVERYWHERE as *mut c_void, name.as_ptr()) });
+    place.store(found, Ordering::Release);
+    found
+}
+
+type Write = unsafe extern "C" fn(c_int, *const c_void, usize) -> isize;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn write(file: c_int, bytes: *const c_void, count: usize) -> isize {
+    static PLACE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+    let found = system(c"write", &PLACE);
+    if found.is_null() {
+        return fail(ENOSYS) as isize;
+    }
+    unsafe { std::mem::transmute::<*mut c_void, Write>(found)(own(file), bytes, count) }
+}
+
+type WriteList = unsafe extern "C" fn(c_int, *const c_void, c_int) -> isize;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn writev(file: c_int, parts: *const c_void, count: c_int) -> isize {
+    static PLACE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+    let found = system(c"writev", &PLACE);
+    if found.is_null() {
+        return fail(ENOSYS) as isize;
+    }
+    unsafe { std::mem::transmute::<*mut c_void, WriteList>(found)(own(file), parts, count) }
+}
+
+// MARK: Argomenti
+
+/// Quelli del programma in corso. Il sistema darebbe quelli dell'app.
+struct Words {
+    count: AtomicI32,
+    list: AtomicPtr<*mut c_char>,
+}
+static WORDS: Words = Words { count: AtomicI32::new(0), list: AtomicPtr::new(null_mut()) };
+
+/// Da chiamare all'inizio di un programma: ne fa una copia che resta.
+pub unsafe fn set_arguments(count: c_int, words: *const *const c_char) {
+    let mut list: Vec<*mut c_char> = (0..count as usize).map(|index| unsafe { CStr::from_ptr(*words.add(index)) }.to_owned().into_raw()).collect();
+    list.push(null_mut());
+    WORDS.list.store(list.leak().as_mut_ptr(), Ordering::Release);
+    WORDS.count.store(count, Ordering::Release);
+}
+
+/// Gli stessi, per chi può chiederli direttamente.
+#[allow(dead_code)]
+pub fn arguments() -> Vec<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let list = WORDS.list.load(Ordering::Acquire);
+    (0..WORDS.count.load(Ordering::Acquire) as usize)
+        .map(|index| std::ffi::OsString::from_vec(unsafe { CStr::from_ptr(*list.add(index)) }.to_bytes().to_vec()))
+        .collect()
+}
+
+/// Da qui la libreria standard legge `std::env::args`.
+#[cfg(target_vendor = "apple")]
+#[unsafe(no_mangle)]
+pub extern "C" fn _NSGetArgc() -> *mut c_int {
+    WORDS.count.as_ptr()
+}
+
+#[cfg(target_vendor = "apple")]
+#[unsafe(no_mangle)]
+pub extern "C" fn _NSGetArgv() -> *mut *mut *mut c_char {
+    WORDS.list.as_ptr()
 }
 
 // MARK: Librerie

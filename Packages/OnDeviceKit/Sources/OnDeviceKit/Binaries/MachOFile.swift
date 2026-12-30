@@ -16,8 +16,13 @@ struct MachOFile {
     init(_ url: URL) throws {
         // Mappato: le librerie statiche possono pesare centinaia di MB.
         guard let data = try? Data(contentsOf: url, options: .alwaysMapped), data.count >= 8 else { throw OnDeviceError("\(url.lastPathComponent) non è leggibile.") }
+        self.init(data: data)
+    }
+
+    /// - data: gli indici devono partire da zero.
+    init(data: Data) {
         self.data = data
-        slice = Self.arm64Slice(data)
+        slice = data.count >= 8 ? Self.arm64Slice(data) : nil
     }
 
     var hasArm64: Bool { slice != nil }

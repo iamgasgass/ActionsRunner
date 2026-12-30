@@ -81,6 +81,36 @@ enum ProgramRunner {
         }
     }
 
+    /// Per la tabella dei processi, che ha già preparato uscite, cartella e ambiente: restituisce il codice di uscita.
+    static func run(_ file: URL, arguments: [String], isCancelled: @escaping @Sendable () -> Bool) -> Int32 {
+        func refuse(_ why: String, code: Int32 = 126) -> Int32 {
+            FileHandle.standardError.write(Data("\(file.lastPathComponent): \(why)\n".utf8))
+            return code
+        }
+        guard isAvailable else { return refuse("serve un processore arm64") }
+        // Non si aspetta: potrebbe essere proprio quel programma ad averlo chiesto.
+        guard lock.try() else { return refuse("un programma appena compilato non può avviarne un altro") }
+        defer { lock.unlock() }
+        do {
+            let program = try ProgramImages.open(file, reusing: &kept)
+            current = program
+            path = file.path
+            defer { current = nil; if !program.isPermanent { program.close() } }
+            let context = Unmanaged.passRetained(Cancelled(ask: isCancelled))
+            defer { context.release() }
+            let result = withArguments(arguments) { count, words in
+                odrun_run(program.main, count, words, words + Int(count) + 1, { Unmanaged<Cancelled>.fromOpaque($0!).takeUnretainedValue().ask() }, context.toOpaque())
+            }
+            switch Int(result.status) {
+            case ODRUN_EXITED: return result.code
+            case ODRUN_CANCELLED: return 130
+            default: return refuse(MacroHost.problem(result) ?? "si è fermato", code: 134)
+            }
+        } catch let error as ProgramImages.Failure { return refuse(error.why) } catch { return refuse(OnDeviceError.describe(error)) }
+    }
+
+    private final class Cancelled { let ask: @Sendable () -> Bool; init(ask: @escaping @Sendable () -> Bool) { self.ask = ask } }
+
     /// Prepara ciò che un programma trova quando parte, e rimette tutto com'era.
     private static func inside(folder: URL, environment: [String: String], files: [String], arguments: [String], _ body: (Int32, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> odrun_result) throws -> odrun_result {
         let fm = FileManager.default, place = fm.currentDirectoryPath
@@ -98,14 +128,18 @@ enum ProgramRunner {
             let handle = open(file, index == 0 ? O_RDONLY : O_WRONLY | O_APPEND)
             if handle >= 0 { dup2(handle, Int32(index)); close(handle) }
         }
-        odrun_forget_zones()
-        ProgramSymbols.forgetInput()
         defer {
             fflush(nil)
-            ProgramSymbols.forgetInput()
             for (index, handle) in saved.enumerated() where handle >= 0 { dup2(handle, Int32(index)); close(handle) }
         }
 
+        return withArguments(arguments, body)
+    }
+
+    private static func withArguments(_ arguments: [String], _ body: (Int32, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> odrun_result) -> odrun_result {
+        odrun_forget_zones()
+        ProgramSymbols.forgetInput()
+        defer { ProgramSymbols.forgetInput() }
         // Le parole restano in memoria: un thread del programma potrebbe leggerle dopo la fine. Dopo gli argomenti viene l'ambiente, vuoto.
         let words = UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>.allocate(capacity: arguments.count + 2)
         for (index, word) in arguments.enumerated() { words[index] = strdup(word) }
@@ -184,7 +218,17 @@ enum ProgramSymbols {
         return result
     }()
 
+    /// Le funzioni con cui un programma ne avvia altri, quando c'è chi li esegue: vedi `RustLibrary`.
+    static let starters = ["posix_spawn", "posix_spawnp", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addclose",
+                           "posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addchdir_np", "posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setpgroup", "posix_spawnattr_setsigdefault",
+                           "posix_spawnattr_setsigmask", "posix_spawnattr_setflags", "waitpid", "wait4", "kill", "fork", "execvp", "dlopen", "dlsym", "dlclose", "dlerror"]
+    nonisolated(unsafe) private static var started: [String: UnsafeMutableRawPointer] = [:]
+    private static let startedLock = NSLock()
+    /// Con un elenco vuoto i programmi tornano a non poterne avviare.
+    static func setStarters(_ functions: [String: UnsafeMutableRawPointer]) { startedLock.withLock { started = Dictionary(uniqueKeysWithValues: functions.map { ("_" + $0, $1) }) } }
+
     static func address(of symbol: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
+        if let found = startedLock.withLock({ started[String(cString: symbol)] }) { return found }
         if let found = replaced[String(cString: symbol)] { return found }
         // Nei file i nomi hanno un trattino basso in più. Tra le librerie già caricate può esserci swift-syntax.
         return dlsym(UnsafeMutableRawPointer(bitPattern: -2), symbol.pointee == CChar(UInt8(ascii: "_")) ? symbol + 1 : symbol)

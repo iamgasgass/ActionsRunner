@@ -54,4 +54,4 @@ du -sh "$OUT/rust"
 driver=$(ls "$OUT"/rust/lib/librustc_driver-*.dylib)
 nm -gU "$driver" | grep -E ' _odk_(rustc|set_hooks)$'
 # Se il linker avesse preferito quelle del sistema, il compilatore non potrebbe avviare niente.
-if nm -u "$driver" | grep -E '^ *_(posix_spawnp?|fork|waitpid|dlopen|exit|abort)$'; then echo "::error::usa ancora le funzioni del sistema"; exit 1; fi
+if nm -u "$driver" | grep -E '^ *_(posix_spawnp?|fork|waitpid|wait4|_NSGetArgv|dlopen|exit|abort|writev?)$'; then echo "::error::usa ancora le funzioni del sistema"; exit 1; fi
