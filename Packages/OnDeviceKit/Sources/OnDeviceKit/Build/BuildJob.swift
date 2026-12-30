@@ -459,15 +459,16 @@ struct BuildJob {
         let targets = modules.map(\.target)
         let options = modules.map(\.linker), binaries = modules.flatMap(\.binaries) + packages.binaries
         let weak = unique(targets.flatMap(\.weakFrameworks) + options.flatMap(\.weakFrameworks))
+        let interop = try cxxInteropLibraries()
         let system = try SystemLibraries(sdk: URL(fileURLWithPath: env.sdk), platform: request.platform).arguments(
-            for: targets.flatMap(\.systemLibraries) + options.flatMap(\.libraries) + packages.libraries + (usesCxx || packages.usesCxx ? ["c++"] : []) + (usesObjectiveC ? ["objc"] : []), symbols: undefinedSymbols(binaries),
+            for: targets.flatMap(\.systemLibraries) + options.flatMap(\.libraries) + packages.libraries + (usesCxx || packages.usesCxx || !interop.isEmpty ? ["c++"] : []) + (usesObjectiveC ? ["objc"] : []), symbols: undefinedSymbols(binaries),
             folder: work.appendingPathComponent("system-libraries", isDirectory: true), warn: warn)
         var flags = unique(options.flatMap(\.flags))
         if app.settings.isTrue("DEAD_CODE_STRIPPING"), !flags.contains("-dead_strip") { flags.append("-dead_strip") }
         // Come fa Xcode nelle versioni da distribuire: con una libreria grande i simboli raddoppierebbero l'eseguibile.
         if !request.configuration.lowercased().contains("debug") { flags += ["-S", "-x"] }
         if isExtension, !app.isExtensionKit { flags += ["-e", "_NSExtensionMain", "-framework", "Foundation"] }
-        let extra = flags + binaries.reduce(into: [[String]]()) { if !$0.contains($1.linkArguments) { $0.append($1.linkArguments) } }.flatMap { $0 } + system + (try cxxInteropLibraries())
+        let extra = flags + binaries.reduce(into: [[String]]()) { if !$0.contains($1.linkArguments) { $0.append($1.linkArguments) } }.flatMap { $0 } + system + interop
         let arguments = BuildArgs.link(objects: objects + packages.objectPaths, output: executable.path, extra: extra,
                                        frameworks: unique(targets.flatMap(\.frameworks) + options.flatMap(\.frameworks) + packages.frameworks + (usesObjectiveC ? ["Foundation"] : [])).filter { !weak.contains($0) && Self.isPlain($0) },
                                        weakFrameworks: weak.filter(Self.isPlain), isExtension: isExtension, env: env)
