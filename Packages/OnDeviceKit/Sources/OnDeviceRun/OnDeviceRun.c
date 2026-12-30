@@ -616,3 +616,11 @@ bool odrun_pending(odrun_result *result) { (void)result; return false; }
 bool odrun_finish(void) { return true; }
 void *odrun_missing(const char *name) { (void)name; return NULL; }
 #endif
+
+#ifdef ODRUN_DEBUG
+/// Dove si trovano i thread adesso, per capire perché un programma non va avanti.
+void odrun_where(uint64_t base) {
+    for (Thread *t = atomic_load(&odrun_threads); t; t = t->next) for (CPU *c = t->current; c; c = c->previous)
+        fprintf(stderr, "x30 %llx x0 %llx x1 %llx x2 %llx x8 %llx x9 %llx x19 %llx x20 %llx x21 %llx x22 %llx\n", (unsigned long long)(c->x[30] - base), (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)c->x[2], (unsigned long long)c->x[8], (unsigned long long)c->x[9], (unsigned long long)c->x[19], (unsigned long long)c->x[20], (unsigned long long)c->x[21], (unsigned long long)c->x[22]);
+}
+#endif

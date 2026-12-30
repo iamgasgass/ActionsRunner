@@ -16,6 +16,10 @@ static void *find(const char *name, void *context) {
     return dlsym(RTLD_DEFAULT, name + 1);
 }
 #include <pthread.h>
+#include <unistd.h>
+void odrun_where(uint64_t);
+static odrun_image *loaded;
+static void *look(void *unused) { sleep(4); for (int i = 0; i < 60; i++) { usleep(20011); odrun_where((uint64_t)odrun_symbol(loaded, "_LLVMContextCreate")); } printf("fermo\n"); exit(0); }
 #include <CoreFoundation/CoreFoundation.h>
 static int count; static char **words;
 static void *work(void *unused);
@@ -36,6 +40,7 @@ static void *work(void *unused) {
     printf("eccezioni: %d\n", odrun_has_exceptions());
     odrun_image *image = odrun_load(data, info.st_size, find, NULL, message);
     if (!image) { puts(message); exit(1); }
+    if (getenv("INIZIO")) { loaded = image; pthread_t t; pthread_create(&t, NULL, look, NULL); odrun_result r = odrun_initialize(image); printf("inizio: stato %d %s\n", r.status, r.message); exit(0); }
     int times = getenv("VOLTE") ? atoi(getenv("VOLTE")) : 1;
     for (int i = 0; i < times; i++) { odrun_result r = odrun_run(image, count - 1, words + 1, (char *[]){NULL}, NULL, NULL); printf("giro %d: stato %d codice %d %s\n", i, r.status, r.code, r.message); }
     exit(0);

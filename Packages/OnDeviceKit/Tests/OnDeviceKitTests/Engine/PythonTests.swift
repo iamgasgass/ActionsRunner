@@ -46,13 +46,13 @@ import Testing
         return all
     }()
 
-    private func mine(_ script: String, _ temp: TempProject, steps: [String] = []) throws -> (output: String, code: Int32) {
+    private func mine(_ script: String, _ temp: TempProject, steps: [String] = [], errors: ShellOutput = ShellOutput()) throws -> (output: String, code: Int32) {
         let root = temp.root.appendingPathComponent("p", isDirectory: true), work = temp.root.appendingPathComponent("lavoro", isDirectory: true)
         for name in ["ombra", "tmp"] { try FileManager.default.createDirectory(at: work.appendingPathComponent(name), withIntermediateDirectories: true) }
         let files = ShellFiles(root: root, shadow: work.appendingPathComponent("ombra"), writable: [], temporary: work.appendingPathComponent("tmp")), output = ShellOutput()
         let shell = ShellInterpreter(files: files, folder: root, environment: ["PATH": "/usr/bin:/bin", "HOME": "/", "TMPDIR": "/tmp/"].merging(Self.network) { $1 })
         files.pythonSteps = steps
-        let code = try shell.run(try ShellParser.parse(script), streams: ShellStreams(input: ShellInput(), output: output, error: ShellOutput()))
+        let code = try shell.run(try ShellParser.parse(script), streams: ShellStreams(input: ShellInput(), output: output, error: errors))
         return (String(decoding: output.data, as: UTF8.self), code)
     }
 
@@ -80,12 +80,14 @@ import Testing
 
     // MARK: Processi, rete e pacchetti
 
+    private func text(_ errors: ShellOutput) -> String { String(decoding: errors.data.suffix(6000), as: UTF8.self) }
+
     private static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/Python")
 
     /// Gli stessi programmi con i processi veri, nel modo in cui li avvia il Mac.
     @Test(arguments: ["pool", "processi", "condivisi"]) func processesMatchPython(_ name: String) throws {
         let source = try String(contentsOf: Self.fixtures.appendingPathComponent(name + ".py"), encoding: .utf8), temp = try TempProject(["p/\(name).py": source]), process = Process(), pipe = Pipe()
-        let ours = try mine("python3 \(name).py", temp)
+        let errors = ShellOutput(), ours = try mine("python3 \(name).py", temp, errors: errors)
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         // I test girano con alcuni segnali bloccati, che chi viene avviato eredita: senza sbloccarli terminate() non avrebbe effetto.
         let unblock = "import os, signal, sys; signal.pthread_sigmask(signal.SIG_SETMASK, []); os.execv(sys.executable, [sys.executable, sys.argv[1]])"
@@ -96,7 +98,7 @@ import Testing
         try process.run()
         let theirs = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
-        #expect(ours.output == theirs && ours.code == process.terminationStatus, "nostro: \(ours)\nvero: \(theirs)")
+        #expect(ours.output == theirs && ours.code == process.terminationStatus, "nostro: \(ours)\nvero: \(theirs)\nerrori: \(text(errors))")
     }
 
     @Test func aProgramCannotCloseOrInspectTheApp() throws {
@@ -138,8 +140,11 @@ import Testing
     @Test(arguments: installs.indices) func installsPackages(_ index: Int) throws {
         let temp = try TempProject(["p/usa.py": "import multiprocessing, six\nfrom doppio import doppio\nif __name__ == \"__main__\":\n    with multiprocessing.Pool(2) as p: print(p.map(doppio, (1, 2, 3)))\n", "p/doppio.py": "import six\ndef doppio(x): return x * 2\n",
                                         "p/mio/pyproject.toml": "[build-system]\nrequires = [\"setuptools\"]\nbuild-backend = \"setuptools.build_meta\"\n[project]\nname = \"mio\"\nversion = \"1\"\nscripts = {mio-comando = \"mio:main\"}\n",
-                                        "p/mio/mio.py": "import sys\ndef main(): print(sys.argv[1:])\n"]), item = Self.installs[index], ours = try mine(item.script, temp)
-        #expect(ours.output == item.output && ours.code == 0, "\(ours)")
+                                        "p/mio/mio.py": "import sys\ndef main(): print(sys.argv[1:])\n"]), item = Self.installs[index], errors = ShellOutput()
+        do {
+            let ours = try mine(item.script, temp, errors: errors)
+            #expect(ours.output == item.output && ours.code == 0, "\(ours)\n\(text(errors))")
+        } catch { Issue.record("\(error)\n\(text(errors))") }
     }
 
     @Test func workflowPackagesAreInstalledWhenNeeded() throws {
