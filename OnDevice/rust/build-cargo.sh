@@ -32,9 +32,10 @@ crate-type = ["cdylib"]
 cargo = { path = "../..", features = ["vendored-openssl", "vendored-libgit2"] }
 EOF
   # iOS ha libcurl ma non la offre alle app.
-  awk '/^\[/ { on = $0 == "[dependencies]"; next } on && NF { if ($1 ~ /^curl\./) print "curl = { workspace = true, features = [\"static-curl\"] }"; else print }' Cargo.toml
+  awk '/^\[/ { on = $0 == "[dependencies]"; next } on && NF { if ($1 ~ /^curl(\.|$)/) print "curl = { workspace = true, features = [\"http2\", \"static-curl\"] }"; else print }' Cargo.toml
   printf '[target."cfg(unix)".dependencies]\nlibc.workspace = true\n'
 } > crates/odk-cargo/Cargo.toml
+grep -q static-curl crates/odk-cargo/Cargo.toml
 export RUST_HOST_TARGET=$TARGET IPHONEOS_DEPLOYMENT_TARGET=17.0 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_PROFILE_RELEASE_OPT_LEVEL=s
 # Su Linux le funzioni dell'eseguibile vincerebbero su quelle della libreria.
 case $TARGET in *linux*) export RUSTFLAGS="-C link-arg=-Wl,-Bsymbolic" ;; esac
