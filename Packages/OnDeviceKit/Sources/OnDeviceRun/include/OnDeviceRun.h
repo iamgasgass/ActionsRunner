@@ -13,6 +13,8 @@ bool odrun_is_available(void);
 /// le funzioni con un puntatore qualunque. Restituisce falso se non c'è più posto.
 bool odrun_add_code(const void *code, size_t size);
 void odrun_remove_code(const void *code);
+/// Il codice resta, ma chi ci entra torna subito indietro: può essere un thread creato poco prima che il programma finisse.
+void odrun_retire_code(const void *code, bool is_retired);
 
 typedef struct {
     uint64_t x[8];
@@ -49,6 +51,13 @@ void *odrun_symbol(const odrun_image *image, const char *name);
 void *odrun_entry(const odrun_image *image);
 /// L'inizio di una sezione, e quanto è lunga.
 void *odrun_section(const odrun_image *image, const char *name, size_t *size);
+/// Esegue un programma dall'inizio alla fine, su un thread suo, e ferma tutti quelli che lascia. `status` è sempre ODRUN_EXITED se è finito da solo.
+/// `is_cancelled`, se c'è, si chiede ogni tanto.
+odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environment, bool (*is_cancelled)(void *), void *context);
+/// Vero se contiene tipi di Swift o classi di Objective-C: non si può più togliere, e per eseguirla di nuovo si riusa.
+bool odrun_is_permanent(const odrun_image *image);
+/// Toglie dalla memoria un'immagine che non è permanente.
+void odrun_unload(odrun_image *image);
 
 /// Da usare al posto di `exit`, `abort` e simili: ferma il programma e fa tornare `odrun_call`, da qualunque thread del programma.
 _Noreturn void odrun_exit(int code);
@@ -56,6 +65,15 @@ _Noreturn void odrun_trap(const char *message);
 
 /// Ferma appena possibile i programmi in corso, se il valore non è zero.
 extern volatile int odrun_stop;
+
+/// Al posto delle funzioni che aspettano per sempre che lavorino gli altri thread, come `dispatch_main`.
+_Noreturn void odrun_wait(void);
+/// Vero se un altro thread del programma lo ha già fermato, e perché.
+bool odrun_pending(odrun_result *result);
+/// Da chiamare quando un programma è finito: ferma i thread che ha lasciato e si prepara al prossimo. Falso se qualcuno non si è fermato.
+bool odrun_finish(void);
+/// Un indirizzo per una funzione che qui non c'è: chi la usa si ferma, e il messaggio dice quale.
+void *odrun_missing(const char *name);
 
 /// Istruzioni eseguite dal thread, per le prove.
 uint64_t odrun_count(void);

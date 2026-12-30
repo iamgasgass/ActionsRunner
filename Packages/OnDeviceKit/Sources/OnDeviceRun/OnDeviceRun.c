@@ -35,6 +35,7 @@ struct Op {
 typedef struct {
     uintptr_t start, end;
     Op *ops;
+    bool is_retired;
 } Code;
 
 typedef struct Thread Thread;
@@ -55,6 +56,7 @@ struct CPU {
     uint64_t watched, seen[2];
     uint64_t count;
     uint8_t N, Z, C, V, watchedSize;
+    uint64_t kept[21];    // Solo nella chiamata più esterna: x19-x30, sp e d8-d15 di chi l'ha fatta, per tornarci da qualunque punto.
 };
 _Static_assert(offsetof(CPU, pc) == 272 && offsetof(CPU, host) == 280 && offsetof(CPU, v) == 288, "odrun_enter legge queste posizioni");
 
@@ -70,6 +72,7 @@ struct Thread {
     uint8_t *stack;
     Root *root;
     uint64_t count;
+    int generation;       // Il programma per cui lavora.
 };
 
 enum { MAX_CODES = 1024, SIDE_STACK = 16 << 20 };
@@ -79,7 +82,19 @@ static pthread_mutex_t code_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_key_t thread_key;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static bool is_ready;
+/// Perché il programma si è fermato, quando lo ha deciso un thread diverso da quello che lo ha avviato.
 static odrun_result pending;
+static _Atomic int has_pending;
+/// Quanti thread stanno eseguendo del codice.
+static _Atomic int running;
+/// Cambia quando un programma finisce: un suo thread rimasto ad aspettare si riconosce, e si ferma appena si sveglia.
+static _Atomic int generation;
+static void leave_program(Thread *thread) { if (thread->generation == atomic_load(&generation)) atomic_fetch_sub(&running, 1); }
+/// Un indirizzo per ogni funzione che manca: usarlo ferma il programma dicendo quale.
+enum { MISSING_SIZE = 1 << 20, MISSING_STEP = 16 };
+static const char *missing_names[MISSING_SIZE / MISSING_STEP];
+static uint8_t *missing;
+static int missing_count;
 #ifdef __APPLE__
 /// La posizione di `thread_key` tra i valori del thread: si legge senza toccare altri registri.
 uint64_t odrun_slot __attribute__((used));
@@ -89,6 +104,7 @@ _Thread_local Thread *odrun_thread __attribute__((used));
 
 void odrun_enter(void);
 void odrun_leave(CPU *c, uint64_t target);
+_Noreturn void odrun_unwind(const uint64_t *kept);
 __attribute__((used)) void odrun_loop(CPU *c);
 static _Noreturn void stop(int status, int code, const char *message);
 
@@ -108,6 +124,9 @@ SYMBOL(odrun_enter) ":\n mov x19, x0\n bl " SYMBOL(odrun_loop) "\n mov x16, x19\
 " ldp x19, x20, [x16, #152]\n ldp x21, x22, [x16, #168]\n ldp x23, x24, [x16, #184]\n ldp x25, x26, [x16, #200]\n ldp x27, x28, [x16, #216]\n ldp x29, x30, [x16, #232]\n"
 " ldr x17, [x16, #256]\n mov sp, x17\n ldr x17, [x16, #272]\n br x17\n"
 // Chiama del codice vero con i registri di `c`, e quando torna li rilegge. x16 e x17 sono gli unici che una chiamata può sporcare.
+// Torna a chi aveva fatto la chiamata più esterna, come se fosse finita.
+SYMBOL(odrun_unwind) ":\n ldp x19, x20, [x0]\n ldp x21, x22, [x0, #16]\n ldp x23, x24, [x0, #32]\n ldp x25, x26, [x0, #48]\n ldp x27, x28, [x0, #64]\n ldp x29, x30, [x0, #80]\n ldr x17, [x0, #96]\n"
+" ldp d8, d9, [x0, #104]\n ldp d10, d11, [x0, #120]\n ldp d12, d13, [x0, #136]\n ldp d14, d15, [x0, #152]\n mov sp, x17\n mov x0, #0\n ret\n"
 ".globl " SYMBOL(odrun_leave) "\n" SYMBOL(odrun_leave) ":\n"
 " stp x29, x30, [sp, #-160]!\n stp x19, x20, [sp, #16]\n stp x21, x22, [sp, #32]\n stp x23, x24, [sp, #48]\n stp x25, x26, [sp, #64]\n stp x27, x28, [sp, #80]\n stp d8, d9, [sp, #96]\n stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n"
 " mov x16, x0\n mov x17, sp\n str x17, [x16, #280]\n ldr x17, [x16, #256]\n mov sp, x17\n mov x17, x1\n"
@@ -333,6 +352,7 @@ static void go(CPU *c, uint64_t target) {
         // Una funzione vera: quando torna, si va dove dice x30, che per lei non conta.
         uint64_t link = c->x[30];
         odrun_leave(c, target);
+        if (!LIKELY(c->thread->generation == atomic_load_explicit(&generation, memory_order_relaxed))) stop(ODRUN_CANCELLED, 0, "");
         target = link;
     }
 }
@@ -342,6 +362,7 @@ void odrun_loop(CPU *c) {
     first(c, op);
     c->pc = c->back;
     c->thread->current = c->previous;
+    if (!c->previous) leave_program(c->thread);
 }
 
 // MARK: Memoria
@@ -543,6 +564,7 @@ OP(unknown) {
 bool odrun_is_available(void) { return false; }
 bool odrun_add_code(const void *code, size_t size) { (void)code; (void)size; return false; }
 void odrun_remove_code(const void *code) { (void)code; }
+void odrun_retire_code(const void *code, bool is_retired) { (void)code; (void)is_retired; }
 odrun_result odrun_call(const void *function, const uint64_t *arguments, int count) {
     (void)function; (void)arguments; (void)count;
     odrun_result result = {.status = ODRUN_TRAPPED};
@@ -553,4 +575,8 @@ odrun_result odrun_protect(void (*function)(void *), void *context) { function(c
 _Noreturn void odrun_exit(int code) { (void)code; __builtin_trap(); }
 _Noreturn void odrun_trap(const char *message) { (void)message; __builtin_trap(); }
 uint64_t odrun_count(void) { return 0; }
+_Noreturn void odrun_wait(void) { __builtin_trap(); }
+bool odrun_pending(odrun_result *result) { (void)result; return false; }
+bool odrun_finish(void) { return true; }
+void *odrun_missing(const char *name) { (void)name; return NULL; }
 #endif

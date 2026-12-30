@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
+#include <stdatomic.h>
+#include <unistd.h>
 
 #if defined(__aarch64__)
 
@@ -38,7 +41,7 @@ struct odrun_image {
     uint8_t *code[MAX_SEGMENTS];
     int codes;
     char *message;
-    bool failed;
+    bool failed, is_initialized;
 };
 
 static void fail(odrun_image *image, const char *format, ...) {
@@ -105,8 +108,8 @@ static uint64_t bind(odrun_image *image, const char *name, int ordinal, bool opt
     void *found = ordinal == -3 ? odrun_symbol(image, name) : NULL;
     if (!found) found = image->resolver(name, image->context);
     if (!found && ordinal != -3) found = odrun_symbol(image, name);
-    // I simboli si collegano tutti subito: a questo non si arriva mai.
-    if (!found && !optional && strcmp(name, "dyld_stub_binder")) fail(image, "manca %s", name);
+    // Una che manca può non servire mai: il programma si ferma solo se la usa.
+    if (!found && !optional) found = odrun_missing(name);
     return (uint64_t)found;
 }
 
@@ -403,6 +406,15 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
         return NULL;
     }
     image->message = calloc(1, 256);
+    // Chi ha dato il file può liberarlo: dopo servono solo l'elenco delle parti e i nomi.
+    size_t head = sizeof(Header) + ((const Header *)image->file)->size, table = image->symbolCount * sizeof(Symbol);
+    uint8_t *copy = malloc(head + 8 + table + image->namesSize);
+    memcpy(copy, image->file, head);
+    uint8_t *symbols = copy + ((head + 7) & ~(size_t)7);
+    if (table) { memcpy(symbols, image->symbols, table); memcpy(symbols + table, image->names, image->namesSize); }
+    image->file = copy;
+    image->symbols = (const Symbol *)symbols;
+    image->names = (const char *)(symbols + table);
     return image;
 }
 
@@ -419,6 +431,92 @@ static void initialize(void *context) {
 
 odrun_result odrun_initialize(odrun_image *image) { return odrun_protect(initialize, image); }
 
+typedef struct { odrun_image *image; int argc; char **argv, **environment; odrun_result result; _Atomic int is_done, users; } Run;
+
+static void leave(Run *run) { if (atomic_fetch_sub(&run->users, 1) == 1) free(run); }
+
+static void *run_main(void *argument) {
+    Run *run = argument;
+    void *entry = odrun_entry(run->image);
+    if (!entry) entry = odrun_symbol(run->image, "_main");
+    if (!entry) { run->result.status = ODRUN_TRAPPED; strcpy(run->result.message, "non è un programma"); }
+    else {
+        static const char *const none[] = {NULL};
+        uint64_t arguments[] = {(uint64_t)run->argc, (uint64_t)run->argv, (uint64_t)run->environment, (uint64_t)none};
+        run->result = odrun_call(entry, arguments, 4);
+        if (run->result.status == ODRUN_DONE) { run->result.status = ODRUN_EXITED; run->result.code = (int)run->result.x[0]; }
+    }
+    atomic_store(&run->is_done, 1);
+    leave(run);
+    return NULL;
+}
+
+odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environment, bool (*is_cancelled)(void *), void *context) {
+    Run *run = calloc(1, sizeof *run);
+    *run = (Run){.image = image, .argc = argc, .argv = argv, .environment = environment, .users = 2};
+    odrun_result result = {.status = ODRUN_TRAPPED, .message = "non c'è posto per un altro thread"};
+    for (int i = 0; i < image->codes; i++) odrun_retire_code(image->code[i], false);
+    if (!image->is_initialized) {
+        odrun_result started = odrun_initialize(image);
+        if (started.status != ODRUN_DONE) { free(run); return started; }
+        image->is_initialized = true;
+    }
+    pthread_t thread;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, 16 << 20);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&thread, &attributes, run_main, run)) run->users = 1;
+    else {
+        bool has_reason = false;
+        // Un altro thread può aver chiuso il programma mentre il primo aspetta qualcosa: gli si dà un momento per accorgersene.
+        for (int late = 0; !atomic_load(&run->is_done) && late < 200; usleep(1000)) {
+            if (odrun_pending(&result)) { has_reason = true; late++; }
+            else if (is_cancelled && is_cancelled(context)) { odrun_stop = 1; has_reason = true; late++; result = (odrun_result){.status = ODRUN_CANCELLED}; }
+        }
+        if (atomic_load(&run->is_done) && !(has_reason && result.status == ODRUN_CANCELLED)) result = run->result;
+    }
+    pthread_attr_destroy(&attributes);
+    for (int i = 0; i < image->codes; i++) odrun_retire_code(image->code[i], true);
+    odrun_finish();
+    leave(run);
+    return result;
+}
+
+static void release(odrun_image *image) {
+    for (int i = 0; i < image->codes; i++) odrun_remove_code(image->code[i]);
+    if (image->templateSize) pthread_key_delete(image->key);
+    munmap(image->memory, image->length);
+    free(image->message);
+    free((void *)image->file);
+    free(image);
+}
+
+bool odrun_is_permanent(const odrun_image *image) {
+    static const char *const names[] = {"__swift5_types", "__swift5_proto", "__swift5_protos", "__objc_classlist"};
+    for (int i = 0; i < 4; i++) { const Section *found = section(image, names[i]); if (found && found->size) return true; }
+    return false;
+}
+
+void odrun_unload(odrun_image *image) {
+    // Quelle di prima si tolgono davvero solo dopo un po': un loro thread potrebbe non essere ancora partito.
+    static odrun_image *retired[16];
+    static time_t since[16];
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    if (!image || odrun_is_permanent(image)) return;
+    pthread_mutex_lock(&lock);
+    time_t now = time(NULL);
+    int place = 0;
+    for (int i = 0; i < 16; i++) {
+        if (retired[i] && now - since[i] > 3) { release(retired[i]); retired[i] = NULL; }
+        if (!retired[i]) place = i; else if (retired[place] && since[i] < since[place]) place = i;
+    }
+    if (retired[place]) release(retired[place]);
+    retired[place] = image;
+    since[place] = now;
+    pthread_mutex_unlock(&lock);
+}
+
 #else
 
 odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, void *context, char *message) {
@@ -427,6 +525,12 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
     return NULL;
 }
 odrun_result odrun_initialize(odrun_image *image) { (void)image; return odrun_call(NULL, NULL, 0); }
+bool odrun_is_permanent(const odrun_image *image) { (void)image; return false; }
+odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environment, bool (*is_cancelled)(void *), void *context) {
+    (void)image; (void)argc; (void)argv; (void)environment; (void)is_cancelled; (void)context;
+    return odrun_call(NULL, NULL, 0);
+}
+void odrun_unload(odrun_image *image) { (void)image; }
 void *odrun_symbol(const odrun_image *image, const char *name) { (void)image; (void)name; return NULL; }
 void *odrun_entry(const odrun_image *image) { (void)image; return NULL; }
 void *odrun_section(const odrun_image *image, const char *name, size_t *size) { (void)image; (void)name; *size = 0; return NULL; }

@@ -45,6 +45,27 @@ static void copy_vectors(CPU *c, ucontext_t *u) {
 }
 
 static _Noreturn void bad_access(void) { stop(ODRUN_TRAPPED, 0, "il programma ha letto o scritto dove non poteva"); }
+static _Noreturn void unavailable(uint64_t address) {
+    char text[256];
+    snprintf(text, sizeof text, "usa %s, che su questo dispositivo non c'è", missing_names[(address - (uint64_t)missing) / MISSING_STEP]);
+    stop(ODRUN_TRAPPED, 0, text);
+}
+static bool is_missing(uint64_t address) { return missing && address - (uint64_t)missing < (uint64_t)missing_count * MISSING_STEP; }
+
+static void install(void);
+
+void *odrun_missing(const char *name) {
+    install();
+    void *result = NULL;
+    pthread_mutex_lock(&code_lock);
+    if (!missing) { missing = mmap(NULL, MISSING_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0); if (missing == MAP_FAILED) missing = NULL; }
+    int at = 0;
+    while (at < missing_count && strcmp(missing_names[at], name)) at++;
+    if (missing && at < MISSING_SIZE / MISSING_STEP) { if (at == missing_count) missing_names[missing_count++] = strdup(name); result = missing + at * MISSING_STEP; }
+    pthread_mutex_unlock(&code_lock);
+    return result;
+}
+
 static _Noreturn void trapped(void) { stop(ODRUN_TRAPPED, 0, "il programma si è fermato con un errore"); }
 static struct sigaction old[NSIG];
 static const int signals[] = {SIGSEGV, SIGBUS, SIGTRAP, SIGILL};
@@ -56,6 +77,8 @@ static void on_fault(int number, siginfo_t *info, void *context) {
     int saved = errno;
     const Code *code = find(pc);
     if (code) {
+        // Un thread nato quando il programma era già finito.
+        if (code->is_retired) { REGISTER(u, 0) = 0; REGISTER_PC(u) = REGISTER_LR(u); errno = saved; return; }
         Thread *thread = this_thread();
         if (!thread) _exit(70);
         uint64_t top = thread->current ? thread->current->host : (uint64_t)thread;
@@ -67,6 +90,13 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         c->pc = pc; c->back = REGISTER_LR(u); c->floor = REGISTER_SP(u);
         c->start = code->start; c->end = code->end; c->ops = code->ops;
         c->previous = thread->current; c->thread = thread;
+        if (!c->previous) {
+            for (int i = 0; i < 12; i++) c->kept[i] = c->x[19 + i];
+            c->kept[12] = c->x[SP];
+            for (int i = 0; i < 8; i++) c->kept[13 + i] = (uint64_t)c->v[8 + i];
+            thread->generation = atomic_load(&generation);
+            atomic_fetch_add(&running, 1);
+        }
         c->watchedSize = 0; c->N = c->Z = c->C = c->V = 0; c->host = (uint64_t)c;
         thread->current = c;
         REGISTER(u, 0) = (uint64_t)c;
@@ -77,7 +107,12 @@ static void on_fault(int number, siginfo_t *info, void *context) {
     }
     // Un errore del programma, non dell'app: suo o di una funzione che ha chiamato.
     Thread *thread = pthread_getspecific(thread_key);
-    if (thread && thread->current) { REGISTER_SP(u) &= ~(uint64_t)15; REGISTER_PC(u) = (uint64_t)(number == SIGSEGV || number == SIGBUS ? bad_access : trapped); errno = saved; return; }
+    if (thread && (thread->current || thread->root)) {
+        uint64_t address = is_missing(pc) ? pc : is_missing((uint64_t)info->si_addr) ? (uint64_t)info->si_addr : 0;
+        REGISTER_SP(u) &= ~(uint64_t)15;
+        if (address) { REGISTER(u, 0) = address; REGISTER_PC(u) = (uint64_t)unavailable; errno = saved; return; }
+    }
+    if (thread && thread->current) { REGISTER_PC(u) = (uint64_t)(number == SIGSEGV || number == SIGBUS ? bad_access : trapped); errno = saved; return; }
     struct sigaction *next = &old[number];
     if (next->sa_flags & SA_SIGINFO) { next->sa_sigaction(number, info, context); return; }
     if (next->sa_handler != SIG_DFL && next->sa_handler != SIG_IGN) { next->sa_handler(number); return; }
@@ -129,6 +164,7 @@ bool odrun_add_code(const void *code, size_t size) {
     bool fits = at < MAX_CODES;
     if (fits) {
         codes[at].ops = ops;
+        codes[at].is_retired = false;
         codes[at].start = (uintptr_t)code;
         atomic_thread_fence(memory_order_release);
         codes[at].end = (uintptr_t)code + size / 4 * 4;
@@ -137,6 +173,10 @@ bool odrun_add_code(const void *code, size_t size) {
     pthread_mutex_unlock(&code_lock);
     if (!fits) munmap(ops, bytes);
     return fits;
+}
+
+void odrun_retire_code(const void *code, bool is_retired) {
+    for (int i = 0; i < atomic_load(&code_count); i++) if (codes[i].start == (uintptr_t)code) codes[i].is_retired = is_retired;
 }
 
 void odrun_remove_code(const void *code) {
@@ -160,6 +200,7 @@ odrun_result odrun_protect(void (*function)(void *), void *context) {
     Root root = {.previous = thread->root, .current = thread->current, .result = &result};
     if (!_setjmp(root.back)) { thread->root = &root; function(context); }
     thread->root = root.previous;
+    if (thread->current && !root.current) leave_program(thread);
     thread->current = root.current;
     return result;
 }
@@ -190,10 +231,49 @@ static _Noreturn void stop(int status, int code, const char *message) {
         else { root->result->status = status; root->result->code = code; snprintf(root->result->message, sizeof root->result->message, "%s", message); }
         _longjmp(root->back, 1);
     }
-    // Un thread creato dal programma: chi lo ha avviato si ferma appena legge `odrun_stop`.
-    if (!pending.status) { pending.code = code; snprintf(pending.message, sizeof pending.message, "%s", message); pending.status = status; }
-    odrun_stop = 1;
+    // Un thread creato dal programma, o prestato dal sistema: il motivo lo legge chi ha avviato il programma.
+    bool is_old = thread && thread->current && thread->generation != atomic_load(&generation);
+    pthread_mutex_lock(&code_lock);
+    if (!pending.status && !is_old) { pending.code = code; snprintf(pending.message, sizeof pending.message, "%s", message); pending.status = status; atomic_store(&has_pending, 1); }
+    pthread_mutex_unlock(&code_lock);
+    if (!is_old) odrun_stop = 1;
+    // Il thread può non essere suo: lo si restituisce, come se la funzione fosse finita.
+    if (thread && thread->current) {
+        CPU *outer = thread->current;
+        while (outer->previous) outer = outer->previous;
+        thread->current = NULL;
+        leave_program(thread);
+        odrun_unwind(outer->kept);
+    }
     for (;;) pause();
+}
+
+bool odrun_pending(odrun_result *result) {
+    if (!atomic_load(&has_pending)) return false;
+    pthread_mutex_lock(&code_lock);
+    *result = pending;
+    pthread_mutex_unlock(&code_lock);
+    return true;
+}
+
+bool odrun_finish(void) {
+    odrun_stop = 1;
+    // Due secondi bastano a chi sta eseguendo; chi aspetta dentro al sistema può non accorgersene.
+    for (int i = 0; i < 2000 && atomic_load(&running); i++) usleep(1000);
+    bool ended = !atomic_load(&running);
+    pthread_mutex_lock(&code_lock);
+    memset(&pending, 0, sizeof pending);
+    atomic_store(&has_pending, 0);
+    pthread_mutex_unlock(&code_lock);
+    atomic_fetch_add(&generation, 1);
+    atomic_store(&running, 0);
+    odrun_stop = 0;
+    return ended;
+}
+
+_Noreturn void odrun_wait(void) {
+    while (!odrun_stop) usleep(1000);
+    stop(ODRUN_CANCELLED, 0, "");
 }
 
 _Noreturn void odrun_exit(int code) { stop(ODRUN_EXITED, code, ""); }
