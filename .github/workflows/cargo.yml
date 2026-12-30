@@ -4,7 +4,7 @@ name: cargo per iOS
 on:
   push:
     branches: [wright]
-    paths: ["OnDevice/rust/build-cargo.sh", "OnDevice/rust/cargo.rs", "OnDevice/rust/host.rs", "OnDevice/rust/fetch.sh", "Packages/OnDeviceKit/Sources/OnDeviceKit/Rust/**", "Packages/OnDeviceKit/Sources/OnDeviceRun/**", "Packages/OnDeviceKit/Tests/OnDeviceKitTests/Engine/RustToolchainTests.swift", ".github/workflows/cargo.yml", ".github/workflows/cargo-test.yml"]
+    paths: ["OnDevice/rust/build-cargo.sh", "OnDevice/rust/cargo.rs", "OnDevice/rust/host.rs", "OnDevice/rust/fetch.sh", "OnDevice/rust/pack.sh", "OnDevice/rust/prova.c", "Packages/OnDeviceKit/Sources/OnDeviceKit/Rust/**", "Packages/OnDeviceKit/Sources/OnDeviceRun/**", "Packages/OnDeviceKit/Tests/OnDeviceKitTests/Engine/RustToolchainTests.swift", ".github/workflows/cargo.yml", ".github/workflows/cargo-test.yml"]
   workflow_dispatch:
 permissions: {contents: read}
 concurrency: {group: cargo, cancel-in-progress: true}
@@ -36,6 +36,16 @@ jobs:
           OnDevice/rust/fetch.sh rust
           OnDevice/rust/build-cargo.sh rust/rustc-1.101.0-src rust-pronto/cargo-mac/libcargo.dylib aarch64-apple-darwin
       - {if: steps.mac.outputs.cache-hit != 'true', uses: actions/cache/save@v4, with: {path: rust-pronto/cargo-mac, key: "${{ steps.mac.outputs.cache-primary-key }}"}}
+      # Gli stessi file che vanno nell'app, eseguiti qui: cambia solo il sistema dichiarato.
+      - {id: rustc, uses: actions/cache/restore@v4, with: {path: rust-pronto/rustc, key: "rust-rustc-${{ hashFiles('OnDevice/rust/build.sh', 'OnDevice/rust/driver.rs', 'OnDevice/rust/host.rs') }}"}}
+      - name: Prova i file del telefono
+        if: steps.rustc.outputs.cache-hit == 'true'
+        run: |
+          OnDevice/rust/pack.sh rust-pronto "$RUNNER_TEMP/telefono" macos
+          mkdir "$RUNNER_TEMP/prova"; tar -xzf "$RUNNER_TEMP/telefono/rust.tar.gz" -C "$RUNNER_TEMP/prova"
+          otool -L "$RUNNER_TEMP"/telefono/*.dylib
+          clang -g -o "$RUNNER_TEMP/prova-c" OnDevice/rust/prova.c
+          "$RUNNER_TEMP/prova-c" "$RUNNER_TEMP/telefono" "$RUNNER_TEMP/prova"
       - {uses: actions/upload-artifact@v6, with: {name: cargo-ios, path: rust-pronto/cargo, retention-days: 14}}
       - {uses: actions/upload-artifact@v6, with: {name: cargo-mac, path: rust-pronto/cargo-mac, retention-days: 14}}
 
