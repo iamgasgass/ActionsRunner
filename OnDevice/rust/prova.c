@@ -70,15 +70,18 @@ int main(int count, char **words) {
     FILE *file = fopen("bene.rs", "w"); fputs("#[derive(Debug, Clone)] pub struct A { pub n: Vec<String> }\npub fn f(a: &A) -> String { format!(\"{a:?} {}\", a.n.iter().map(|x| x.len()).sum::<usize>()) }\n", file); fclose(file);
     file = fopen("male.rs", "w"); fputs("pub fn f() -> i32 { mancante }\n", file); fclose(file);
     char root[1100]; snprintf(root, sizeof root, "--sysroot=%s/rust", words[2]);
-    Main cargo = load(words[1], "libodkcargo.dylib", "odk_cargo"), rustc = load(words[1], "libodkrustc.dylib", "odk_rustc");
+    // Prima solo rustc, così se una delle due non si carica l'altra si prova lo stesso.
+    Main rustc = load(words[1], "libodkrustc.dylib", "odk_rustc");
     int bad = 0;
-    bad += perform((Job){cargo, {"cargo", "--version"}}) != 0;
     bad += perform((Job){rustc, {"rustc", "-vV"}}) != 0;
     for (int i = 0; i < 3; i++) {
         bad += perform((Job){rustc, {"rustc", root, "--edition=2021", "--crate-type=rlib", "--target=aarch64-apple-ios", "-Copt-level=3", "bene.rs"}}) != 0;
         bad += perform((Job){rustc, {"rustc", root, "--edition=2021", "--crate-type=rlib", "male.rs"}}) != 1;
     }
     bad += access("libbene.rlib", F_OK) != 0;
+    Main cargo = load(words[1], "libodkcargo.dylib", "odk_cargo");
+    bad += perform((Job){cargo, {"cargo", "--version"}}) != 0;
+    bad += perform((Job){rustc, {"rustc", "-vV"}}) != 0;
     printf("%d errori\n", bad);
     return bad != 0;
 }

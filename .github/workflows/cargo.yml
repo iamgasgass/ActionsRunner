@@ -45,7 +45,7 @@ jobs:
           mkdir "$RUNNER_TEMP/prova"; tar -xzf "$RUNNER_TEMP/telefono/rust.tar.gz" -C "$RUNNER_TEMP/prova"
           otool -L "$RUNNER_TEMP"/telefono/*.dylib
           clang -g -o "$RUNNER_TEMP/prova-c" OnDevice/rust/prova.c
-          "$RUNNER_TEMP/prova-c" "$RUNNER_TEMP/telefono" "$RUNNER_TEMP/prova"
+          "$RUNNER_TEMP/prova-c" "$RUNNER_TEMP/telefono" "$RUNNER_TEMP/prova" 2>&1
       - {uses: actions/upload-artifact@v6, with: {name: cargo-ios, path: rust-pronto/cargo, retention-days: 14}}
       - {uses: actions/upload-artifact@v6, with: {name: cargo-mac, path: rust-pronto/cargo-mac, retention-days: 14}}
 

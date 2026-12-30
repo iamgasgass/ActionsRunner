@@ -14,7 +14,11 @@ for name in rustc cargo; do
   # Nel simulatore gira lo stesso codice: cambia solo il sistema dichiarato.
   if [ "$KIND" = iossim ]; then xcrun vtool -set-build-version iossim 17.0 27.2 -replace -output "$file" "$file"; fi
   # Per provarli sul Mac: vedi RustPhoneTests.
-  if [ "$KIND" = macos ]; then xcrun vtool -set-build-version macos 14.0 27.2 -replace -output "$file" "$file"; fi
+  if [ "$KIND" = macos ]; then
+    xcrun vtool -set-build-version macos 14.0 27.2 -replace -output "$file" "$file"
+    # cargo collega UIKit solo per scrivere la versione di iOS in `cargo version --verbose`.
+    install_name_tool -change /System/Library/Frameworks/{UIKit.framework/UIKit,AppKit.framework/AppKit} "$file"
+  fi
   install_name_tool -id "@rpath/libodk$name.dylib" "$file"
   codesign -f -s - "$file"
   # Tutto ciò che non è del sistema dovrebbe viaggiare nell'app: non deve esserci.
