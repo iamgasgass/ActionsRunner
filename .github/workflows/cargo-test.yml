@@ -1,0 +1,25 @@
+name: cargo (una prova)
+
+# Il lavoro "prova" di cargo.yml, che lo ripete se GitHub non trova un Mac libero.
+on:
+  workflow_call:
+    outputs: {started: {value: "${{ jobs.prova.outputs.started }}"}}
+permissions: {contents: read}
+
+jobs:
+  prova:
+    # Il pacchetto richiede lo Swift di Xcode 27.
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env: {DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer, RUSTUP_TOOLCHAIN: 1.101.0}
+    outputs: {started: "${{ steps.start.outputs.started }}"}
+    steps:
+      - {id: start, run: 'echo started=true >> "$GITHUB_OUTPUT"'}
+      - uses: actions/checkout@v6
+      - {uses: actions/download-artifact@v6, with: {name: cargo-mac, path: rust-pronto/cargo-mac}}
+      - name: Installa Rust
+        run: |
+          command -v rustup || { brew install rustup; echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"; export PATH="$(brew --prefix rustup)/bin:$PATH"; }
+          rustup toolchain install 1.101.0 --profile minimal --target aarch64-apple-ios --target aarch64-apple-darwin
+      - name: Prova cargo, i build script e le macro
+        run: ONDEVICE_NETWORK=1 ONDEVICE_CARGO="$PWD/rust-pronto/cargo-mac/libcargo.dylib" swift test --package-path Packages/OnDeviceKit --filter RustToolchainTests

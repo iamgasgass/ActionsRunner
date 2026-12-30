@@ -19,7 +19,7 @@ jobs:
   test:
     name: Test (pacchetto e simulatore)
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     outputs: {started: "${{ steps.start.outputs.started }}"}
@@ -84,7 +84,7 @@ jobs:
           print(max(found)[1])')
           xcrun simctl boot "$device" || true
           xcodebuild test -project "$PROJECT" -scheme "$SCHEME" -destination "id=$device" \
-            -resultBundlePath build/test.xcresult CODE_SIGN_IDENTITY=- | tee build/test.log | grep -E "error:|warning: |ONDEVICE|Test Case|Executed|\*\*"
+            -resultBundlePath build/test.xcresult -test-timeouts-enabled YES -default-test-execution-time-allowance 1200 CODE_SIGN_IDENTITY=- | tee build/test.log | grep -E "error:|warning: |ONDEVICE|Test Case|Executed|\*\*"
 
       - name: L'IPA per dispositivo si può firmare e aprire in LiveContainer
         run: python3 -I OnDevice/check-ipa.py "$RUNNER_TEMP/ondevice-output/device.ipa"
