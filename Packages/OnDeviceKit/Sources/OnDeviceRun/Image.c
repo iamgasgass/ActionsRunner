@@ -42,6 +42,9 @@ struct odrun_image {
     int codes;
     char *message;
     bool failed, is_initialized;
+    /// Le variabili globali di Swift con il loro valore di partenza, per eseguire di nuovo un programma che non si può togliere.
+    struct Global { uint8_t *place, *start; uint64_t size; } *globals;
+    uint32_t globalCount;
 };
 
 static void fail(odrun_image *image, const char *format, ...) {
@@ -275,6 +278,21 @@ static void variables(odrun_image *image) {
 
 static void *find(odrun_image *image, const char *name) { return image->resolver(name, image->context); }
 
+/// Il sistema rifiuta due classi con lo stesso nome, ma due programmi possono contenere la stessa libreria: alla seconda si cambia nome.
+/// Swift non se ne accorge, perché il nome che usa sta nella descrizione del tipo.
+static void rename_class(odrun_image *image, uint64_t *class) {
+    static _Atomic int counter;
+    void *(*look)(const char *) = find(image, "_objc_lookUpClass");
+    // isa, classe madre, due parole di cache e infine le informazioni, dove il nome è la quarta parola.
+    uint64_t *own = (uint64_t *)(class[4] & ~(uint64_t)7), *meta = class[0] ? (uint64_t *)(((uint64_t *)class[0])[4] & ~(uint64_t)7) : NULL;
+    if (!look || !own || !own[3] || !look((const char *)own[3])) return;
+    size_t size = strlen((const char *)own[3]) + 16;
+    char *name = malloc(size);
+    snprintf(name, size, "%s_%d", (const char *)own[3], atomic_fetch_add(&counter, 1) + 2);
+    own[3] = (uint64_t)name;
+    if (meta) meta[3] = (uint64_t)name;
+}
+
 static void classes(odrun_image *image) {
     size_t size;
     const char **selectors = odrun_section(image, "__objc_selrefs", &size);
@@ -298,6 +316,7 @@ static void classes(odrun_image *image) {
             bool waits = false;
             for (size_t j = 0; j < count; j++) waits |= !done[j] && list[j] == parent;
             if (done[i] || waits) continue;
+            rename_class(image, list[i]);
             if (!read(list[i], info)) { fail(image, "una classe non si può dichiarare"); free(done); return; }
             done[i] = true;
             left--;
@@ -431,6 +450,45 @@ static void initialize(void *context) {
 
 odrun_result odrun_initialize(odrun_image *image) { return odrun_protect(initialize, image); }
 
+// MARK: Programmi
+
+static bool ends(const char *name, size_t length, const char *with) { size_t size = strlen(with); return length > size && !strcmp(name + length - size, with); }
+static int by_address(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return x < y ? -1 : x > y; }
+
+/// Le variabili globali di Swift (`…vp`, `…vpZ`) e i segni che dicono se hanno già un valore (`…_Wz`). Le altre parti dei dati sono
+/// del sistema di Swift, che non deve vederle cambiare.
+static void remember(odrun_image *image) {
+    static const char *const places[] = {"__data", "__bss", "__common"};
+    uint64_t *all = malloc((image->symbolCount + 1) * 8);
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < image->symbolCount; i++) if (!(image->symbols[i].type & 0xE0) && (image->symbols[i].type & 0x0E) == 0x0E) all[count++] = image->symbols[i].value;
+    qsort(all, count, 8, by_address);
+    for (uint32_t i = 0; i < image->symbolCount; i++) {
+        const Symbol *symbol = &image->symbols[i];
+        if (symbol->type & 0xE0 || (symbol->type & 0x0E) != 0x0E || symbol->name >= image->namesSize) continue;
+        const char *name = image->names + symbol->name;
+        size_t length = strlen(name);
+        if (strncmp(name, "_$s", 3) || !(ends(name, length, "vp") || ends(name, length, "vpZ") || ends(name, length, "_Wz"))) continue;
+        for (int p = 0; p < 3; p++) {
+            const Section *found = section(image, places[p]);
+            if (!found || symbol->value < found->address || symbol->value >= found->address + found->size) continue;
+            // Arriva fino al simbolo che segue.
+            uint32_t low = 0, high = count;
+            while (low < high) { uint32_t middle = (low + high) / 2; if (all[middle] > symbol->value) high = middle; else low = middle + 1; }
+            uint64_t end = found->address + found->size;
+            if (low < count && all[low] < end) end = all[low];
+            uint8_t *place = at(image, symbol->value, end - symbol->value);
+            if (!place) break;
+            if (!(image->globalCount & 63)) image->globals = realloc(image->globals, (image->globalCount + 64) * sizeof *image->globals);
+            struct Global global = {place, malloc(end - symbol->value), end - symbol->value};
+            memcpy(global.start, place, global.size);
+            image->globals[image->globalCount++] = global;
+            break;
+        }
+    }
+    free(all);
+}
+
 typedef struct { odrun_image *image; int argc; char **argv, **environment; odrun_result result; _Atomic int is_done, users; } Run;
 
 static void leave(Run *run) { if (atomic_fetch_sub(&run->users, 1) == 1) free(run); }
@@ -460,7 +518,8 @@ odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environ
         odrun_result started = odrun_initialize(image);
         if (started.status != ODRUN_DONE) { free(run); return started; }
         image->is_initialized = true;
-    }
+        remember(image);
+    } else for (uint32_t i = 0; i < image->globalCount; i++) memcpy(image->globals[i].place, image->globals[i].start, image->globals[i].size);
     pthread_t thread;
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -487,6 +546,8 @@ static void release(odrun_image *image) {
     for (int i = 0; i < image->codes; i++) odrun_remove_code(image->code[i]);
     if (image->templateSize) pthread_key_delete(image->key);
     munmap(image->memory, image->length);
+    for (uint32_t i = 0; i < image->globalCount; i++) free(image->globals[i].start);
+    free(image->globals);
     free(image->message);
     free((void *)image->file);
     free(image);

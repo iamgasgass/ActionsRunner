@@ -213,13 +213,10 @@ private let swiftFile = "public let x = 1\n"
         #expect(manifest.target(named: "K")?.usesPlugins == false && manifest.target(named: "G")?.usesPlugins == true)
     }
 
-    @Test func rejectsUnsafeFlagsAndInteropAndBuildToolPlugins() {
+    @Test func rejectsUnsafeFlags() {
         let unsafe = rejection(#"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K", swiftSettings: [.unsafeFlags(["-O"])])])"#,
                                files: ["Sources/K/k.swift": swiftFile], products: ["K"])
         #expect(unsafe?.reason.contains("unsafeFlags") == true)
-        let plugin = rejection(#"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K", plugins: [.plugin(name: "Gen")])])"#,
-                               files: ["Sources/K/k.swift": swiftFile], products: ["K"])
-        #expect(plugin?.reason.contains("plugin") == true)
     }
 
     @Test func aTargetWithNoSwiftFilesIsRejected() {

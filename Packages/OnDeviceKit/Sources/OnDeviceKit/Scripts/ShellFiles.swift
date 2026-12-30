@@ -31,6 +31,10 @@ final class ShellFiles {
     var temporaryFolder: URL { temporary }
     /// Vero dentro a un programma Python: chi viene avviato da lì lavora sulla stessa copia e sullo stesso thread.
     private(set) var isDirect = false
+    /// Vero per i plugin: leggono i file dove sono e scrivono solo nella loro cartella, quindi ai programmi non serve una copia.
+    var isInPlace = false
+    /// Altre cartelle che si possono leggere, come quelle degli strumenti di un plugin.
+    var readable: [URL] = []
 
     private enum Place { case project(String), direct(URL), outside }
 
@@ -75,8 +79,12 @@ final class ShellFiles {
         switch place(url) {
         case .project(let path): versions(path).first
         case .direct(let url): fm.fileExists(atPath: url.path) ? url : nil
-        case .outside: nil
+        case .outside: readable(url)
         }
+    }
+
+    private func readable(_ url: URL) -> URL? {
+        readable.contains { ProjectPaths.isInside(url, root: $0) } && fm.fileExists(atPath: url.path) ? url : nil
     }
 
     func exists(_ url: URL) -> Bool { locate(url) != nil }
@@ -90,7 +98,7 @@ final class ShellFiles {
     func list(_ url: URL) -> [String] {
         switch place(url) {
         case .direct(let url): return ((try? fm.contentsOfDirectory(atPath: url.path)) ?? []).sorted()
-        case .outside: return []
+        case .outside: return readable(url).flatMap { try? fm.contentsOfDirectory(atPath: $0.path) }?.sorted() ?? []
         case .project(let path):
             guard let first = versions(path).first, ProjectPaths.isDirectory(first) else { return [] }
             var names = Set<String>()

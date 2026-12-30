@@ -136,16 +136,9 @@ final class MacroHost: @unchecked Sendable {
         return nil
     }
 
-    private static let stops: [String: UnsafeMutableRawPointer] = {
-        let exit: @convention(c) (Int32) -> Void = { odrun_exit($0) }
-        let abort: @convention(c) () -> Void = { odrun_trap("si è fermata da sola") }
-        let end = unsafeBitCast(exit, to: UnsafeMutableRawPointer.self)
-        return ["_exit": end, "__exit": end, "__Exit": end, "_quick_exit": end, "_abort": unsafeBitCast(abort, to: UnsafeMutableRawPointer.self)]
-    }()
-
     private func address(of symbol: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
         // La macro non deve chiudere l'app.
-        if let stop = Self.stops[String(cString: symbol)] { return stop }
+        if let stop = ProgramSymbols.stops[String(cString: symbol)] { return stop }
         // Nei file i nomi hanno un trattino basso in più.
         let name = symbol.pointee == CChar(UInt8(ascii: "_")) ? symbol + 1 : symbol
         for handle in handles { if let found = dlsym(handle, name) { return found } }
@@ -153,24 +146,22 @@ final class MacroHost: @unchecked Sendable {
     }
 
     /// Ogni espansione ha un thread suo: se il codice si ferma a metà, con lui finisce anche ciò che il sistema di Swift stava tenendo in sospeso.
-    static func run(limit: Double, _ body: () -> Void) -> odrun_result {
-        withoutActuallyEscaping(body) { body in
-            let job = Job(body)
-            let done = job.done
-            let thread = Thread {
-                job.result = odrun_protect({ Unmanaged<Job>.fromOpaque($0!).takeUnretainedValue().body() }, Unmanaged.passUnretained(job).toOpaque())
-                done.signal()
-            }
-            thread.stackSize = 16 << 20
-            thread.qualityOfService = .userInitiated
-            thread.start()
-            if done.wait(timeout: .now() + limit) == .timedOut {
-                odrun_stop = 1
-                done.wait()
-                odrun_stop = 0
-            }
-            return job.result
+    static func run(limit: Double, _ body: @escaping () -> Void) -> odrun_result {
+        // Se il codice si ferma a metà nessuno restituisce ciò che teneva in uso, e quindi `body` può restare in memoria.
+        let job = Job(body), done = job.done
+        let thread = Thread {
+            job.result = odrun_protect({ Unmanaged<Job>.fromOpaque($0!).takeUnretainedValue().body() }, Unmanaged.passUnretained(job).toOpaque())
+            done.signal()
         }
+        thread.stackSize = 16 << 20
+        thread.qualityOfService = .userInitiated
+        thread.start()
+        if done.wait(timeout: .now() + limit) == .timedOut {
+            odrun_stop = 1
+            done.wait()
+            odrun_stop = 0
+        }
+        return job.result
     }
 
     private final class Job: @unchecked Sendable {

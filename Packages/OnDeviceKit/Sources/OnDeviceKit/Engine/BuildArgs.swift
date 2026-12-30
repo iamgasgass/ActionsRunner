@@ -139,8 +139,9 @@ public enum BuildArgs {
             guard let modules = env.macroModules else { throw MacroFile.missing }
             args += ["-I", modules]
         }
+        if let name = compile.packageName { args += ["-package-name", name] }
         if let name = compile.abiName { args += ["-module-abi-name", name] }
-        args += ["-parse-as-library", optimize ? "-O" : "-Onone", "-swift-version", String(compile.swiftVersion)]
+        args += (compile.isScript ? [] : ["-parse-as-library"]) + [optimize ? "-O" : "-Onone", "-swift-version", String(compile.swiftVersion)]
         args += compile.importPaths.flatMap { ["-I", $0] }
         // I pacchetti possono usare le macro di Apple (@Observable, #Preview): servono gli stessi plugin dell'app.
         args += compile.settings + plugins(env, macros: compile.usesMacros)
@@ -175,10 +176,10 @@ public enum BuildArgs {
     }
 
     /// La libreria di una macro. La mette in memoria l'app e non il sistema: i simboli si cercano allora, senza dire dove stanno.
-    static func linkMacro(objects: [String], output: String, frameworks: [String], libraries: [String], env: BuildEnvironment) -> [String] {
+    static func linkMacro(objects: [String], output: String, isProgram: Bool = false, frameworks: [String], libraries: [String], env: BuildEnvironment) -> [String] {
         let env = env.host
-        return ["-dylib", "-arch", "arm64", "-platform_version", env.linkPlatform, env.minOS, env.sdkVersion, "-syslibroot", env.sdk, "-L\(env.sdk)/usr/lib/swift",
-                "-undefined", "dynamic_lookup", "-install_name", "@rpath/macro.dylib"]
+        return (isProgram ? [] : ["-dylib", "-install_name", "@rpath/macro.dylib"]) + ["-arch", "arm64", "-platform_version", env.linkPlatform, env.minOS, env.sdkVersion, "-syslibroot", env.sdk, "-L\(env.sdk)/usr/lib/swift",
+                "-undefined", "dynamic_lookup"]
             + objects + frameworks.flatMap { ["-framework", $0] } + libraries.map { "-l\($0)" } + ["-lSystem", env.clangRuntime, "-fixup_chains", "-o", output]
     }
 

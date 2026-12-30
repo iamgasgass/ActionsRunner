@@ -39,6 +39,10 @@ public struct PackageModuleCompile: Equatable, Sendable {
     var isHost = false
     /// Il nome dei tipi dentro ai binari, quando è diverso da quello nel codice.
     var abiName: String?
+    /// Il pacchetto, per ciò che i suoi moduli mostrano solo tra loro (`package`).
+    var packageName: String?
+    /// Il codice è una serie di istruzioni da eseguire dall'inizio.
+    var isScript = false
     /// Il compilatore deve chiedere all'app di eseguire delle macro.
     var usesMacros = false
 

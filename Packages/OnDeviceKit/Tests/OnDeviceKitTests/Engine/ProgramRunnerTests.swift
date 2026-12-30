@@ -1,0 +1,145 @@
+#if os(macOS) && arch(arm64)
+import Foundation
+import Testing
+@testable import OnDeviceKit
+
+/// Programmi veri, compilati con Xcode e letti da OnDeviceRun come sul telefono.
+@Suite(.serialized) struct ProgramRunnerTests {
+    private struct Failure: Error, CustomStringConvertible { let description: String }
+
+    private func run(_ arguments: String...) throws {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["xcrun"] + arguments
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw Failure(description: "\(arguments.joined(separator: " "))\n\(output)") }
+    }
+    private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self) }
+
+    @Test func swiftProgram() throws {
+        let work = try makeScratchDirectory(), source = work.appendingPathComponent("main.swift"), program = work.appendingPathComponent("prova")
+        try #"""
+        import Foundation
+        class Base: NSObject { var nome: String { "base" } }
+        final class Figlia: Base { override var nome: String { "figlia" } }
+        struct Voce: Codable { let nome: String; var numeri: [Int] }
+        enum Conto { static var volte = 0; static let elenco: [String] = { volte += 1; return ["x"] }() }
+        enum Guasto: Error { case rotto }
+        actor Somma { var totale = 0; func piu(_ n: Int) { totale += n } }
+        var parole = CommandLine.arguments.dropFirst().map { $0 }
+        switch parole.first {
+        case "json":
+            let voce = Voce(nome: "è", numeri: Array(1...4))
+            let testo = String(decoding: try JSONEncoder().encode(voce), as: UTF8.self), letta = try JSONDecoder().decode(Voce.self, from: Data(testo.utf8))
+            print(letta.numeri.reduce(0, +), letta.nome, Figlia().nome, ProcessInfo.processInfo.environment["PROVA"] ?? "-", FileManager.default.currentDirectoryPath.hasSuffix("cartella"))
+            print(String(format: "%.2f %@", 1.5, "fine"), [3, 1, 2].sorted(), "a-b".split(separator: "-"))
+        case "stato": _ = Conto.elenco; Conto.volte += 1; print(Conto.volte)
+        case "copia":
+            let dati = FileHandle.standardInput.readDataToEndOfFile()
+            FileHandle.standardOutput.write(Data(dati.reversed()))
+            FileHandle.standardError.write(Data("letti \(dati.count)".utf8))
+        case "attende":
+            let somma = Somma()
+            await withTaskGroup(of: Void.self) { gruppo in for n in 1...20 { gruppo.addTask { try? await Task.sleep(for: .milliseconds(1)); await somma.piu(n) } } }
+            print(await somma.totale)
+        case "errore": do { throw Guasto.rotto } catch { print("preso", error) }; exit(3)
+        case "rotto": let vuoto: [Int] = []; print(vuoto[parole.count])
+        default: print("niente")
+        }
+        """#.write(to: source, atomically: true, encoding: .utf8)
+        try run("swiftc", "-O", "-swift-version", "5", "-target", "arm64-apple-macos14.0", source.path, "-o", program.path)
+        let folder = work.appendingPathComponent("cartella")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func start(_ words: [String], input: String = "") throws -> ProgramRunner.Outcome {
+            let begin = Date()
+            defer { print("ONDEVICE programma: \(words) in \(Date().timeIntervalSince(begin)) secondi") }
+            return try ProgramRunner.run(program, arguments: words, environment: ["PROVA": "sì"], folder: folder, input: Data(input.utf8), scratch: work)
+        }
+        let json = try start(["json"])
+        #expect(text(json.output) == "10 è figlia sì true\n1.50 fine [1, 2, 3] [\"a\", \"b\"]\n" && json.code == 0, "\(text(json.output)) \(text(json.error))")
+        // Il programma resta in memoria, ma riparte ogni volta da zero.
+        for _ in 0..<3 { #expect(text(try start(["stato"]).output) == "2\n") }
+        let copy = try start(["copia"], input: "abc")
+        #expect(text(copy.output) == "cba" && text(copy.error) == "letti 3")
+        #expect(text(try start(["copia"], input: "de").output) == "ed")
+        #expect(text(try start(["attende"]).output) == "210\n")
+        let failed = try start(["errore"])
+        #expect(failed.code == 3 && text(failed.output) == "preso rotto\n")
+        let broken = try start(["rotto"])
+        #expect(broken.code == 134 && text(broken.error).contains("si è fermato con un errore"), "\(text(broken.error))")
+        #expect(text(try start([]).output) == "niente\n")
+        #expect(FileManager.default.currentDirectoryPath != folder.path && ProcessInfo.processInfo.environment["PROVA"] == nil && !CommandLine.arguments.contains(program.path))
+    }
+
+    /// Dalla shell, su una copia del progetto: ciò che il programma scrive si vede, ma i sorgenti dell'utente non cambiano.
+    @Test func programsStartedByScripts() throws {
+        let root = try makePackageTree(["dati/a.txt": "uno", "strumenti/gen.cpp": #"""
+        #include <fstream>
+        #include <iostream>
+        #include <map>
+        #include <string>
+        #include <unistd.h>
+        int main(int n, char **parole) {
+            std::ifstream ingresso(parole[1]); std::string riga; std::getline(ingresso, riga);
+            std::map<std::string, int> conto; for (char c : riga) conto[std::string(1, c)]++;
+            std::ofstream(parole[2]) << riga << conto.size();
+            try { throw std::string("lanciata"); } catch (const std::string &s) { std::cout << s << std::endl; }
+            if (n > 3) { execl("/bin/ls", "ls", nullptr); }
+            return 0;
+        }
+        """#]), work = try makeScratchDirectory()
+        try run("clang++", "-std=c++17", "-O2", "-target", "arm64-apple-macos13.0", root.appendingPathComponent("strumenti/gen.cpp").path, "-o", root.appendingPathComponent("strumenti/gen").path)
+        let shadow = work.appendingPathComponent("s"), temporary = work.appendingPathComponent("t")
+        for url in [shadow, temporary] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        let files = ShellFiles(root: root, shadow: shadow, writable: [], temporary: temporary), output = ShellOutput(), error = ShellOutput()
+        let shell = ShellInterpreter(files: files, folder: root, environment: ["PATH": "/usr/bin:/bin"]), streams = ShellStreams(input: ShellInput(), output: output, error: error)
+        let code = try shell.run(try ShellParser.parse("strumenti/gen dati/a.txt \"$PWD/dati/b.txt\" && cat dati/b.txt"), streams: streams)
+        #expect(code == 0 && text(output.data) == "lanciata\nuno3", "\(text(output.data)) \(text(error.data))")
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("dati/b.txt").path))
+        #expect(throws: ShellUnsupported.self) { try shell.run(try ShellParser.parse("strumenti/gen dati/a.txt dati/c.txt altro"), streams: streams) }
+    }
+
+    /// Un plugin come lo compila il motore, che parla con l'app attraverso `PackagePlugin`.
+    @Test func buildToolPlugin() throws {
+        let work = try makeScratchDirectory(), api = work.appendingPathComponent("PackagePlugin.swift"), plugin = work.appendingPathComponent("P.swift"), program = work.appendingPathComponent("P")
+        try PluginAPI.source.write(to: api, atomically: true, encoding: .utf8)
+        try #"""
+        import PackagePlugin
+        @main struct P: BuildToolPlugin {
+            func createBuildCommands(context: PluginContext, target: Target) async throws -> [Command] {
+                guard let target = target as? SourceModuleTarget else { return [] }
+                Diagnostics.remark("qui")
+                return try target.sourceFiles(withSuffix: ".yaml").map { file in
+                    let uscita = context.pluginWorkDirectory.appending("\(file.path.stem).swift")
+                    return .buildCommand(displayName: file.path.lastComponent, executable: try context.tool(named: "gen").path, arguments: [file.path, uscita], inputFiles: [file.path], outputFiles: [uscita])
+                }
+            }
+        }
+        """#.write(to: plugin, atomically: true, encoding: .utf8)
+        let common = ["swiftc", "-swift-version", "5", "-parse-as-library", "-O", "-wmo", "-target", "arm64-apple-macos14.0", "-I", work.path]
+        func swift(_ words: String...) throws { let all = common + words; try run("sh", "-c", all.map { "'\($0)'" }.joined(separator: " ")) }
+        try swift("-c", api.path, "-module-name", "PackagePlugin", "-emit-module", "-emit-module-path", work.appendingPathComponent("PackagePlugin.swiftmodule").path, "-o", work.appendingPathComponent("A.o").path)
+        try swift(plugin.path, work.appendingPathComponent("A.o").path, "-module-name", "P", "-o", program.path)
+        var input = PluginInput()
+        input.targets = [.init(id: "p/T", name: "T", directory: "/p/T", type: "swift", kind: "generic", moduleName: "T", files: [.init(path: "/p/T/a.yaml", type: "unknown"), .init(path: "/p/T/a.swift", type: "source")])]
+        input.packages = [.init(id: "p", name: "P", directory: "/p", version: [5, 9, 0], tag: nil, commit: nil, url: nil, dependencies: [], products: [], targets: ["p/T"])]
+        (input.package, input.target, input.work, input.tools) = ("p", "p/T", "/w", ["gen": "/bin/gen"])
+        let request = work.appendingPathComponent("in.json"), answer = work.appendingPathComponent("out.json")
+        try JSONEncoder().encode(input).write(to: request)
+        for _ in 0..<2 {
+            try? FileManager.default.removeItem(at: answer)
+            let result = try ProgramRunner.run(program, arguments: [request.path, answer.path], environment: [:], folder: work, scratch: work)
+            #expect(result.code == 0 && text(result.error) == "note: qui\n", "\(text(result.error))")
+            let command = try #require(try JSONDecoder().decode(PluginOutput.self, from: Data(contentsOf: answer)).commands.first)
+            #expect(command.title == "a.yaml" && command.arguments == ["/p/T/a.yaml", "/w/a.swift"] && command.outputs == ["/w/a.swift"] && command.executable == "/bin/gen")
+        }
+        input.target = "p/Manca"
+        try JSONEncoder().encode(input).write(to: request)
+        #expect(try ProgramRunner.run(program, arguments: [request.path, answer.path], environment: [:], folder: work, scratch: work).code == 1)
+    }
+}
+#endif

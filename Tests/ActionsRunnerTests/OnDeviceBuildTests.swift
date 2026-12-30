@@ -53,6 +53,8 @@ final class OnDeviceBuildTests: XCTestCase {
             path: Pacchetti/Veloce
           Magie:
             path: Pacchetti/Magie
+          Penna:
+            path: Pacchetti/Penna
           Algorithms:
             url: https://github.com/apple/swift-algorithms
             from: 1.2.0
@@ -103,6 +105,11 @@ final class OnDeviceBuildTests: XCTestCase {
               - package: Locale
               - package: Veloce
               - package: Magie
+              - package: Penna
+                product: Libro
+            buildToolPlugins:
+              - plugin: PennaPlugin
+                package: Penna
               - package: Algorithms
           Nucleo:
             type: framework
@@ -145,6 +152,7 @@ final class OnDeviceBuildTests: XCTestCase {
         import Algorithms
         import CoreData
         import CoreML
+        import Libro
         import Locale
         import Magie
         import Metal
@@ -235,6 +243,8 @@ final class OnDeviceBuildTests: XCTestCase {
                     verifica(libreria.map { Set($0.functionNames) } == ["raddoppia_gpu", "somma_gpu"], "Metal: \\(libreria?.functionNames ?? [])")
                 }
                 verifica(#raddoppia(21) == 42 && Scheda.nomi == ["titolo", "pagine"] && quattro == 4, "macro di un pacchetto")
+                verifica(Libro.capitoli == ["uno", "due"] && Libro.stampa == "DUE" && Libro.titolo() == "scritto dal plugin", "plugin di un pacchetto")
+                verifica(Appunti.note == ["blu"], "plugin del progetto")
                 verifica(Array([1, 2, 3].adjacentPairs()).count == 2, "algorithms")
                 verifica(Bundle.main.url(forResource: "dati", withExtension: "json") != nil, "dati")
                 let widget = Bundle.main.builtInPlugInsURL.flatMap { Bundle(url: $0.appending(path: "Widget.appex")) }
@@ -289,6 +299,86 @@ final class OnDeviceBuildTests: XCTestCase {
             }
         }
         @main struct Plugin: CompilerPlugin { let providingMacros: [Macro.Type] = [Raddoppia.self, Nomi.self] }
+        """)
+        // Un plugin compilato ed eseguito qui, con uno strumento in Swift e uno in C.
+        try write("App/Appunti.penna", "note: blu\n")
+        try write("Pacchetti/Penna/Package.swift", """
+        // swift-tools-version: 5.9
+        import PackageDescription
+        let package = Package(name: "Penna", products: [.library(name: "Libro", targets: ["Libro"]), .plugin(name: "PennaPlugin", targets: ["PennaPlugin"])], targets: [
+            .target(name: "Libro", plugins: ["PennaPlugin"]),
+            .plugin(name: "PennaPlugin", capability: .buildTool(), dependencies: ["penna", "maiuscolo"]),
+            .executableTarget(name: "penna", dependencies: ["Regole"]), .target(name: "Regole"), .executableTarget(name: "maiuscolo"),
+        ])
+        """)
+        try write("Pacchetti/Penna/Sources/Libro/Libro.swift", """
+        import Foundation
+        public extension Libro { static func titolo() -> String { Bundle.module.url(forResource: "Libro", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "manca" } }
+        """)
+        try write("Pacchetti/Penna/Sources/Libro/Libro.penna", "capitoli: uno due\n")
+        try write("Pacchetti/Penna/Sources/Regole/Regole.swift", """
+        import Foundation
+        public struct Riga: Codable { public let nome: String; public let valori: [String] }
+        public func leggi(_ testo: String) throws -> [Riga] {
+            try testo.split(separator: "\\n").map { riga in
+                let parti = riga.split(separator: ":")
+                guard parti.count == 2 else { throw CocoaError(.formatting) }
+                return Riga(nome: String(parti[0]), valori: parti[1].split(separator: " ").map(String.init))
+            }
+        }
+        """)
+        try write("Pacchetti/Penna/Sources/penna/Penna.swift", """
+        import Foundation
+        import Regole
+        @main struct Penna {
+            static func main() async throws {
+                let parole = CommandLine.arguments, righe = try leggi(String(contentsOfFile: parole[1], encoding: .utf8)), nome = URL(fileURLWithPath: parole[1]).deletingPathExtension().lastPathComponent
+                try await Task.sleep(for: .milliseconds(5))
+                let copia = try JSONDecoder().decode([Riga].self, from: JSONEncoder().encode(righe))
+                let testo = "public enum \\(nome) {\\n" + copia.map { "    public static let \\($0.nome) = \\($0.valori)\\n" }.joined() + "}\\n"
+                try testo.write(toFile: parole[2], atomically: true, encoding: .utf8)
+                if parole.count > 3 { try "scritto dal plugin".write(toFile: parole[3], atomically: true, encoding: .utf8) }
+            }
+        }
+        """)
+        try write("Pacchetti/Penna/Sources/maiuscolo/main.c", """
+        #include <ctype.h>
+        #include <stdio.h>
+        int main(int n, char **parole) {
+            FILE *uscita = fopen(parole[1], "w");
+            if (!uscita) return 1;
+            fprintf(uscita, "extension %s { public static let stampa = \\"", parole[2]);
+            for (char *c = parole[3]; *c; c++) fputc(toupper(*c), uscita);
+            fputs("\\" }\\n", uscita);
+            return fclose(uscita);
+        }
+        """)
+        try write("Pacchetti/Penna/Plugins/PennaPlugin/Plugin.swift", """
+        import Foundation
+        import PackagePlugin
+        @main struct PennaPlugin: BuildToolPlugin {
+            func createBuildCommands(context: PluginContext, target: any Target) async throws -> [Command] {
+                guard let target = target as? SourceModuleTarget else { return [] }
+                let prefisso = context.pluginWorkDirectory.appending("Prefisso")
+                return try comandi(target.sourceFiles(withSuffix: ".penna"), cartella: context.pluginWorkDirectory, penna: context.tool(named: "penna").path, risorsa: true) + [
+                    .prebuildCommand(displayName: "Maiuscole", executable: try context.tool(named: "maiuscolo").path, arguments: [prefisso.appending("Stampa.swift"), target.name, "due"], outputFilesDirectory: prefisso),
+                ]
+            }
+            func comandi(_ file: FileList, cartella: Path, penna: Path, risorsa: Bool) -> [Command] {
+                file.filter { $0.path.extension == "penna" }.map { file in
+                    let uscite = [cartella.appending("\\(file.path.stem).generato.swift")] + (risorsa ? [cartella.appending("\\(file.path.stem).txt")] : [])
+                    return .buildCommand(displayName: "Scrivo \\(file.path.stem)", executable: penna, arguments: [file.path] + uscite, inputFiles: [file.path], outputFiles: uscite)
+                }
+            }
+        }
+        #if canImport(XcodeProjectPlugin)
+        import XcodeProjectPlugin
+        extension PennaPlugin: XcodeBuildToolPlugin {
+            func createBuildCommands(context: XcodePluginContext, target: XcodeTarget) throws -> [Command] {
+                try comandi(target.inputFiles, cartella: context.pluginWorkDirectory, penna: context.tool(named: "penna").path, risorsa: false)
+            }
+        }
+        #endif
         """)
         try write("Strumenti/raddoppia.py", "def doppio(x): return x * 2\n")
         try write("Strumenti/genera.py", """

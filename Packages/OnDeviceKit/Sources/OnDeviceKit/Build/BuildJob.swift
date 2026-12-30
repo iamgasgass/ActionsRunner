@@ -3,7 +3,7 @@ import Foundation
 /// Lo stato della compilazione di un'app o di una sua estensione. I passi vanno chiamati nell'ordine usato da `ProjectBuilder`.
 struct BuildJob {
     private struct Module {
-        let target: ProjectTarget
+        var target: ProjectTarget
         let sourceRoot: URL
         var options: SwiftModuleOptions
         var catalogs: [AssetCatalog] = []
@@ -65,7 +65,7 @@ struct BuildJob {
             let files = used.flatMap(\.missing).map { ProjectPaths.relative($0, to: project.root) }
             guard files.isEmpty else { throw BuildFailure.missingFiles(files.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }) }
             // Degli script si è già detto, uno per uno.
-            for gap in (request.original ?? project).gaps(for: app.name, binaries: request.binaries, prepared: request.prepared) where gap.kind != .scripts || !targets.allSatisfy(\.plugins.isEmpty) {
+            for gap in (request.original ?? project).gaps(for: app.name, binaries: request.binaries, prepared: request.prepared) where gap.kind != .scripts {
                 warn(gap.isOutdated ? "Cambiato dopo la preparazione su GitHub: \(gap.message)." : "Non incluso nell'app: \(gap.message). Preparalo su GitHub per averlo.")
             }
         }
@@ -126,10 +126,11 @@ struct BuildJob {
     // MARK: Pacchetti
 
     mutating func buildPackages(_ source: any PackageSource) async throws {
-        let products = modules.flatMap(\.target.products).reduce(into: [ProjectTarget.Product]()) { if !$0.contains($1) { $0.append($1) } }
+        let plugins = modules.flatMap(\.target.plugins)
+        let products = (modules.flatMap(\.target.products) + plugins).reduce(into: [ProjectTarget.Product]()) { if !$0.contains($1) { $0.append($1) } }
         guard !products.isEmpty else { return }
         report(.stage(.packages))
-        let imports = modules.reduce(into: Set<String>()) { $0.formUnion($1.target.imports) }
+        var imports = modules.reduce(into: Set<String>()) { $0.formUnion($1.target.imports) }
         // Dagli header di Objective-C non si ricava con certezza quali moduli servono: si compilano tutti i prodotti del target.
         let native = Set(modules.filter { !$0.target.files.native.isEmpty }.flatMap(\.target.products).map(\.name))
         let report = report
@@ -145,11 +146,6 @@ struct BuildJob {
         try Task.checkCancellation()
         do {
             let artifacts = BinaryArtifacts(root: folders.packages.appendingPathComponent(".binaries", isDirectory: true), source: source)
-            var binaries: [PackageBuildPlan.BinaryTarget: ResolvedBinary] = [:]
-            for item in try PackageBuildPlan.binaryTargets(imports: imports, products: native, packages: inputs) {
-                let url = try await artifacts.locate(item.target, package: item.package.directory) { report(.log("Scarico il framework \(item.target.name)…")) }
-                binaries[item.key] = try ResolvedBinary(url, platform: request.platform)
-            }
             let sdk = URL(fileURLWithPath: env.sdk), platform = request.platform, folder = folders.packageProducts, minOS = env.minOS
             let convert: PackageBuildPlan.Convert = { target, package, key in
                 let output = try ResourceCompiler.compile(package: target.compiled, root: package, module: target.target.moduleName, hasSwift: target.kind == .swift,
@@ -158,10 +154,49 @@ struct BuildJob {
                 for warning in output.warnings { report(.warning("\(target.target.name): \(warning)")) }
                 return output
             }
-            packages = try PackageBuildPlan.make(imports: imports, products: native, packages: inputs, binaries: binaries, env: env.packageBuild, cacheRoot: folders.packageProducts, convert: convert)
+            let names = Set(plugins.map(\.name))
+            var graph = try PackageBuildPlan.graph(imports: imports, products: native, plugins: names, packages: inputs), generated: [PackageBuildPlan.Node: PackageBuildPlan.Generated] = [:]
+            if let first = graph {
+                // I plugin scrivono dei sorgenti: vengono prima di tutto.
+                var used: [Int: [PackageBuildPlan.Node]] = [:]
+                for index in modules.indices {
+                    used[index] = try modules[index].target.plugins.map { item in
+                        guard let node = PackageBuildPlan.plugin(named: item.name, package: item.package, in: first) else { throw OnDeviceError("Nessun pacchetto del progetto fornisce il plugin \(item.name).") }
+                        return node
+                    }
+                }
+                let build: (PackageBuildPlan) throws -> Void = { [self] plan in try self.build(plan) }
+                var stage = PluginStage(graph: first, project: request.project, env: env.packageBuild, cacheRoot: folders.packageProducts, work: work.appendingPathComponent("plugins", isDirectory: true),
+                                        artifacts: artifacts, convert: convert, report: report, build: build)
+                try await stage.run(try PackageBuildPlan.pluginTasks(first, plugins: used.sorted { $0.key < $1.key }.flatMap(\.value)))
+                for (index, nodes) in used.sorted(by: { $0.key < $1.key }) {
+                    for node in nodes {
+                        let files = try await stage.run(node, on: modules[index].target)
+                        for file in files.sources + files.resources { modules[index].target.files.add(file, root: file.deletingLastPathComponent()) }
+                    }
+                }
+                // Ciò che è stato scritto può usare altri pacchetti.
+                let all = modules.reduce(into: Set<String>()) { $0.formUnion($1.target.imports) }
+                if all != imports {
+                    imports = all
+                    graph = try PackageBuildPlan.graph(imports: imports, products: native, plugins: names, packages: inputs)
+                    if let graph { stage.graph = graph; try await stage.run(try PackageBuildPlan.pluginTasks(graph, plugins: [])) }
+                }
+                generated = stage.generated
+            }
+            var binaries: [PackageBuildPlan.BinaryTarget: ResolvedBinary] = [:]
+            for item in try PackageBuildPlan.binaryTargets(imports: imports, products: native, packages: inputs) {
+                let url = try await artifacts.locate(item.target, package: item.package.directory) { report(.log("Scarico il framework \(item.target.name)…")) }
+                binaries[item.key] = try ResolvedBinary(url, platform: request.platform)
+            }
+            if let graph { packages = try PackageBuildPlan.make(graph, generated: generated, binaries: binaries, env: env.packageBuild, cacheRoot: folders.packageProducts, convert: convert) }
         }
         catch let error as MessageDescribing { throw OnDeviceError(LocalPackages.clean(error.messageText())) }
+        try build(packages)
+    }
 
+    /// Compila i moduli dei pacchetti che non sono già pronti.
+    private func build(_ packages: PackageBuildPlan) throws {
         // I pacchetti si compilano ottimizzati anche in Debug: restano in cache e il codice generico è molto più veloce.
         let env = env!, tools = tools, folders = folders, app = app.name, threads = tools.threads
         let runner = PackageBuildRunner(moduleArguments: { try BuildArgs.package($0, env: env, optimize: true, threads: threads) }, compile: { step, arguments in
@@ -177,11 +212,11 @@ struct BuildJob {
             } catch let error as NativeCompiler.Failure { return PackageCompileOutput(exitCode: error.exitCode, log: error.log) }
         }, linkMacro: { step, objects in
             let modules = step.linked + [step]
-            let result = tools.link(BuildArgs.linkMacro(objects: objects, output: step.macroFile.path, frameworks: unique(modules.flatMap(\.linker.frameworks)),
+            let result = tools.link(BuildArgs.linkMacro(objects: objects, output: (step.programFile ?? step.macroFile).path, isProgram: step.program != nil, frameworks: unique(modules.flatMap(\.linker.frameworks)),
                                                         libraries: unique(modules.flatMap(\.linker.libraries) + (PackageBuildPlan(steps: modules).hasCxx ? ["c++"] : [])), env: env), label: step.module)
             return PackageCompileOutput(exitCode: result.exitCode, log: result.log)
         })
-        if packages.steps.contains(where: { $0.kind == .macro }) {
+        if packages.steps.contains(where: { $0.kind == .macro || ($0.program != nil && $0.usesSyntax) }) {
             guard let gate = env.macroGate else { throw MacroFile.missing }
             try MacroHost.shared.prepare(gate: gate, server: env.pluginServerPath, libraries: env.pluginPath)
         }

@@ -102,18 +102,7 @@ enum PythonTool {
         try fm.createDirectory(at: base, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: base) }
         // Un programma avviato da un altro programma lavora già su una copia.
-        let isDirect = shell.files.isDirect, original = shell.files.root.path, copy = isDirect ? shell.files.root : base.resolvingSymlinksInPath().appendingPathComponent("progetto/\(shell.files.root.lastPathComponent)", isDirectory: true)
-        let before = isDirect ? [:] : try shell.files.materialize(in: copy)
-        let names = Set([original, ProjectPaths.canonical(shell.files.root), shell.files.root.resolvingSymlinksInPath().path]).sorted { $0.count > $1.count }
-        func inside(_ text: String) -> String {
-            guard !isDirect else { return text }
-            // Un segnaposto evita di sostituire due volte lo stesso percorso.
-            return names.reduce(text) { $0.replacingOccurrences(of: $1, with: "\u{1}") }.replacingOccurrences(of: "\u{1}", with: copy.path)
-        }
-        func outside(_ data: Data) -> Data {
-            guard !isDirect, data.range(of: Data(copy.path.utf8)) != nil, !data.prefix(4096).contains(0) else { return data }
-            return Data(String(decoding: data, as: UTF8.self).replacingOccurrences(of: "/private" + copy.path, with: copy.path).replacingOccurrences(of: copy.path, with: original).utf8)
-        }
+        let isDirect = shell.files.isDirect, project = try ProjectCopy(of: shell.files, in: base), copy = project.root, inside = project.inside
 
         // MARK: Richiesta
         var environment = shell.environmentForPrograms.mapValues(inside)
@@ -144,7 +133,7 @@ enum PythonTool {
         if isDirect { code = call() } else { code = try PythonThread.run(call, interrupt: functions.interrupt) }
 
         if let name = session.missing { throw MissingModule(name: name) }
-        for (file, stream) in [(output, streams.output)] + (errors == output ? [] : [(errors, streams.error)]) { stream.write(outside((try? Data(contentsOf: file)) ?? Data())) }
+        for (file, stream) in [(output, streams.output)] + (errors == output ? [] : [(errors, streams.error)]) { stream.write(project.outside((try? Data(contentsOf: file)) ?? Data())) }
         if let position = (try? String(contentsOf: URL(fileURLWithPath: input.path + ".letto"), encoding: .utf8)).flatMap({ Int($0) }), position > 0 { _ = streams.input.readAll() }
         if let problem = session.problem { throw ShellUnsupported(detail: problem) }
         guard code >= 0 else { throw ShellUnsupported(detail: "python3, che non parte") }
@@ -153,7 +142,7 @@ enum PythonTool {
             let reason = (lines.last { $0.hasPrefix("ERROR:") }.map { $0.dropFirst(6) } ?? lines.last { $0.lowercased().contains("error") } ?? lines.last).map { ": " + $0.trimmingCharacters(in: .whitespaces).prefix(300) } ?? ""
             throw ShellUnsupported(detail: "pip \(words.joined(separator: " "))\(reason). Su iOS si installano solo pacchetti scritti tutti in Python")
         }
-        if !isDirect { try shell.files.absorb(copy, before: before, transform: outside) }
+        try project.finish()
         return code
     }
 }

@@ -36,7 +36,7 @@ public struct PackageBuildRunner: Sendable {
     /// Traduce i sorgenti di un target C, C++ o Objective-C.
     public typealias CompileNative = @Sendable (_ step: PackageBuildStep) throws -> PackageCompileOutput
     private let compileNative: CompileNative
-    /// Mette insieme gli oggetti di una macro nel suo `macroFile`.
+    /// Mette insieme gli oggetti di una macro nel suo `macroFile`, o di un programma nel suo `programFile`.
     public typealias LinkMacro = @Sendable (_ step: PackageBuildStep, _ objects: [String]) -> PackageCompileOutput
     private let linkMacro: LinkMacro
 
@@ -66,20 +66,23 @@ public struct PackageBuildRunner: Sendable {
                     if let map = step.generatedModuleMap { try map.write(to: step.moduleMap, atomically: true, encoding: .utf8) }
                     let output = try compileNative(step)
                     guard output.exitCode == 0 else { return failed(step, output) }
+                    if let problem = try link(step) { return failed(step, problem) }
                 case .swift, .macro:
                     if let source = step.generatedSource, let file = step.sources.first { try source.write(to: file, atomically: true, encoding: .utf8) }
                     if let bundle = step.resourceBundle {
                         try bundle.accessorSource.write(to: step.directory.appendingPathComponent(ResourceAccessor.fileName), atomically: true, encoding: .utf8)
+                        for file in step.isHost ? bundle.files : [] {
+                            let target = step.directory.appendingPathComponent(bundle.directoryName).appendingPathComponent(file.destination)
+                            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            try fm.copyItem(at: file.source, to: target)
+                        }
                     }
                     let output = compile(step, try step.arguments(moduleArguments))
                     guard output.exitCode == 0 else { return failed(step, output) }
                     guard fm.fileExists(atPath: step.moduleFile.path), fm.fileExists(atPath: step.objectFile.path) else {
                         return failed(step, PackageCompileOutput(exitCode: 0, log: "Il compilatore non ha prodotto il modulo \(step.module)."))
                     }
-                    if step.kind == .macro {
-                        let linked = linkMacro(step, PackageBuildPlan.objects(of: step.linked + [step]))
-                        guard linked.exitCode == 0 else { return failed(step, linked) }
-                    }
+                    if let problem = try link(step) { return failed(step, problem) }
                 }
                 try Data().write(to: step.marker)
             } catch {
@@ -89,6 +92,13 @@ public struct PackageBuildRunner: Sendable {
             compiled.append(step.module)
         }
         return .built(compiled: compiled, reused: plan.steps.map(\.module).filter { !compiled.contains($0) })
+    }
+
+    private func link(_ step: PackageBuildStep) throws -> PackageCompileOutput? {
+        guard step.kind == .macro || step.program != nil else { return nil }
+        if let file = step.programFile { try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        let linked = linkMacro(step, PackageBuildPlan.objects(of: step.linked + [step]))
+        return linked.exitCode == 0 ? nil : linked
     }
 
     private func failed(_ step: PackageBuildStep, _ output: PackageCompileOutput) -> PackageBuildResult {

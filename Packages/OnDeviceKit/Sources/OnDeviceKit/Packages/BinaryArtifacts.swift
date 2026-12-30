@@ -38,9 +38,9 @@ struct BinaryArtifacts: Sendable {
     private func framework(in folder: URL, name: String) -> URL? {
         let found = Set(FileTree.allFiles(in: folder).compactMap { path, _ -> String? in
             let parts = path.split(separator: "/")
-            return parts.firstIndex { $0.hasSuffix(".xcframework") }.map { parts[...$0].joined(separator: "/") }
+            return parts.firstIndex { $0.hasSuffix(".xcframework") || $0.hasSuffix(".artifactbundle") }.map { parts[...$0].joined(separator: "/") }
         }).sorted()
-        return (found.first { ($0 as NSString).lastPathComponent == "\(name).xcframework" } ?? found.first).map { folder.appendingPathComponent($0, isDirectory: true) }
+        return (found.first { ["\(name).xcframework", "\(name).artifactbundle"].contains(($0 as NSString).lastPathComponent) } ?? found.first).map { folder.appendingPathComponent($0, isDirectory: true) }
     }
 
     private func unpack(_ zip: URL, name: String, digest: String) throws -> URL {
@@ -63,12 +63,30 @@ struct BinaryArtifacts: Sendable {
                 defer { try? handle.close() }
                 try reader.read(entry) { try handle.write(contentsOf: Data($0)) }
             }
-            guard let result = framework(in: folder, name: name) else { throw OnDeviceError("\(name): l'archivio non contiene un xcframework.") }
+            guard let result = framework(in: folder, name: name) else { throw OnDeviceError("\(name): l'archivio non contiene un xcframework né un artifactbundle.") }
             try Data().write(to: folder.appendingPathComponent(".complete"))
             return result
         } catch {
             try? fm.removeItem(at: folder)
             throw error is ZipReader.Failure ? OnDeviceError("\(name): l'archivio del framework binario non è leggibile.") : error
+        }
+    }
+
+    /// I programmi contenuti in un `.artifactbundle`, nella versione per i Mac con processore Apple: iOS ha le stesse librerie di sistema.
+    static func programs(in bundle: URL) throws -> [(name: String, file: URL)] {
+        struct Info: Decodable {
+            struct Variant: Decodable { let path: String; let supportedTriples: [String]? }
+            struct Artifact: Decodable { let type: String; let variants: [Variant] }
+            let artifacts: [String: Artifact]
+        }
+        guard let data = try? Data(contentsOf: bundle.appendingPathComponent("info.json")), let info = try? JSONDecoder().decode(Info.self, from: data) else {
+            throw OnDeviceError("\(bundle.lastPathComponent): info.json non si legge.")
+        }
+        return try info.artifacts.sorted { $0.key < $1.key }.filter { $0.value.type == "executable" }.map { name, artifact in
+            guard let variant = artifact.variants.first(where: { $0.supportedTriples?.contains { $0.hasPrefix("arm64-apple-macos") } ?? true }) else { throw OnDeviceError("\(name): il pacchetto non ha una versione per i processori Apple.") }
+            let file = bundle.appendingPathComponent(variant.path).standardizedFileURL
+            guard ProjectPaths.isInside(file, root: bundle), FileManager.default.fileExists(atPath: file.path) else { throw OnDeviceError("\(name): manca \(variant.path).") }
+            return (name, file)
         }
     }
 

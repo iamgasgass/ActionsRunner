@@ -38,7 +38,7 @@ struct PackageWorkspace: Sendable {
         var roots: [PackageResolver.Root] = []
         for product in products {
             let root = try root(for: product, local: local)
-            if !roots.contains(where: { $0.identity == root.identity }) { roots.append(root) }
+            if let at = roots.firstIndex(where: { $0.identity == root.identity }) { roots[at].products.insert(product.name) } else { roots.append(root); roots[roots.count - 1].products = [product.name] }
         }
         return roots
     }
@@ -57,9 +57,9 @@ struct PackageWorkspace: Sendable {
             }
         }
         // Xcode non scrive di quale pacchetto locale è un prodotto: lo si cerca.
-        let provider = local.packages.values.filter { package in package.manifest.products.contains { $0.name == product.name && $0.kind == .library } }
+        let provider = local.packages.values.filter { package in package.manifest.products.contains { $0.name == product.name && $0.kind != .executable } }
             .min { $0.directory.path < $1.directory.path }
-        guard let provider else { throw OnDeviceError("Nessun pacchetto del progetto fornisce la libreria \(product.name).") }
+        guard let provider else { throw OnDeviceError("Nessun pacchetto del progetto fornisce \(product.name).") }
         return localRoot(provider.identity)
     }
 
@@ -77,8 +77,9 @@ struct PackageWorkspace: Sendable {
     private func check(_ products: [ProjectTarget.Product], imports: Set<String>, inputs: [PackageBuildInput]) throws {
         for product in products where !inputs.contains(where: { $0.products.contains(product.name) }) {
             for input in inputs {
-                guard let declared = input.manifest.products.first(where: { $0.name == product.name && $0.kind == .library }),
-                      declared.targets.contains(where: { imports.contains(PackageManifest.moduleName(for: $0)) }) else { continue }
+                guard let declared = input.manifest.products.first(where: { $0.name == product.name && $0.kind != .executable }) else { continue }
+                if declared.kind == .plugin { _ = try TargetValidator.validate(manifest: input.manifest, root: input.directory, products: [product.name], isHost: true) }
+                guard declared.targets.contains(where: { imports.contains(PackageManifest.moduleName(for: $0)) }) else { continue }
                 _ = try TargetValidator.validate(manifest: input.manifest, root: input.directory, products: [product.name])
             }
         }

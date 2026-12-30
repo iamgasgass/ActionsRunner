@@ -145,7 +145,7 @@ extension AppProject {
         let mayBeCreated = runners.contains { $0.scripts.contains { !$0.isAfterCompile && isRunnable($0) } }
         let files = missingFiles(parts, binaries: binaries).filter { !mayBeCreated || failed.contains(ScriptRunner.key(missing: $0)) }
         if !files.isEmpty { gaps.append(.init(kind: .files, names: files.map { ($0 as NSString).lastPathComponent }, isOutdated: false)) }
-        add(.scripts, runners.flatMap { module in module.scripts.filter { !isRunnable($0) }.map(\.name) + module.plugins }) { $0.scripts == $1.scripts }
+        add(.scripts, runners.flatMap { module in module.scripts.filter { !isRunnable($0) }.map(\.name) }) { $0.scripts == $1.scripts }
         add(.resources, modules.flatMap(\.files.compiledByXcode).map(\.lastPathComponent)) { $0.resources == $1.resources }
         // Di solito le azioni si descrivono qui: si sa che manca qualcosa solo dopo averci provato.
         if let prepared, parts.contains(where: { prepared.needsIntents(fingerprint($0.target, $0.modules).intents) }) { add(.intents, ["AppIntents"]) { $0.intents == $1.intents } }
@@ -159,7 +159,7 @@ extension AppProject {
     /// Solo le parti che servono al confronto.
     func fingerprint(_ target: ProjectTarget, _ modules: [ProjectTarget]) -> PreparationRequest.Part {
         var part = PreparationRequest.Part()
-        part.scripts = (aggregates(of: modules) + modules).flatMap { $0.scripts.map(\.name) + $0.plugins }
+        part.scripts = (aggregates(of: modules) + modules).flatMap { $0.scripts.map(\.name) + $0.plugins.map { "plugin:\($0.name)" } }
         part.assets = digest(modules.flatMap(\.files.assetCatalogs))
         part.resources = digest(modules.flatMap(\.files.compiledByXcode))
         part.intents = digest(modules.flatMap(\.files.swift).filter { (try? String(contentsOf: $0, encoding: .utf8)).map { ImportScanner.modules(in: [$0]).contains("AppIntents") } ?? false })

@@ -89,8 +89,8 @@ public struct ProjectTarget: Sendable, Identifiable {
     var weakFrameworks: [String] = []
     /// Fasi di build che eseguono script.
     var scripts: [BuildScript] = []
-    /// Plugin di Xcode, che sul dispositivo non si possono eseguire.
-    var plugins: [String] = []
+    /// Plugin dei pacchetti che scrivono una parte del target durante la compilazione.
+    var plugins: [Product] = []
     /// File che il progetto elenca ma che non ci sono: di solito li crea uno script.
     var missing: [URL] = []
     /// File facoltativi che non ci sono: entrano nell'app se uno script li crea.

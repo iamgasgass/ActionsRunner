@@ -57,8 +57,10 @@ public struct ValidatedTarget: Equatable, Sendable {
     var moduleMap: String?
     /// Tutti i file da cui dipende il risultato.
     var inputs: [URL] = []
-    /// Serve a una macro, non all'app.
+    /// Serve a una macro o a un plugin, non all'app.
     var isHost = false
+    /// Un programma da eseguire durante la compilazione.
+    var isProgram: Bool { target.kind == .plugin || target.kind == .executable }
 }
 
 /// A product of another package that the closure needs.
@@ -93,7 +95,7 @@ public enum TargetValidator {
         try validate(manifest: manifest, root: root, products: products, isHost: false, limits: limits)
     }
 
-    /// - isHost: i prodotti servono a una macro di un altro pacchetto.
+    /// - isHost: i prodotti servono a una macro o a un plugin di un altro pacchetto, e possono essere anche programmi.
     static func validate(manifest: PackageManifest, root: URL, products: [String], isHost: Bool,
                          limits: PackageLimits = .standard) throws -> ValidatedClosure {
         var order: [ValidatedTarget] = []
@@ -102,7 +104,7 @@ public enum TargetValidator {
         var visiting: [String] = []
 
         func visit(_ name: String, isHost: Bool) throws {
-            let isHost = isHost || manifest.target(named: name)?.kind == .macro
+            let isHost = isHost || [.macro, .plugin].contains(manifest.target(named: name)?.kind)
             if done[isHost]?.contains(name) == true { return }
             if visiting.contains(name) {
                 throw TargetRejection(target: name, localized: "i target dipendono l'uno dall'altro in modo circolare (\((visiting + [name]).joined(separator: " → ")))")
@@ -111,7 +113,7 @@ public enum TargetValidator {
                 throw TargetRejection(target: name, localized: "non è dichiarato in Package.swift")
             }
             visiting.append(name)
-            var validated = try validate(target, manifest: manifest, root: root, limits: limits)
+            var validated = try validate(target, manifest: manifest, root: root, isHost: isHost, limits: limits)
             validated.isHost = isHost
             for dependency in target.dependencies {
                 switch dependency {
@@ -120,6 +122,11 @@ public enum TargetValidator {
                     if manifest.target(named: n) != nil { try visit(n, isHost: isHost) } else { addExternal(.init(product: n, package: nil, isHost: isHost)) }
                 case .product(let product, let package): addExternal(.init(product: product, package: package, isHost: isHost))
                 }
+            }
+            // I plugin scrivono una parte del target: vanno eseguiti prima, con i programmi da cui dipendono.
+            for plugin in target.plugins {
+                if plugin.package == nil, manifest.target(named: plugin.name)?.kind == .plugin { try visit(plugin.name, isHost: true) }
+                else { addExternal(.init(product: plugin.name, package: plugin.package, isHost: true)) }
             }
             visiting.removeLast()
             done[isHost, default: []].insert(name)
@@ -132,7 +139,7 @@ public enum TargetValidator {
         }
 
         for productName in products {
-            guard let product = manifest.products.first(where: { $0.name == productName && $0.kind == .library }) else {
+            guard let product = manifest.products.first(where: { $0.name == productName && ($0.kind == .library || isHost) }) else {
                 throw TargetRejection(target: productName,
                                       localized: "\(manifest.name) non ha una libreria di nome \(productName)")
             }
@@ -143,20 +150,18 @@ public enum TargetValidator {
 
     // MARK: One target
 
-    private static func validate(_ target: PackageManifest.Target, manifest: PackageManifest, root: URL, limits: PackageLimits) throws -> ValidatedTarget {
+    private static func validate(_ target: PackageManifest.Target, manifest: PackageManifest, root: URL, isHost: Bool, limits: PackageLimits) throws -> ValidatedTarget {
         func reject(_ reason: String) -> TargetRejection {
             TargetRejection(target: target.name, localized: reason)
         }
         switch target.kind {
-        case .regular, .macro: break
-        case .executable: throw reject("è un eseguibile, non una libreria")
+        case .regular, .macro, .plugin: break
+        case .executable: if !isHost { throw reject("è un eseguibile, non una libreria") }
         case .test: throw reject("è un target di test")
         case .binary: return ValidatedTarget(target: target, kind: .binary, directory: root, sourceFiles: [], includeDirectory: nil, headers: [])
-        case .plugin: throw reject("è un plugin di build")
         case .systemLibrary: return try systemLibrary(target, directory: try sourceDirectory(of: target, root: root), reject: reject)
         }
         if let why = target.settings.unsupported.first { throw TargetRejection(target: target.name, reason: why) }
-        if target.usesPlugins { throw reject("usa un plugin di build") }
 
         let directory = try sourceDirectory(of: target, root: root)
         let files = try listFiles(in: directory, target: target)
@@ -181,6 +186,7 @@ public enum TargetValidator {
             return result
         }
         guard target.kind != .macro else { throw reject("è una macro senza codice Swift") }
+        guard target.kind != .plugin else { throw reject("è un plugin di build senza codice Swift") }
         var result = try headerOnlyShim(target, directory: directory, native: native, reject: reject)
             ?? clang(target, manifest: manifest, directory: directory, native: native, reject: reject)
         result.resources = resources
@@ -296,6 +302,9 @@ public enum TargetValidator {
 
     // MARK: Files
 
+    /// La cartella di un target, se c'è.
+    static func directory(of target: PackageManifest.Target, root: URL) -> URL? { try? sourceDirectory(of: target, root: root) }
+
     private static func sourceDirectory(of target: PackageManifest.Target, root: URL) throws -> URL {
         let fm = FileManager.default
         let base = root.standardizedFileURL
@@ -310,14 +319,14 @@ public enum TargetValidator {
             }
             return url.standardizedFileURL
         }
-        for folder in sourceFolders {
+        for folder in target.kind == .plugin ? ["Plugins"] : sourceFolders {
             let url = base.appendingPathComponent(folder).appendingPathComponent(target.name)
             var isDirectory: ObjCBool = false
             guard contains(url) else { throw TargetRejection(target: target.name, localized: "la cartella dei sorgenti è fuori dal pacchetto") }
             if fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue { return url.standardizedFileURL }
         }
         throw TargetRejection(target: target.name,
-                              localized: "manca la cartella dei sorgenti (cercata in Sources/\(target.name))")
+                              localized: "manca la cartella dei sorgenti (cercata in \(target.kind == .plugin ? "Plugins" : "Sources")/\(target.name))")
     }
 
     /// Relative paths of the target's files, sorted, after `exclude` and `sources`; `.docc` folders and hidden files are skipped.

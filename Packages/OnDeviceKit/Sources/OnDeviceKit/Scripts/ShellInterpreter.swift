@@ -865,7 +865,7 @@ final class ShellInterpreter {
     private func external(_ name: String, _ rest: [String], _ streams: ShellStreams) throws -> Int32 {
         if let code = try ShellTools.run(name, rest, self, streams) { return code }
         // Uno script del progetto, riconosciuto dalla prima riga.
-        if name.contains("/"), files.read(url(name)) != nil { return try child().script(name, rest, streams, isCommand: true) }
+        if name.contains("/"), files.locate(url(name)).map(ProjectPaths.isDirectory) == false { return try child().script(name, rest, streams, isCommand: true) }
         if name.contains("/"), !files.exists(url(name)) { streams.error.write("\(self.name): \(name): No such file or directory\n"); return 127 }
         if let found = search(name) { return try child().script(found.path, rest, streams, isCommand: true) }
         // Uno strumento che si installa a parte, o uno di Apple: non si può sapere che cosa avrebbe fatto.
@@ -874,6 +874,7 @@ final class ShellInterpreter {
 
     private func script(_ path: String, _ rest: [String], _ streams: ShellStreams, isCommand: Bool = false) throws -> Int32 {
         guard let data = files.read(url(path)) else { streams.error.write("\(name): \(path): No such file or directory\n"); return 127 }
+        if isCommand, ProgramRunner.isProgram(data) { return try ProgramTool.run(path, rest, self, streams) }
         let text = String(decoding: data, as: UTF8.self)
         // Se il percorso di Python è lungo, pip passa da sh: `#!/bin/sh`, poi una riga `'''exec' …` che per Python è un testo.
         if text.hasPrefix("#!"), text.prefix(while: { $0 != "\n" }).contains("python") || text.hasPrefix("#!/bin/sh\n'''exec'") {

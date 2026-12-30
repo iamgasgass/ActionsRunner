@@ -200,7 +200,7 @@ struct ManifestInterpreter {
             resources: resources,
             publicHeadersPath: try args.value("publicHeadersPath").map { try string($0) },
             hasCSettings: !(try array(args.value("cSettings")) + array(args.value("cxxSettings"))).isEmpty,
-            usesPlugins: try array(args.value("plugins")).contains { !BuildPlugins.onlyChecks(try pluginName($0)) },
+            plugins: try array(args.value("plugins")).map(plugin).filter { !BuildPlugins.onlyChecks($0.name) },
             settings: settings)
         for (label, list) in [("cSettings", \PackageManifest.ClangSettings.c), ("cxxSettings", \.cxx)] {
             for item in try array(args.value(label)) { try addClangSetting(item, to: &result.clang, flags: list) }
@@ -214,10 +214,10 @@ struct ManifestInterpreter {
     }
 
     /// `.plugin(name: "X", package: "Y")`, oppure solo il nome.
-    private func pluginName(_ e: ManifestExpr) throws -> String {
-        if let name = try? string(e) { return name }
+    private func plugin(_ e: ManifestExpr) throws -> PackageManifest.PluginUse {
+        if let name = try? string(e) { return .init(name: name, package: nil) }
         let (_, args) = try call(e)
-        return try string(args.value("name"))
+        return .init(name: try string(args.value("name")), package: try args.value("package").map { try string($0) })
     }
 
     private func applies(_ args: [ManifestArgument]) throws -> Bool {

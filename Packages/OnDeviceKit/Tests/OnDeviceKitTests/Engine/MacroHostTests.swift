@@ -75,9 +75,10 @@ import Testing
         print("ONDEVICE macro: prima espansione in \(Date().timeIntervalSince(begin)) secondi")
         #expect(messages(try send(macros, expression("Raddoppia", "#raddoppia(x)"))) == ["serve un numero"])
         #expect(messages(try send(macros, expression("Raddoppia", "#raddoppia(5000)"))) == ["5000 è troppo"])
-        let members = try send(macros, attached("member"))["expandedSource"] as? String
-        #expect(members?.contains(#"print("due:String")"#) == true && members?.contains(#"print("uno:Int")"#) == true, "\(members ?? "-")")
-        #expect((try send(macros, attached("extension"))["expandedSource"] as? String)?.contains("extension A: Descritto") == true)
+        let answer = try send(macros, attached("member")), members = answer["expandedSource"] as? String
+        #expect(members?.contains(#"print("due:String")"#) == true && members?.contains(#"print("uno:Int")"#) == true, "\(answer)")
+        let wider = try send(macros, attached("extension"))
+        #expect((wider["expandedSource"] as? String)?.contains("extension A: Descritto") == true, "\(wider)")
         // Una macro che si rompe non chiude l'app, e quelle dopo funzionano ancora.
         #expect(messages(try send(macros, expression("Rompi", "#rompi()"))).first?.hasPrefix("la macro rompi si è fermata: il programma si è fermato con un errore") == true)
         #expect(messages(try send(macros, expression("Rompi", "#rompi(1)"))) == ["la macro rompi si è fermata: ha chiuso il programma (codice 3)"])

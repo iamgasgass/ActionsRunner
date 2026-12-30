@@ -156,7 +156,7 @@ struct XcodeGenReader {
         for key in ["preBuildScripts", "prebuildScripts", "postCompileScripts", "postBuildScripts", "postbuildScripts"] {
             result.scripts += (target[key]?.array ?? []).map { script($0, isAfterCompile: key.hasPrefix("post")) }
         }
-        for plugin in target["buildToolPlugins"]?.array ?? [] { let name = plugin["plugin"]?.string ?? "plugin"; if !BuildPlugins.onlyChecks(name) { result.plugins.append(name) } }
+        for plugin in target["buildToolPlugins"]?.array ?? [] { let name = plugin["plugin"]?.string ?? "plugin"; if !BuildPlugins.onlyChecks(name) { result.plugins.append(.init(name: name, package: plugin["package"]?.string)) } }
         return result
     }
 

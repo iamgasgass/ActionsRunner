@@ -12,7 +12,8 @@ public struct PackageInspection: Equatable, Sendable {
     public let unusableProducts: [String: String]
     /// Products of other packages the usable products need.
     public let external: [ExternalDependency]
-    /// The user's text for reasons in `unusableProducts`, keyed by the English.
+    /// I programmi e i plugin che si possono compilare, con i prodotti di altri pacchetti che servono a ognuno.
+    var programs: [String: [ExternalDependency]] = [:]
 
     public init(manifest: PackageManifest, usableProducts: [String], unusableProducts: [String: String], external: [ExternalDependency]) {
         self.manifest = manifest; self.usableProducts = usableProducts; self.unusableProducts = unusableProducts; self.external = external
@@ -98,6 +99,8 @@ public struct PackageResolver: Sendable {
     public struct Root: Sendable {
         public let identity: PackageIdentity
         public let requirement: VersionRequirement
+        /// I prodotti richiesti, che contano per i plugin.
+        var products: Set<String> = []
         public init(identity: PackageIdentity, requirement: VersionRequirement) { self.identity = identity; self.requirement = requirement }
     }
 
@@ -110,8 +113,8 @@ public struct PackageResolver: Sendable {
         self.inspector = inspector; self.maxPackages = maxPackages
     }
 
-    private struct Constraint { let requirer: String; let requirement: VersionRequirement }
-    private struct Pick { let tag: PackageTag; let inspection: PackageInspection; let dependencies: [PackageIdentity] }
+    private struct Constraint { let requirer: String; let requirement: VersionRequirement; var products: Set<String> = [] }
+    private struct Pick { let tag: PackageTag; let inspection: PackageInspection; let dependencies: [PackageIdentity]; let programs: Set<String> }
 
     public func resolve(roots: [Root]) async throws -> PackageResolution {
         var constraints: [PackageIdentity: [Constraint]] = [:]
@@ -122,7 +125,7 @@ public struct PackageResolver: Sendable {
         let rootIDs = roots.map(\.identity)
         for root in roots {
             if constraints[root.identity] == nil { order.append(root.identity) }
-            constraints[root.identity, default: []].append(Constraint(requirer: PackageResolverError.project, requirement: root.requirement))
+            constraints[root.identity, default: []].append(Constraint(requirer: PackageResolverError.project, requirement: root.requirement, products: root.products))
         }
 
         for _ in 0..<Self.maxPasses {
@@ -142,26 +145,28 @@ public struct PackageResolver: Sendable {
                     throw PackageResolverError.noMatchingVersion(package: id.id, requirement: requirement.description,
                                                                 available: tags.map(\.version).sorted().map(\.description))
                 }
-                if picks[id]?.tag == tag { continue }
-                let inspection = try await inspector.inspect(id, tag: tag)
-                if rootIDs.contains(id), inspection.usableProducts.isEmpty {
-                    let reason = inspection.unusableProducts.sorted { $0.key < $1.key }.first?.value ?? "non ha librerie"
+                let demanded = active.reduce(into: Set<String>()) { $0.formUnion($1.products) }
+                if let pick = picks[id], pick.tag == tag, pick.programs == demanded.intersection(pick.inspection.programs.keys) { continue }
+                let inspection = picks[id].flatMap { $0.tag == tag ? $0.inspection : nil }
+                let inspected = if let inspection { inspection } else { try await inspector.inspect(id, tag: tag) }
+                if rootIDs.contains(id), inspected.usableProducts.isEmpty, inspected.programs.isEmpty {
+                    let reason = inspected.unusableProducts.sorted { $0.key < $1.key }.first?.value ?? "non ha librerie"
                     throw PackageResolverError.noUsableProduct(package: id.id, reason: reason)
                 }
-                let wanted = try dependencies(of: id, inspection: inspection)
+                let programs = demanded.intersection(inspected.programs.keys), wanted = try dependencies(of: id, inspection: inspected, programs: programs)
                 for list in constraints.keys { constraints[list]?.removeAll { $0.requirer == id.id } }
-                for (dependency, requirement) in wanted {
+                for (dependency, requirement, products) in wanted {
                     if constraints[dependency] == nil || constraints[dependency]!.isEmpty, !order.contains(dependency) { order.append(dependency) }
-                    constraints[dependency, default: []].append(Constraint(requirer: id.id, requirement: requirement))
+                    constraints[dependency, default: []].append(Constraint(requirer: id.id, requirement: requirement, products: products))
                 }
-                picks[id] = Pick(tag: tag, inspection: inspection, dependencies: wanted.map(\.0))
+                picks[id] = Pick(tag: tag, inspection: inspected, dependencies: wanted.map(\.0), programs: programs)
                 changed = true
                 if reachable(rootIDs, picks).count > maxPackages { throw PackageResolverError.tooManyPackages }
             }
             if !changed {
                 let pins = reachable(rootIDs, picks).map { id -> ResolvedPin in
                     let pick = picks[id]!
-                    return ResolvedPin(identity: id, tag: pick.tag, dependencies: pick.dependencies, products: pick.inspection.usableProducts)
+                    return ResolvedPin(identity: id, tag: pick.tag, dependencies: pick.dependencies, products: pick.inspection.usableProducts + pick.inspection.programs.keys.sorted())
                 }
                 try verifyProducts(pins: pins, picks: picks)
                 return PackageResolution(pins: pins)
@@ -188,9 +193,9 @@ public struct PackageResolver: Sendable {
     }
 
     /// The packages `inspection`'s usable products need, with the requirement on each.
-    private func dependencies(of id: PackageIdentity, inspection: PackageInspection) throws -> [(PackageIdentity, VersionRequirement)] {
-        var result: [(PackageIdentity, VersionRequirement)] = []
-        for need in inspection.external {
+    private func dependencies(of id: PackageIdentity, inspection: PackageInspection, programs: Set<String>) throws -> [(PackageIdentity, VersionRequirement, Set<String>)] {
+        var result: [(PackageIdentity, VersionRequirement, Set<String>)] = []
+        for need in inspection.external + programs.sorted().flatMap({ inspection.programs[$0] ?? [] }) {
             let dependency = try match(need, in: inspection.manifest, requirer: id)
             let identity: PackageIdentity
             do { identity = try PackageURL.normalize(dependency.url) }
@@ -199,7 +204,7 @@ public struct PackageResolver: Sendable {
                 guard case .unsupported(let reason) = dependency.requirement else { continue }
                 throw PackageResolverError.unsupportedDependency(requirer: id.id, dependency: identity.id, reason: reason)
             }
-            if !result.contains(where: { $0.0 == identity }) { result.append((identity, requirement)) }
+            if let at = result.firstIndex(where: { $0.0 == identity }) { result[at].2.insert(need.product) } else { result.append((identity, requirement, [need.product])) }
         }
         return result
     }
@@ -226,10 +231,10 @@ public struct PackageResolver: Sendable {
     private func verifyProducts(pins: [ResolvedPin], picks: [PackageIdentity: Pick]) throws {
         for pin in pins {
             guard let pick = picks[pin.identity] else { continue }
-            for need in pick.inspection.external {
+            for need in pick.inspection.external + pick.programs.sorted().flatMap({ pick.inspection.programs[$0] ?? [] }) {
                 guard let dependency = try? match(need, in: pick.inspection.manifest, requirer: pin.identity),
                       let identity = try? PackageURL.normalize(dependency.url), let dependencyPick = picks[identity] else { continue }
-                if !dependencyPick.inspection.usableProducts.contains(need.product) {
+                if !dependencyPick.inspection.usableProducts.contains(need.product), !need.isHost || dependencyPick.inspection.programs[need.product] == nil {
                     let reason = dependencyPick.inspection.unusableProducts[need.product] ?? "non è una libreria"
                     throw PackageResolverError.productUnbuildable(requirer: pin.identity.id, dependency: identity.id,
                                                                   product: need.product, reason: reason)

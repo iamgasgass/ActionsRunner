@@ -31,14 +31,18 @@ public struct ResourceBundleSpec: Equatable, Sendable {
 public enum ResourceAccessor {
     public static let fileName = "resource_bundle_accessor.swift"
 
-    public static func source(bundleName: String) -> String {
-        let literal = swiftLiteral(bundleName)
+    public static func source(bundleName: String) -> String { code(path: "Bundle.main.bundleURL.appendingPathComponent(\(swiftLiteral(bundleName))).path", name: bundleName) }
+    /// Per il codice che si esegue durante la compilazione.
+    static func hostSource(folder: String) -> String { code(path: swiftLiteral(folder), name: (folder as NSString).lastPathComponent) }
+
+    private static func code(path: String, name: String) -> String {
+        let literal = swiftLiteral(name)
         return """
         import Foundation
 
         extension Foundation.Bundle {
             static let module: Bundle = {
-                let path = Bundle.main.bundleURL.appendingPathComponent(\(literal)).path
+                let path = \(path)
                 guard let bundle = Bundle(path: path) else {
                     fatalError("could not load resource bundle \\(\(literal)): not found at \\(path)")
                 }

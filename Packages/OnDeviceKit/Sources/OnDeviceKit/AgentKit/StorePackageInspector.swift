@@ -47,6 +47,14 @@ struct StorePackageInspector: PackageInspecting {
                 unusable[product.name] = reason
             }
         }
-        return PackageInspection(manifest: manifest, usableProducts: usable, unusableProducts: unusable, external: external)
+        // Programmi e plugin contano solo se qualcuno li usa: ciò che serve a loro si aggiunge allora.
+        var programs: [String: [ExternalDependency]] = [:]
+        for product in manifest.products where product.kind != .library {
+            do { programs[product.name] = try TargetValidator.validate(manifest: manifest, root: root, products: [product.name], isHost: true).external }
+            catch let rejection as TargetRejection { unusable[product.name] = rejection.clause() }
+        }
+        var result = PackageInspection(manifest: manifest, usableProducts: usable, unusableProducts: unusable, external: external)
+        result.programs = programs
+        return result
     }
 }

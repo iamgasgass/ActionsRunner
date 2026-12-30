@@ -79,17 +79,25 @@ public struct PackageBuildStep: Equatable, Sendable {
     var generatedModuleMap: String?
     var linker = PackageManifest.LinkerSettings()
     var binary: ResolvedBinary?
-    /// Serve a una macro, non all'app.
+    /// Serve a una macro o a un plugin, non all'app.
     var isHost = false
+    /// Il nome del programma da creare, se il modulo ne è uno.
+    var program: String?
+    /// Il programma è fatto di istruzioni, e non parte da un tipo con `@main`.
+    var isScript = false
+    /// Usa swift-syntax, che va caricato prima di eseguirlo.
+    var usesSyntax = false
     /// Un sorgente che scrive l'app e non il pacchetto: nome e testo.
     var generatedSource: String?
-    /// I moduli da mettere insieme a una macro per poterla eseguire.
+    /// I moduli da mettere insieme a una macro o a un programma per poterli eseguire.
     var linked: [PackageBuildStep] = []
 
     /// La libreria che contiene una macro e ciò che le serve.
     var macroFile: URL { directory.appendingPathComponent("\(module).\(MacroFile.pathExtension)") }
-    /// Una macro cambiata ha tipi con un altro nome: quelli di prima restano in memoria finché l'app è aperta.
-    var abiName: String? { kind == .macro ? MacroFile.abiName(module: module, key: key) : nil }
+    /// Il percorso finisce con il nome vero: alcuni programmi lo mostrano o lo cercano.
+    var programFile: URL? { program.map { directory.appendingPathComponent("bin/\($0)") } }
+    /// Ciò che si esegue qui ha tipi con un nome che dipende dal contenuto: quelli di prima restano in memoria finché l'app è aperta.
+    var abiName: String? { isHost && (kind == .macro || kind == .swift) ? MacroFile.abiName(module: module, key: key) : nil }
     static func macroFlags(for steps: [PackageBuildStep]) -> [String] {
         steps.filter { $0.kind == .macro }.flatMap { ["-load-resolved-plugin", "\($0.macroFile.path)##\($0.module)"] }
     }
@@ -108,6 +116,8 @@ public struct PackageBuildStep: Equatable, Sendable {
                                            importPaths: importPaths, objectOut: objectFile.path, moduleOut: moduleFile.path)
         compile.isHost = isHost
         compile.abiName = abiName
+        compile.isScript = isScript
+        compile.packageName = (identity as NSString).lastPathComponent.lowercased()
         compile.usesMacros = clangFlags.contains("-load-resolved-plugin")
         return compile
     }
@@ -169,20 +179,143 @@ public struct PackageBuildPlan: Equatable, Sendable {
 }
 
 extension PackageBuildPlan {
-    private struct Node: Hashable { let package: PackageIdentity; let target: String; let isHost: Bool }
+    struct Node: Hashable, Sendable { let package: PackageIdentity; let target: String; let isHost: Bool }
     /// Un pacchetto può servire all'app, a una macro, o a tutte e due con prodotti diversi.
-    private struct Use: Hashable { let package: PackageIdentity; let isHost: Bool }
-    private struct Closure { let products: [String]; let validated: ValidatedClosure }
+    fileprivate struct Use: Hashable { let package: PackageIdentity; let isHost: Bool }
+    fileprivate struct Closure { let products: [String]; let validated: ValidatedClosure }
+
+    /// Ciò che un plugin ha scritto per un target.
+    struct Generated: Equatable, Sendable {
+        var sources: [URL] = []
+        var resources: [URL] = []
+    }
+
+    /// Un plugin da eseguire per un target, con i programmi che può usare.
+    struct PluginTask: Hashable {
+        /// nil se il target è del progetto e non di un pacchetto.
+        let target: Node?
+        let plugin: Node
+    }
+    /// Uno strumento a disposizione di un plugin: un programma da compilare o uno già pronto.
+    enum Tool { case program(name: String, node: Node), binary(package: PackageBuildInput, target: PackageManifest.Target) }
+
+    /// I pacchetti che servono, con le parti da compilare già controllate.
+    struct Graph {
+        fileprivate let closures: [Use: Closure]
+        let byID: [PackageIdentity: PackageBuildInput]
+        fileprivate let packages: [PackageBuildInput]
+        fileprivate let order: [Node]
+    }
 
     /// Plans the modules the app's `imports` reach through the pinned `packages`. Nothing imported means no steps.
     /// - products: prodotti da compilare anche se nessun file Swift li importa.
     /// - binaries: i framework dei `binaryTargets`, già sul disco.
     static func make(imports: Set<String>, products: Set<String> = [], packages: [PackageBuildInput], binaries: [BinaryTarget: ResolvedBinary], env: PackageBuildEnvironment,
                      cacheRoot: URL, accessorSource: @escaping @Sendable (String) -> String = { ResourceAccessor.source(bundleName: $0) }, convert: Convert? = nil) throws -> PackageBuildPlan {
-        guard let (closures, byID) = try plan(imports: imports, products: products, packages: packages) else { return PackageBuildPlan(steps: []) }
-        let order = try topologicalOrder(packages: packages, closures: closures, byID: byID)
-        return PackageBuildPlan(steps: try steps(for: order, closures: closures, byID: byID, binaries: binaries, env: env, cacheRoot: cacheRoot,
+        guard let graph = try graph(imports: imports, products: products, packages: packages) else { return PackageBuildPlan(steps: []) }
+        return try make(graph, binaries: binaries, env: env, cacheRoot: cacheRoot, accessorSource: accessorSource, convert: convert)
+    }
+
+    /// - plugins: i plugin che usa il progetto stesso.
+    static func graph(imports: Set<String>, products: Set<String>, plugins: Set<String> = [], packages: [PackageBuildInput]) throws -> Graph? {
+        guard let (closures, byID) = try plan(imports: imports, products: products, plugins: plugins, packages: packages) else { return nil }
+        return Graph(closures: closures, byID: byID, packages: packages, order: try topologicalOrder(packages: packages, closures: closures, byID: byID))
+    }
+
+    /// - generated: ciò che i plugin hanno già scritto.
+    /// - roots: compila questi programmi invece dei moduli dell'app.
+    static func make(_ graph: Graph, roots: [Node]? = nil, generated: [Node: Generated] = [:], binaries: [BinaryTarget: ResolvedBinary] = [:], env: PackageBuildEnvironment, cacheRoot: URL,
+                     accessorSource: @escaping @Sendable (String) -> String = { ResourceAccessor.source(bundleName: $0) }, convert: Convert? = nil) throws -> PackageBuildPlan {
+        let order = try roots.map { try topologicalOrder(from: $0, closures: graph.closures, byID: graph.byID) } ?? graph.order
+        return PackageBuildPlan(steps: try steps(for: order, closures: graph.closures, byID: graph.byID, generated: generated, binaries: binaries, env: env, cacheRoot: cacheRoot,
                                                  accessorSource: accessorSource, convert: convert))
+    }
+
+    // MARK: Plugin
+
+    /// Il target di un plugin del progetto.
+    static func plugin(named name: String, package: String?, in graph: Graph, packages: [PackageIdentity: String] = [:]) -> Node? {
+        for input in graph.packages where package == nil || [input.manifest.name, input.identity.repo, packages[input.identity] ?? ""].contains(where: { $0.caseInsensitiveCompare(package!) == .orderedSame }) {
+            if let target = input.manifest.products.first(where: { $0.name == name && $0.kind == .plugin })?.targets.first { return Node(package: input.identity, target: target, isHost: true) }
+        }
+        return package == nil ? nil : plugin(named: name, package: nil, in: graph)
+    }
+
+    /// I plugin da eseguire per compilare i moduli dell'app e i `plugins` del progetto, nell'ordine in cui vanno eseguiti:
+    /// anche un programma usato da un plugin può avere una parte scritta da un altro.
+    static func pluginTasks(_ graph: Graph, plugins: [Node]) throws -> [PluginTask] {
+        var tasks: [PluginTask] = [], done = Set<Node>(), ready = Set<Node>(), running: [Node] = []
+        func prepare(_ plugin: Node) throws {
+            guard !ready.contains(plugin) else { return }
+            if running.contains(plugin) { throw PackageBuildPlanError.cycle((running + [plugin]).map { "\($0.package.repo)/\($0.target)" }) }
+            running.append(plugin)
+            for tool in try tools(of: plugin, in: graph) { if case .program(_, let node) = tool { try visit(node) } }
+            for node in try edges(of: plugin, byID: graph.byID, closures: graph.closures) { try visit(node) }
+            running.removeLast()
+            ready.insert(plugin)
+        }
+        func visit(_ node: Node) throws {
+            guard done.insert(node).inserted else { return }
+            for next in try edges(of: node, byID: graph.byID, closures: graph.closures) { try visit(next) }
+            guard let package = graph.byID[node.package], let target = package.manifest.target(named: node.target) else { return }
+            for use in target.plugins {
+                let plugin: Node
+                if use.package == nil, package.manifest.target(named: use.name)?.kind == .plugin { plugin = Node(package: node.package, target: use.name, isHost: true) } else {
+                    let provider = try provider(of: ExternalDependency(product: use.name, package: use.package), for: package, byID: graph.byID)
+                    guard let name = provider.manifest.products.first(where: { $0.name == use.name && $0.kind == .plugin })?.targets.first else {
+                        throw PackageBuildPlanError.missingProduct(package: provider.manifest.name, product: use.name)
+                    }
+                    plugin = Node(package: provider.identity, target: name, isHost: true)
+                }
+                try prepare(plugin)
+                tasks.append(PluginTask(target: node, plugin: plugin))
+            }
+        }
+        for node in graph.order { try visit(node) }
+        for plugin in plugins { try prepare(plugin); tasks.append(PluginTask(target: nil, plugin: plugin)) }
+        return tasks
+    }
+
+    /// Gli strumenti da cui dipende un plugin, con i nomi con cui li chiede.
+    static func tools(of plugin: Node, in graph: Graph) throws -> [Tool] {
+        guard let package = graph.byID[plugin.package], let target = package.manifest.target(named: plugin.target) else { return [] }
+        var tools: [Tool] = []
+        func add(_ name: String, _ owner: PackageBuildInput, as shown: String) {
+            guard let target = owner.manifest.target(named: name) else { return }
+            switch target.kind {
+            case .executable: tools.append(.program(name: shown, node: Node(package: owner.identity, target: name, isHost: true)))
+            case .binary: tools.append(.binary(package: owner, target: target))
+            default: break
+            }
+        }
+        func product(_ need: ExternalDependency) throws {
+            let provider = try provider(of: need, for: package, byID: graph.byID)
+            for name in provider.manifest.products.first(where: { $0.name == need.product })?.targets ?? [] { add(name, provider, as: need.product) }
+        }
+        for dependency in target.dependencies {
+            switch dependency {
+            case .target(let name): add(name, package, as: name)
+            case .byName(let name): if package.manifest.target(named: name) != nil { add(name, package, as: name) } else { try product(.init(product: name, package: nil)) }
+            case .product(let name, let owner): try product(.init(product: name, package: owner))
+            }
+        }
+        return tools
+    }
+
+    /// Ciò da cui un target dipende: target dello stesso pacchetto e prodotti di altri.
+    static func needs(of node: Node, in graph: Graph) -> [(target: Node?, product: (name: String, package: PackageBuildInput)?)] {
+        guard let package = graph.byID[node.package], let target = package.manifest.target(named: node.target) else { return [] }
+        func product(_ name: String, _ owner: String?) -> (target: Node?, product: (name: String, package: PackageBuildInput)?)? {
+            (try? provider(of: .init(product: name, package: owner), for: package, byID: graph.byID)).map { (nil, (name, $0)) }
+        }
+        func local(_ name: String) -> (target: Node?, product: (name: String, package: PackageBuildInput)?) { (Node(package: node.package, target: name, isHost: false), nil) }
+        return target.dependencies.compactMap { dependency in
+            switch dependency {
+            case .target(let name): local(name)
+            case .byName(let name): package.manifest.target(named: name) != nil ? local(name) : product(name, nil)
+            case .product(let name, let owner): product(name, owner)
+            }
+        }
     }
 
     /// Trasforma le risorse di un target del pacchetto in `package`. `key` cambia quando cambia il loro contenuto.
@@ -192,7 +325,7 @@ extension PackageBuildPlan {
 
     /// I framework già compilati che servono, con il pacchetto che li indica.
     static func binaryTargets(imports: Set<String>, products: Set<String>, packages: [PackageBuildInput]) throws -> [(key: BinaryTarget, target: PackageManifest.Target, package: PackageBuildInput)] {
-        guard let (closures, _) = try plan(imports: imports, products: products, packages: packages) else { return [] }
+        guard let (closures, _) = try plan(imports: imports, products: products, plugins: [], packages: packages) else { return [] }
         return packages.flatMap { package in
             (closures[Use(package: package.identity, isHost: false)]?.validated.targets ?? []).filter { $0.kind == .binary && !$0.isHost }.map { (BinaryTarget(package: package.identity, name: $0.target.name), $0.target, package) }
         }
@@ -203,13 +336,16 @@ extension PackageBuildPlan {
         try make(imports: imports, products: products, packages: packages, binaries: [:], env: env, cacheRoot: cacheRoot, accessorSource: accessorSource)
     }
 
-    private static func plan(imports: Set<String>, products: Set<String>, packages: [PackageBuildInput]) throws -> (closures: [Use: Closure], byID: [PackageIdentity: PackageBuildInput])? {
+    private static func plan(imports: Set<String>, products: Set<String>, plugins: Set<String>, packages: [PackageBuildInput]) throws -> (closures: [Use: Closure], byID: [PackageIdentity: PackageBuildInput])? {
         let byID = Dictionary(packages.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
         var wanted: [Use: [String]] = [:]
         for package in packages {
             for product in package.manifest.products where product.kind == .library && package.products.contains(product.name) {
                 let modules = product.targets.compactMap { package.manifest.target(named: $0)?.moduleName }
                 if products.contains(product.name) || modules.contains(where: imports.contains) { wanted[Use(package: package.identity, isHost: false), default: []].append(product.name) }
+            }
+            for product in package.manifest.products where product.kind == .plugin && plugins.contains(product.name) && package.products.contains(product.name) {
+                wanted[Use(package: package.identity, isHost: true), default: []].append(product.name)
             }
         }
         guard !wanted.isEmpty else { return nil }
@@ -231,7 +367,7 @@ extension PackageBuildPlan {
                 closures[id] = Closure(products: products, validated: validated)
                 for need in validated.external {
                     let provider = try provider(of: need, for: package, byID: byID)
-                    guard provider.manifest.products.contains(where: { $0.name == need.product && $0.kind == .library }),
+                    guard provider.manifest.products.contains(where: { $0.name == need.product && ($0.kind == .library || need.isHost) }),
                           provider.products.contains(need.product) else {
                         throw PackageBuildPlanError.missingProduct(package: provider.manifest.name, product: need.product)
                     }
@@ -259,6 +395,8 @@ extension PackageBuildPlan {
     private static func edges(of node: Node, byID: [PackageIdentity: PackageBuildInput],
                               closures: [Use: Closure]) throws -> [Node] {
         guard let package = byID[node.package], let target = package.manifest.target(named: node.target) else { return [] }
+        // Un plugin non contiene gli strumenti da cui dipende: li avvia.
+        guard target.kind != .plugin else { return [] }
         var result: [Node] = []
         func local(_ name: String) { result.append(self.node(node.package, package, name, isHost: node.isHost)) }
         func external(_ need: ExternalDependency) throws {
@@ -291,8 +429,14 @@ extension PackageBuildPlan {
         return nil
     }
 
-    private static func topologicalOrder(packages: [PackageBuildInput], closures: [Use: Closure],
-                                         byID: [PackageIdentity: PackageBuildInput]) throws -> [Node] {
+    private static func topologicalOrder(packages: [PackageBuildInput], closures: [Use: Closure], byID: [PackageIdentity: PackageBuildInput]) throws -> [Node] {
+        try topologicalOrder(from: packages.flatMap { package in
+            (closures[Use(package: package.identity, isHost: false)]?.validated.targets ?? []).filter { !$0.isHost || $0.kind == .macro }
+                .map { Node(package: package.identity, target: $0.target.name, isHost: $0.isHost) }
+        }, closures: closures, byID: byID)
+    }
+
+    private static func topologicalOrder(from roots: [Node], closures: [Use: Closure], byID: [PackageIdentity: PackageBuildInput]) throws -> [Node] {
         var done = Set<Node>()
         var visiting: [Node] = []
         var order: [Node] = []
@@ -307,26 +451,25 @@ extension PackageBuildPlan {
             done.insert(node)
             order.append(node)
         }
-        for package in packages {
-            for target in closures[Use(package: package.identity, isHost: false)]?.validated.targets ?? [] where !target.isHost || target.kind == .macro {
-                try visit(Node(package: package.identity, target: target.target.name, isHost: target.isHost))
-            }
-        }
+        for root in roots { try visit(root) }
         return order
     }
 
-    private static func steps(for order: [Node], closures: [Use: Closure], byID: [PackageIdentity: PackageBuildInput],
+    private static func steps(for order: [Node], closures: [Use: Closure], byID: [PackageIdentity: PackageBuildInput], generated written: [Node: Generated],
                               binaries: [BinaryTarget: ResolvedBinary], env: PackageBuildEnvironment, cacheRoot: URL,
                               accessorSource: (String) -> String, convert: Convert?) throws -> [PackageBuildStep] {
         var built: [Node: PackageBuildStep] = [:]
         var modules: [Bool: [String: String]] = [:]
         var steps: [PackageBuildStep] = []
-        var plugin: PackageBuildStep?
-        if order.contains(where: \.isHost) {
-            let made = compilerPlugin(env: env, cacheRoot: cacheRoot)
-            plugin = made
-            steps.append(made)
+        func kind(_ node: Node) -> PackageManifest.Target.Kind? { byID[node.package]?.manifest.target(named: node.target)?.kind }
+        // I moduli che macro e plugin importano e che nessun pacchetto contiene.
+        let forMacros = order.contains { kind($0) == .macro } ? [synthetic(SwiftSyntaxPackage.compilerPluginModule, SwiftSyntaxPackage.compilerPlugin, after: [], env: env, cacheRoot: cacheRoot)] : []
+        var forPlugins: [PackageBuildStep] = []
+        if order.contains(where: { kind($0) == .plugin }) {
+            forPlugins = [synthetic(PluginAPI.module, PluginAPI.source, after: [], env: env, cacheRoot: cacheRoot)]
+            forPlugins.append(synthetic(PluginAPI.xcodeModule, PluginAPI.xcodeSource, after: forPlugins, env: env, cacheRoot: cacheRoot))
         }
+        steps += forMacros + forPlugins
         for node in order {
             guard let package = byID[node.package],
                   var validated = validated(node, closures) else { continue }
@@ -342,7 +485,7 @@ extension PackageBuildPlan {
             try collect(node)
             let all = order.filter(needed.contains).compactMap { built[$0] }
             // Ciò che serve alle macro usate da questo modulo non serve al modulo: del resto bastano le macro.
-            let dependencies = all.filter { node.isHost ? $0.kind != .macro : !$0.isHost } + (node.isHost ? [plugin].compactMap { $0 } : [])
+            let dependencies = all.filter { node.isHost ? $0.kind != .macro : !$0.isHost } + (!node.isHost ? [] : kind(node) == .plugin ? forPlugins : forMacros)
             let macros = all.filter { $0.kind == .macro }
             let settings = validated.target.settings.flags.flatMap { $0 }
             let swiftVersion = package.manifest.languageMode(for: validated.target)
@@ -358,30 +501,53 @@ extension PackageBuildPlan {
                     validated.resources += output.files.filter { !taken.contains($0.path.lowercased()) }.map { ResolvedResource(source: $0.url, destination: $0.path, isCopy: true) }
                 } catch { throw PackageBuildPlanError.rejected(TargetRejection(target: node.target, localized: OnDeviceError.describe(error))) }
             }
+            let sources = written[node]?.sources ?? []
+            if validated.kind == .swift || validated.kind == .macro { generated += sources.filter { $0.pathExtension.lowercased() == "swift" } }
+            let native = validated.kind == .clang ? sources.filter { NativeLanguage($0) != nil } : []
+            for file in written[node]?.resources ?? [] where !validated.resources.contains(where: { $0.destination.lowercased() == file.lastPathComponent.lowercased() }) {
+                validated.resources.append(ResolvedResource(source: file, destination: file.lastPathComponent, isCopy: false))
+            }
             let bundle = try resourceBundle(of: validated, package: package, accessorSource: accessorSource)
             // I sorgenti contano sempre: quelli di un pacchetto locale cambiano senza che cambi la versione.
             let binary = binaries[BinaryTarget(package: node.package, name: node.target)]
             let sourceFiles = try validated.inputs.map { (name: ProjectPaths.relative($0, to: package.directory), contents: try Data(contentsOf: $0)) }
-                + generated.map { (name: "generato:" + $0.lastPathComponent, contents: try Data(contentsOf: $0)) }
+                + (generated + sources.filter { !generated.contains($0) }).map { (name: "generato:" + $0.lastPathComponent, contents: try Data(contentsOf: $0)) }
             let key = SourceDigest.compute(files: try resourceDigestFiles(validated) + sourceFiles, salt: [
                 package.identity.id, package.tag.name, package.tag.commit ?? "-", validated.target.name,
                 String(describing: validated.kind), validated.headers.joined(separator: ","),
                 validated.clang.allArguments.joined(separator: "\n"), validated.moduleMap ?? "-", binary?.stamp ?? "-",
                 env.compilerID, env.sdkVersion, env.triple, String(swiftVersion), settings.joined(separator: "\n"),
                 bundle?.directoryName ?? "-", bundle?.accessorSource ?? "-", bundle?.defaultLocalization ?? "-",
-            ] + (node.isHost ? ["macro"] : []) + macros.map(\.key) + dependencies.map(\.key))
+            ] + (node.isHost ? ["macro", validated.isProgram ? node.target : "-"] : []) + macros.map(\.key) + dependencies.map(\.key))
             let directory = cacheRoot.appendingPathComponent(key), isSwift = validated.kind == .swift || validated.kind == .macro
             var step = PackageBuildStep(
                 package: package.manifest.name, identity: package.identity.id, tag: package.tag.name, module: module,
                 kind: validated.kind, key: key, directory: directory, packageRoot: package.directory,
-                sources: validated.sourceFiles + (isSwift ? generated : []) + (isSwift && bundle != nil ? [directory.appendingPathComponent(ResourceAccessor.fileName)] : []),
+                sources: validated.sourceFiles + native + (isSwift ? generated : []) + (isSwift && bundle != nil ? [directory.appendingPathComponent(ResourceAccessor.fileName)] : []),
                 includeDirectory: validated.includeDirectory, headers: validated.headers,
                 swiftVersion: swiftVersion, settings: settings,
                 importPaths: dependencies.filter { $0.kind == .swift }.map(\.directory.path),
                 clangFlags: dependencies.filter { $0.kind != .swift }.flatMap(PackageBuildPlan.clangFlags(for:)) + (isSwift ? PackageBuildStep.macroFlags(for: macros) : []))
             step.isHost = node.isHost
-            if validated.kind == .macro { step.linked = dependencies }
-            step.resourceBundle = bundle
+            if validated.kind == .macro || validated.isProgram { step.linked = dependencies }
+            if node.isHost, validated.isProgram {
+                step.program = node.target
+                // Come SwiftPM: `main.swift` è una serie di istruzioni, e anche un file solo che non dichiara il punto di partenza.
+                step.isScript = validated.target.kind == .executable && isSwift && (step.sources.contains { $0.lastPathComponent == "main.swift" }
+                    || (step.sources.count == 1 && !((try? String(contentsOf: step.sources[0], encoding: .utf8)) ?? "").contains("@main")))
+            }
+            step.usesSyntax = node.isHost && (dependencies.contains(where: \.usesSyntax) || validated.target.dependencies.contains {
+                switch $0 {
+                case .byName(let name): package.manifest.target(named: name) == nil && SwiftSyntaxPackage.provides(.init(product: name, package: nil), in: package.manifest)
+                case .product(let name, let owner): SwiftSyntaxPackage.provides(.init(product: name, package: owner), in: package.manifest)
+                case .target: false
+                }
+            })
+            if node.isHost, let bundle {
+                // Il codice che gira qui cerca le sue risorse accanto a sé, e non nell'app.
+                step.resourceBundle = ResourceBundleSpec(package: bundle.package, target: bundle.target, files: bundle.files, defaultLocalization: bundle.defaultLocalization,
+                                                         accessorSource: ResourceAccessor.hostSource(folder: directory.appendingPathComponent(bundle.directoryName).path))
+            } else { step.resourceBundle = bundle }
             step.linker = validated.target.linker
             step.binary = binary
             step.generatedModuleMap = validated.moduleMap
@@ -393,13 +559,12 @@ extension PackageBuildPlan {
         return steps
     }
 
-    /// Il modulo `SwiftCompilerPlugin`, che ogni macro importa.
-    private static func compilerPlugin(env: PackageBuildEnvironment, cacheRoot: URL) -> PackageBuildStep {
-        let source = SwiftSyntaxPackage.compilerPlugin, name = SwiftSyntaxPackage.compilerPluginModule
-        let key = SourceDigest.compute(files: [(name: name, contents: Data(source.utf8))], salt: ["macro", env.compilerID, env.sdkVersion, env.triple])
+    /// Un modulo il cui codice sta nell'app e non in un pacchetto.
+    private static func synthetic(_ name: String, _ source: String, after: [PackageBuildStep], env: PackageBuildEnvironment, cacheRoot: URL) -> PackageBuildStep {
+        let key = SourceDigest.compute(files: [(name: name, contents: Data(source.utf8))], salt: ["macro", env.compilerID, env.sdkVersion, env.triple] + after.map(\.key))
         let directory = cacheRoot.appendingPathComponent(key), file = directory.appendingPathComponent("\(name).swift")
-        var step = PackageBuildStep(package: "swift-syntax", identity: "swiftlang/swift-syntax", tag: "-", module: name, kind: .swift, key: key, directory: directory, packageRoot: directory,
-                                    sources: [file], includeDirectory: nil, headers: [], swiftVersion: 5, settings: [], importPaths: [], clangFlags: [])
+        var step = PackageBuildStep(package: name, identity: "app/\(name)", tag: "-", module: name, kind: .swift, key: key, directory: directory, packageRoot: directory,
+                                    sources: [file], includeDirectory: nil, headers: [], swiftVersion: 5, settings: [], importPaths: after.map(\.directory.path), clangFlags: [])
         step.isHost = true
         step.generatedSource = source
         return step

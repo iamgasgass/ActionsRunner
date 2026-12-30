@@ -94,6 +94,12 @@ public struct PackageManifest: Equatable, Sendable {
         }
     }
 
+    /// Un plugin scritto in `plugins:`, con il pacchetto che lo fornisce se non è questo.
+    struct PluginUse: Equatable, Hashable, Sendable {
+        let name: String
+        let package: String?
+    }
+
     public struct Target: Equatable, Sendable {
         public enum Kind: Equatable, Sendable { case regular, executable, test, binary, macro, plugin, systemLibrary }
         public let name: String
@@ -111,7 +117,9 @@ public struct PackageManifest: Equatable, Sendable {
         /// For a binary target that isn't in the repository.
         var binaryURL: String?
         var checksum: String?
-        public let usesPlugins: Bool
+        /// I plugin di build che scrivono una parte dei sorgenti o delle risorse; quelli che controllano soltanto lo stile non ci sono.
+        let plugins: [PluginUse]
+        public var usesPlugins: Bool { !plugins.isEmpty }
         public var settings: Settings
 
         public var moduleName: String { PackageManifest.moduleName(for: name) }

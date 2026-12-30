@@ -1,0 +1,188 @@
+import CryptoKit
+import Foundation
+import OnDeviceRun
+
+/// Esegue un programma per arm64, che iOS non lascerebbe avviare, dentro all'app: il codice lo legge OnDeviceRun.
+///
+/// Uno alla volta, perché uscite, cartella corrente e variabili d'ambiente sono di tutta l'app.
+enum ProgramRunner {
+    struct Outcome {
+        let code: Int32
+        let output: Data
+        let error: Data
+    }
+
+    static var isAvailable: Bool { odrun_is_available() }
+
+    private static let lock = NSLock()
+    /// Il sistema non sa dimenticare i tipi di Swift: questi programmi restano in memoria e si eseguono di nuovo.
+    nonisolated(unsafe) private static var kept: [String: OpaquePointer] = [:]
+    /// Il percorso del programma in corso, per chi se lo chiede.
+    nonisolated(unsafe) private static var path = ""
+
+    /// Vero per un file Mach-O, anche con più processori.
+    static func isProgram(_ head: Data) -> Bool {
+        guard head.count > 8 else { return false }
+        let magic = head.prefix(4).map { $0 }
+        // La stessa sequenza inizia i file .class di Java, dove però segue una versione molto più alta del numero di processori.
+        return magic == [0xCF, 0xFA, 0xED, 0xFE] || (magic == [0xCA, 0xFE, 0xBA, 0xBE] && head.dropFirst(4).prefix(3).allSatisfy { $0 == 0 } && head[head.startIndex + 7] < 20)
+    }
+
+    /// La parte per arm64 di un file con più processori.
+    static func slice(_ data: Data) -> Data? {
+        func number(_ offset: Int) -> Int { data.dropFirst(offset).prefix(4).reduce(0) { $0 << 8 | Int($1) } }
+        guard data.prefix(4).elementsEqual([0xCA, 0xFE, 0xBA, 0xBE]) else { return data }
+        for index in 0..<min(number(4), 20) {
+            let entry = 8 + index * 20, offset = number(entry + 8), size = number(entry + 12)
+            guard number(entry) == 0x0100000C, number(entry + 4) & 0xFFFFFF != 2 else { continue }
+            guard offset > 0, size > 0, offset + size <= data.count else { return nil }
+            return Data(data.dropFirst(offset).prefix(size))
+        }
+        return nil
+    }
+
+    /// - scratch: una cartella per i file temporanei.
+    static func run(_ file: URL, arguments: [String], environment: [String: String], folder: URL, input: Data = Data(), scratch: URL) throws -> Outcome {
+        let name = file.lastPathComponent
+        func unsupported(_ why: String) -> ShellUnsupported { ShellUnsupported(detail: "il programma \(name) (\(why))") }
+        guard isAvailable else { throw unsupported("serve un processore arm64") }
+        while !lock.lock(before: Date().addingTimeInterval(0.25)) { try Task.checkCancellation() }
+        defer { lock.unlock() }
+
+        let data = try Data(contentsOf: file, options: .mappedIfSafe), key = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let image: OpaquePointer
+        if let ready = kept[key] { image = ready } else {
+            guard let code = slice(data) else { throw unsupported("non contiene una versione per arm64") }
+            var message = [CChar](repeating: 0, count: 256)
+            guard let made = code.withUnsafeBytes({ odrun_load($0.baseAddress, code.count, { symbol, _ in symbol.flatMap { ProgramSymbols.address(of: $0) } }, nil, &message) }) else {
+                throw unsupported(message.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+            }
+            image = made
+            if odrun_is_permanent(image) { kept[key] = image }
+        }
+        defer { if kept[key] == nil { odrun_unload(image) } }
+
+        let fm = FileManager.default, names = ["in", "out", "err"].map { scratch.appendingPathComponent("\(UUID().uuidString).\($0)") }
+        try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { for url in names { try? fm.removeItem(at: url) } }
+        try input.write(to: names[0])
+        for url in names.dropFirst() { try Data().write(to: url) }
+
+        path = file.path
+        let result = try inside(folder: folder, environment: environment, files: names.map(\.path), arguments: [file.path] + arguments) { count, words in
+            odrun_run(image, count, words, words + Int(count) + 1, { _ in Task.isCancelled }, nil)
+        }
+        try Task.checkCancellation()
+        let output = (try? Data(contentsOf: names[1])) ?? Data()
+        var error = (try? Data(contentsOf: names[2])) ?? Data()
+        switch Int(result.status) {
+        case ODRUN_EXITED: return Outcome(code: result.code, output: output, error: error)
+        case ODRUN_CANCELLED: throw CancellationError()
+        default:
+            let text = MacroHost.problem(result) ?? "si è fermato"
+            // Una funzione che qui non esiste, e non un errore del programma.
+            if text.hasPrefix("usa ") { throw unsupported(text) }
+            error.append(Data("\(name): \(text)\n".utf8))
+            return Outcome(code: 134, output: output, error: error)
+        }
+    }
+
+    /// Prepara ciò che un programma trova quando parte, e rimette tutto com'era.
+    private static func inside(folder: URL, environment: [String: String], files: [String], arguments: [String], _ body: (Int32, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> odrun_result) throws -> odrun_result {
+        let fm = FileManager.default, before = fm.currentDirectoryPath
+        guard fm.changeCurrentDirectoryPath(folder.path) else { throw OnDeviceError("La cartella \(folder.lastPathComponent) non si apre.") }
+        defer { _ = fm.changeCurrentDirectoryPath(before) }
+        // La cartella dell'app e quella dei file temporanei restano le sue: in altre non si può scrivere.
+        let values = environment.filter { !["HOME", "TMPDIR"].contains($0.key) && !$0.key.contains("=") && !$0.key.isEmpty }
+        let old = values.keys.map { key in (key, getenv(key).map { String(cString: $0) }) }
+        for (key, value) in values { setenv(key, value, 1) }
+        defer { for (key, value) in old { if let value { setenv(key, value, 1) } else { unsetenv(key) } } }
+
+        fflush(nil)
+        let saved = (0...2).map { dup(Int32($0)) }
+        for (index, file) in files.enumerated() {
+            let handle = open(file, index == 0 ? O_RDONLY : O_WRONLY | O_APPEND)
+            if handle >= 0 { dup2(handle, Int32(index)); close(handle) }
+        }
+        ProgramSymbols.forgetInput()
+        defer {
+            fflush(nil)
+            ProgramSymbols.forgetInput()
+            for (index, handle) in saved.enumerated() where handle >= 0 { dup2(handle, Int32(index)); close(handle) }
+        }
+
+        // Le parole restano in memoria: un thread del programma potrebbe leggerle dopo la fine. Dopo gli argomenti viene l'ambiente, vuoto.
+        let words = UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>.allocate(capacity: arguments.count + 2)
+        for (index, word) in arguments.enumerated() { words[index] = strdup(word) }
+        words[arguments.count] = nil
+        words[arguments.count + 1] = nil
+        let mine = CommandLine.arguments
+        CommandLine.arguments = arguments
+        defer { CommandLine.arguments = mine }
+        #if canImport(Darwin)
+        let (oldWords, oldCount) = (_NSGetArgv().pointee, _NSGetArgc().pointee)
+        (_NSGetArgv().pointee, _NSGetArgc().pointee) = (words, Int32(arguments.count))
+        defer { (_NSGetArgv().pointee, _NSGetArgc().pointee) = (oldWords, oldCount) }
+        #endif
+        return body(Int32(arguments.count), words)
+    }
+
+    /// Per `_NSGetExecutablePath`.
+    static func copyPath(to buffer: UnsafeMutablePointer<CChar>?, _ size: UnsafeMutablePointer<UInt32>?) -> Int32 {
+        let text = Array(path.utf8CString)
+        guard let size else { return -1 }
+        guard let buffer, size.pointee >= text.count else { size.pointee = UInt32(text.count); return -1 }
+        text.withUnsafeBufferPointer { buffer.update(from: $0.baseAddress!, count: text.count) }
+        return 0
+    }
+}
+
+/// Le funzioni che un programma trova al posto di quelle del sistema.
+enum ProgramSymbols {
+    private static func pointer<T>(_ function: T) -> UnsafeMutableRawPointer { unsafeBitCast(function, to: UnsafeMutableRawPointer.self) }
+
+    /// Chi le usa deve fermare sé stesso e non l'app.
+    static let stops: [String: UnsafeMutableRawPointer] = {
+        let exit: @convention(c) (Int32) -> Void = { odrun_exit($0) }
+        let abort: @convention(c) () -> Void = { odrun_trap("si è fermato da solo") }
+        let end = pointer(exit), stop = pointer(abort)
+        return ["_exit": end, "__exit": end, "__Exit": end, "_quick_exit": end, "_abort": stop, "_raise": stop, "_kill": stop, "_pthread_kill": stop]
+    }()
+
+    private static let replaced: [String: UnsafeMutableRawPointer] = {
+        let nothing: @convention(c) () -> Int = { 0 }
+        let wait: @convention(c) () -> Void = { odrun_wait() }
+        let place: @convention(c) (UnsafeMutablePointer<CChar>?, UnsafeMutablePointer<UInt32>?) -> Int32 = { ProgramRunner.copyPath(to: $0, $1) }
+        // Le uscite servono anche al programma che viene dopo.
+        let shut: @convention(c) (Int32) -> Int32 = { $0 > 2 ? close($0) : 0 }
+        let shutFile: @convention(c) (UnsafeMutablePointer<FILE>?) -> Int32 = { file in
+            guard let file else { return -1 }
+            return fileno(file) > 2 ? fclose(file) : fflush(file)
+        }
+        let empty = pointer(nothing)
+        var result = stops
+        // Le funzioni da chiamare alla fine le chiamerebbe l'app, quando si chiude. I segnali servono all'esecutore.
+        for name in ["_atexit", "___cxa_atexit", "___cxa_thread_atexit", "__tlv_atexit", "_signal", "_sigaction", "_sigaltstack", "_setrlimit"] { result[name] = empty }
+        for name in ["_dispatch_main", "_swift_task_asyncMainDrainQueue"] { result[name] = pointer(wait) }
+        result["__NSGetExecutablePath"] = pointer(place)
+        for name in ["_close", "_close$NOCANCEL"] { result[name] = pointer(shut) }
+        result["_fclose"] = pointer(shutFile)
+        // Qui un programma non ne può avviare un altro.
+        for name in ["_fork", "_vfork", "_posix_spawn", "_posix_spawnp", "_execv", "_execve", "_execvp", "_execl", "_execlp", "_execle", "_system", "_popen"] { result[name] = odrun_missing(name) }
+        return result
+    }()
+
+    static func address(of symbol: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
+        if let found = replaced[String(cString: symbol)] { return found }
+        // Nei file i nomi hanno un trattino basso in più. Tra le librerie già caricate può esserci swift-syntax.
+        return dlsym(UnsafeMutableRawPointer(bitPattern: -2), symbol.pointee == CChar(UInt8(ascii: "_")) ? symbol + 1 : symbol)
+    }
+
+    /// Dimentica ciò che è stato letto in anticipo dall'ingresso di un altro programma.
+    static func forgetInput() {
+        clearerr(stdin)
+        #if canImport(Darwin)
+        fpurge(stdin)
+        #endif
+    }
+}
