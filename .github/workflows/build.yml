@@ -3,6 +3,8 @@ name: Build iOS App
 on:
   push:
     branches: [main, master, wright]
+    # Il compilatore di Rust ha il suo workflow.
+    paths-ignore: ["OnDevice/rust/**", ".github/workflows/rust.yml"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
