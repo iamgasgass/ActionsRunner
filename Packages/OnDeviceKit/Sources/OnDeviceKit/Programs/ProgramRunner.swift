@@ -225,10 +225,27 @@ enum ProgramSymbols {
     nonisolated(unsafe) private static var started: [String: UnsafeMutableRawPointer] = [:]
     private static let startedLock = NSLock()
     /// Con un elenco vuoto i programmi tornano a non poterne avviare.
-    static func setStarters(_ functions: [String: UnsafeMutableRawPointer]) { startedLock.withLock { started = Dictionary(uniqueKeysWithValues: functions.map { ("_" + $0, $1) }) } }
+    static func setStarters(_ functions: [String: UnsafeMutableRawPointer]) {
+        func function<T>(_ name: String, _ type: T.Type) -> T? { functions[name].map { unsafeBitCast($0, to: type) } }
+        typealias Actions = UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+        var forks = false
+        if let prepare = function("posix_spawn_file_actions_init", (@convention(c) (Actions) -> Int32).self), let destroy = function("posix_spawn_file_actions_destroy", (@convention(c) (Actions) -> Int32).self),
+           let copy = function("posix_spawn_file_actions_adddup2", (@convention(c) (Actions, Int32, Int32) -> Int32).self), let shut = function("posix_spawn_file_actions_addclose", (@convention(c) (Actions, Int32) -> Int32).self),
+           let move = function("posix_spawn_file_actions_addchdir_np", (@convention(c) (Actions, UnsafePointer<CChar>?) -> Int32).self), functions["posix_spawnp"] != nil, functions["waitpid"] != nil, functions["wait4"] != nil, functions["execvp"] != nil {
+            var all = odrun_starters()
+            all.actions_init = prepare; all.actions_destroy = destroy; all.actions_dup2 = copy; all.actions_close = shut; all.actions_chdir = move
+            all.spawnp = unsafeBitCast(functions["posix_spawnp"], to: type(of: all.spawnp)); all.waitpid = unsafeBitCast(functions["waitpid"], to: type(of: all.waitpid))
+            all.wait4 = unsafeBitCast(functions["wait4"], to: type(of: all.wait4)); all.execvp = unsafeBitCast(functions["execvp"], to: type(of: all.execvp))
+            odrun_set_starters(&all)
+            forks = true
+        } else { odrun_set_starters(nil) }
+        startedLock.withLock { started = Dictionary(uniqueKeysWithValues: functions.map { ("_" + $0, $1) }); canFork = forks }
+    }
+    /// Vero se i programmi possono chiedere una copia di sé con cui avviarne un altro.
+    nonisolated(unsafe) private static var canFork = false
 
     static func address(of symbol: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
-        if let found = startedLock.withLock({ started[String(cString: symbol)] }) { return found }
+        if let found = startedLock.withLock({ canFork ? odrun_fork_function(symbol) ?? started[String(cString: symbol)] : started[String(cString: symbol)] }) { return found }
         if let found = replaced[String(cString: symbol)] { return found }
         // Nei file i nomi hanno un trattino basso in più. Tra le librerie già caricate può esserci swift-syntax.
         return dlsym(UnsafeMutableRawPointer(bitPattern: -2), symbol.pointee == CChar(UInt8(ascii: "_")) ? symbol + 1 : symbol)

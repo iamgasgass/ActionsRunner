@@ -78,7 +78,8 @@ private func packages(macro: String = "struct Raddoppia {}") throws -> [PackageB
         compile.usesMacros = true
         let user = try BuildArgs.package(compile, env: env, optimize: true)
         #expect(user.contains("arm64-apple-ios26.0-simulator") && user.contains("/porta") && !user.contains("/server") && !user.contains("/moduli"))
-        #expect(!user.contains("-stdlib++-isystem"))
+        env.cxxOverlay = "/overlay"
+        #expect(try !BuildArgs.package(compile, env: env, optimize: true).contains("-vfsoverlay"))
         // Gli header di C++ servono solo a chi usa C++ da Swift.
         func swift(_ values: [String: String]) -> SwiftModuleOptions {
             var settings = BuildSettings()
@@ -88,7 +89,11 @@ private func packages(macro: String = "struct Raddoppia {}") throws -> [PackageB
         let options = swift(["SWIFT_OBJC_INTEROP_MODE": "objcxx", "CLANG_CXX_LANGUAGE_STANDARD": "c++20"])
         #expect(options.flags.contains(SwiftModuleOptions.cxxInterop) && options.flags.contains("-std=c++20"))
         let cxx = PackageModuleCompile(sources: compile.sources, moduleName: "M", swiftVersion: 5, settings: options.flags, importPaths: [], objectOut: "/M.o", moduleOut: "/M.swiftmodule")
-        #expect(try BuildArgs.package(cxx, env: env, optimize: true).contains("/res/c++/v1"))
+        #expect(try BuildArgs.package(cxx, env: env, optimize: true).value(after: "-vfsoverlay") == "/overlay")
+        // La cartella più interna per prima, altrimenti la nasconderebbe l'altra.
+        let folder = try makeScratchDirectory(), overlay = try HeaderOverlay.write(env, in: folder)
+        let roots = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: overlay)) as? [String: Any])["roots"] as? [[String: String]]
+        #expect(roots?.map { $0["name"] } == ["/sdk/usr/include/c++/v1", "/sdk/usr/include"] && roots?.map { $0["external-contents"] } == ["/res/c++/v1", "/res/sdk-headers"])
         #expect(swift(["CLANG_CXX_LANGUAGE_STANDARD": "c++20"]).flags.isEmpty)
         let link = BuildArgs.linkMacro(objects: ["/M.o"], output: "/M.macro", frameworks: ["Foundation"], libraries: ["z"], env: env)
         #expect(link.contains("-dylib") && link.contains("dynamic_lookup") && link.contains("17.0") && link.contains("-lz"))

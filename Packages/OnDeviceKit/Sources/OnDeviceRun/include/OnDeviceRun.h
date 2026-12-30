@@ -101,6 +101,24 @@ bool odrun_finish(void);
 /// Un indirizzo per una funzione che qui non c'è: chi la usa si ferma, e il messaggio dice quale.
 void *odrun_missing(const char *name);
 
+/// Con che cosa un programma ne avvia altri. `spawnp` e le sue azioni hanno la forma di quelle del sistema.
+typedef struct {
+    int (*actions_init)(void **actions);
+    int (*actions_destroy)(void **actions);
+    int (*actions_dup2)(void **actions, int from, int to);
+    int (*actions_close)(void **actions, int file);
+    int (*actions_chdir)(void **actions, const char *path);
+    int (*spawnp)(int *pid, const char *program, void *const *actions, const void *attributes, char *const *arguments, char *const *environment);
+    int (*waitpid)(int pid, int *status, int options);
+    int (*wait4)(int pid, int *status, int options, void *usage);
+    int (*execvp)(const char *program, char *const *arguments);
+} odrun_starters;
+/// NULL: i programmi non ne possono avviare.
+void odrun_set_starters(const odrun_starters *starters);
+/// `fork` e ciò che un programma chiama tra quella e `exec`, scritto come nel file (`_fork`), oppure NULL. La copia non esiste davvero:
+/// lo stesso thread fa prima la sua parte, e quando avvia l'altro programma torna a `fork` con il suo numero e la memoria di allora.
+void *odrun_fork_function(const char *name);
+
 /// Istruzioni eseguite dal thread, per le prove.
 uint64_t odrun_count(void);
 #endif

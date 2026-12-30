@@ -547,6 +547,33 @@ static void *run_main(void *argument) {
     return NULL;
 }
 
+/// Il programma in corso.
+static odrun_image *_Atomic active;
+
+/// Le variabili globali del programma in corso, per rimetterle com'erano.
+typedef struct { uint8_t *place, *copy; size_t size; } Saved;
+void *odrun_save_globals(void) {
+    odrun_image *image = atomic_load(&active);
+    Saved *all = calloc((MAX_LIBRARIES + 1) * MAX_SEGMENTS + 1, sizeof *all);
+    if (!image || !all) { free(all); return NULL; }
+    int count = 0;
+    for (int l = 0; l <= image->libraryCount; l++) {
+        odrun_image *each = l < image->libraryCount ? image->libraries[l] : image;
+        for (int i = 0; i < each->segments; i++) {
+            const Segment *segment = &each->segment[i];
+            if (!(segment->initial & 2) || !segment->length || !strncmp(segment->name, "__DATA_CONST", 16)) continue;
+            Saved *one = &all[count];
+            *one = (Saved){(uint8_t *)(segment->address + each->slide), malloc(segment->length), segment->length};
+            if (one->copy) { memcpy(one->copy, one->place, one->size); count++; }
+        }
+    }
+    return all;
+}
+void odrun_restore_globals(void *saved, bool applies) {
+    for (Saved *one = saved; one && one->place; one++) { if (applies && one->copy) memcpy(one->place, one->copy, one->size); free(one->copy); }
+    free(saved);
+}
+
 odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environment, bool (*is_cancelled)(void *), void *context) {
     Run *run = calloc(1, sizeof *run);
     *run = (Run){.image = image, .argc = argc, .argv = argv, .environment = environment, .users = 2};
@@ -565,6 +592,7 @@ odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environ
             remember(each);
         } else for (uint32_t i = 0; i < each->globalCount; i++) memcpy(each->globals[i].place, each->globals[i].start, each->globals[i].size);
     }
+    atomic_store(&active, image);
     pthread_t thread;
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -586,6 +614,7 @@ odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environ
         for (int i = 0; i < each->codes; i++) odrun_retire_code(each->code[i], true);
     }
     odrun_finish();
+    atomic_store(&active, NULL);
     leave(run);
     return result;
 }

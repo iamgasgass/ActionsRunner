@@ -17,6 +17,8 @@ public struct BuildEnvironment: Equatable, Sendable {
     var macroGate: String?
     /// Le librerie con cui il codice Swift usa quello C++. Vuoto se l'app non le contiene.
     var cxxInterop: [String] = []
+    /// Fa trovare nell'SDK gli header che non contiene, a chi legge C++ da Swift. Vedi `HeaderOverlay`.
+    var cxxOverlay: String?
 
     /// Per il codice che gira durante la compilazione.
     var host: BuildEnvironment {
@@ -92,9 +94,11 @@ public enum BuildArgs {
         ] + otherHeaders(env).flatMap { ["-Xcc", $0] }
     }
 
+    static func systemHeaders(_ env: BuildEnvironment) -> String { env.resourceDir + "/sdk-headers" }
+
     /// Gli header di sistema che l'SDK scaricato non contiene, come `pthread.h`. Si cercano per ultimi: con un SDK completo non servono.
     private static func otherHeaders(_ env: BuildEnvironment) -> [String] {
-        env.triple.contains("-ios") ? ["-idirafter", env.resourceDir + "/sdk-headers"] : []
+        env.triple.contains("-ios") ? ["-idirafter", systemHeaders(env)] : []
     }
 
     /// Un modulo del progetto (app o framework interno), compilato per intero in una sola chiamata.
@@ -157,9 +161,10 @@ public enum BuildArgs {
         return args + ["-num-threads", String(threads)] + compile.sources.indices.flatMap { ["-o", PackageBuildStep.object($0, of: compile.objectOut)] }
     }
 
-    /// Quando Swift legge header di C++ gli serve anche la libreria standard, che l'SDK scaricato non contiene.
+    /// Quando Swift legge header di C++ gli serve anche la libreria standard, che l'SDK scaricato non contiene. Le opzioni di `-Xcc` non bastano:
+    /// il compilatore non le passa quando crea da sé i moduli `Cxx` e `CxxStdlib`, mentre questa sì.
     private static func cxxInterop(_ flags: [String], _ env: BuildEnvironment) -> [String] {
-        flags.contains(SwiftModuleOptions.cxxInterop) ? ["-Xcc", "-stdlib++-isystem", "-Xcc", cxxHeaders(env)] : []
+        flags.contains(SwiftModuleOptions.cxxInterop) ? env.cxxOverlay.map { ["-vfsoverlay", $0] } ?? [] : []
     }
 
     // MARK: C, C++, Objective-C

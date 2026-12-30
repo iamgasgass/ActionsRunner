@@ -63,6 +63,8 @@ struct CPU {
 _Static_assert(offsetof(CPU, pc) == 272 && offsetof(CPU, host) == 280 && offsetof(CPU, v) == 288, "odrun_enter legge queste posizioni");
 _Static_assert(offsetof(CPU, previous) == 824 && offsetof(CPU, thread) == 832, "odrun_leave legge queste posizioni");
 
+typedef struct Fork Fork;
+
 typedef struct Root {
     jmp_buf back;
     struct Root *previous;
@@ -80,6 +82,7 @@ struct Thread {
     Root *root;
     uint64_t count;
     int generation;       // Il programma per cui lavora.
+    Fork *fork;           // Il programma crede di essere la copia che ha chiesto con `fork`.
 };
 
 _Static_assert(offsetof(Thread, low) == 8 && offsetof(Thread, high) == 16 && offsetof(Thread, next) == 24, "lo legge RETURN_ADDRESS");
@@ -375,6 +378,8 @@ OP(tbnz) { if (X(d) >> op->a & 1) JUMP(op->i); NEXT; }
 OP(br) { FAR(X(n)); }
 OP(blr) { uint64_t target = X(n); c->x[30] = here(c, op) + 4; FAR(target); }
 
+static uint64_t rewind_fork(CPU *c);
+
 /// Va a `target`, che non è nel codice in corso: può essere altro codice da leggere, il punto in cui tornare o una funzione vera.
 /// Lascia in `pc` da dove continuare, o zero se la chiamata è finita.
 static void go(CPU *c, uint64_t target) {
@@ -387,6 +392,7 @@ static void go(CPU *c, uint64_t target) {
         uint64_t link = c->x[30];
         odrun_leave(c, target);
         if (!LIKELY(c->thread->generation == atomic_load_explicit(&generation, memory_order_relaxed))) stop(ODRUN_CANCELLED, 0, "");
+        if (!LIKELY(!c->thread->fork)) { uint64_t parent = rewind_fork(c); if (parent) link = parent; }
         target = link;
     }
 }
@@ -592,6 +598,7 @@ OP(unknown) {
 
 #include "decode.inc"
 #include "host.inc"
+#include "fork.inc"
 
 #else
 
@@ -616,4 +623,6 @@ _Noreturn void odrun_wait(void) { __builtin_trap(); }
 bool odrun_pending(odrun_result *result) { (void)result; return false; }
 bool odrun_finish(void) { return true; }
 void *odrun_missing(const char *name) { (void)name; return NULL; }
+void odrun_set_starters(const odrun_starters *starters) { (void)starters; }
+void *odrun_fork_function(const char *name) { (void)name; return NULL; }
 #endif

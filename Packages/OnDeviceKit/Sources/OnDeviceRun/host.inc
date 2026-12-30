@@ -30,7 +30,7 @@ static Thread *this_thread(void) {
         thread->next = atomic_load(&odrun_threads);
         while (!atomic_compare_exchange_weak(&odrun_threads, &thread->next, thread)) {}
     }
-    thread->current = NULL; thread->root = NULL; thread->count = 0; thread->landing = 0;
+    thread->current = NULL; thread->root = NULL; thread->count = 0; thread->landing = 0; thread->fork = NULL;
 #ifdef __APPLE__
     thread->high = (uint64_t)pthread_get_stackaddr_np(pthread_self());
     thread->low = thread->high - pthread_get_stacksize_np(pthread_self());
@@ -88,6 +88,7 @@ static _Noreturn void unavailable(uint64_t address) {
 static bool is_missing(uint64_t address) { return missing && address - (uint64_t)missing < (uint64_t)missing_count * MISSING_STEP; }
 
 static void install(void);
+static void forget_fork(Thread *thread);
 
 void *odrun_missing(const char *name) {
     install();
@@ -304,6 +305,7 @@ odrun_result odrun_protect(void (*function)(void *), void *context) {
     Root root = {.previous = thread->root, .current = thread->current, .result = &result};
     if (!_setjmp(root.back)) { thread->root = &root; function(context); }
     thread->root = root.previous;
+    if (!root.current) forget_fork(thread);
     if (thread->current && !root.current) leave_program(thread);
     thread->current = root.current;
     return result;

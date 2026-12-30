@@ -77,7 +77,22 @@ public struct ToolchainLayout: Sendable {
             let file = "libswift\(name).\(device ? "ios" : "iossim").a"
             return try? ClangRuntimeStore(bundled: resources.appendingPathComponent(Self.resourceDirName), cache: runtimeCache.appendingPathComponent(name, isDirectory: true)).path(for: file).path
         }
+        environment.cxxOverlay = try HeaderOverlay.write(environment, in: cache).path
         return environment
+    }
+}
+
+/// Un elenco di cartelle che il compilatore vede dove non sono: la libreria standard di C++ e gli header di sistema dell'app dentro all'SDK scaricato.
+enum HeaderOverlay {
+    static func write(_ env: BuildEnvironment, in folder: URL) throws -> URL {
+        // L'ordine conta: la prima cartella sta dentro alla seconda. Ciò che non c'è si cerca ancora nell'SDK.
+        let places = [("/usr/include/c++/v1", BuildArgs.cxxHeaders(env)), ("/usr/include", BuildArgs.systemHeaders(env))]
+        let roots = places.map { ["type": "directory-remap", "name": env.sdk + $0.0, "external-contents": $0.1] }
+        let data = try JSONSerialization.data(withJSONObject: ["version": 0, "case-sensitive": "true", "roots": roots] as [String: Any], options: [.sortedKeys, .withoutEscapingSlashes])
+        let file = folder.appendingPathComponent("cxx.yaml")
+        // Il percorso dell'app cambia a ogni aggiornamento.
+        if (try? Data(contentsOf: file)) != data { try data.write(to: file, options: .atomic) }
+        return file
     }
 }
 
