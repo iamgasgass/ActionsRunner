@@ -73,6 +73,8 @@ struct PreparationCard: View {
             ForEach(installed, id: \.name) { framework in item(framework.name, framework.date) { try project.binaries.remove(framework.name) } }
             actions
             if let error { GlassErrorText(message: error) } else if let imported { note(imported) }
+            // Ciò che manca dipende dalla copia dell'app: con due copie installate si vede subito quale è aperta.
+            note("ActionsRunner \(AppInfo.version)")
         }
         .glassSection()
     }
