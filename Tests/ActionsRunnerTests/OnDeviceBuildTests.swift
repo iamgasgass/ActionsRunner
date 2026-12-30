@@ -195,13 +195,13 @@ final class OnDeviceBuildTests: XCTestCase {
                 var problema: String?
                 archivio.loadPersistentStores { problema = $1.map { "\\($0)" } }
                 if let problema { return problema }
-                let contesto = archivio.viewContext, autore = Autore(context: contesto), libro = Libro(context: contesto)
+                let contesto = archivio.viewContext, autore = Autore(context: contesto), libro = Romanzo(context: contesto)
                 libro.titolo = "Uno"
                 autore.addToLibri(libro)
                 do {
                     try contesto.save()
                     contesto.reset()
-                    let letto = try contesto.fetch(Libro.fetchRequest()).first
+                    let letto = try contesto.fetch(Romanzo.fetchRequest()).first
                     return "\\(letto?.titolo ?? "?") di \\(letto?.autore?.nome ?? "?")"
                 } catch { return "\\(error)" }
             }
@@ -431,9 +431,9 @@ final class OnDeviceBuildTests: XCTestCase {
         <model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">
             <entity name="Autore" representedClassName="Autore" syncable="YES" codeGenerationType="class">
                 <attribute name="nome" attributeType="String" defaultValueString="Anonimo"/>
-                <relationship name="libri" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Libro" inverseName="autore" inverseEntity="Libro"/>
+                <relationship name="libri" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Romanzo" inverseName="autore" inverseEntity="Romanzo"/>
             </entity>
-            <entity name="Libro" representedClassName="Libro" syncable="YES" codeGenerationType="class">
+            <entity name="Romanzo" representedClassName="Romanzo" syncable="YES" codeGenerationType="class">
                 <attribute name="titolo" optional="YES" attributeType="String"/>
                 <relationship name="autore" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Autore" inverseName="libri" inverseEntity="Autore"/>
             </entity>

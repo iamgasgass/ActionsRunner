@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import OnDeviceObjC
+#endif
 import OnDeviceRun
 #if os(iOS)
 import os
@@ -28,17 +31,10 @@ enum BuildLog {
         #endif
     }
 
-    #if canImport(Darwin)
-    nonisolated(unsafe) private static var previous: (@convention(c) (NSException) -> Void)?
-    #endif
-    /// Un'eccezione di Objective-C chiude l'app senza dire perché: il segnale che segue non ne contiene il motivo.
+    /// Un'eccezione di Objective-C chiude l'app con un segnale che non ne contiene il motivo.
     private static let watchExceptions: Void = {
         #if canImport(Darwin)
-        previous = NSGetUncaughtExceptionHandler()
-        NSSetUncaughtExceptionHandler { exception in
-            odrun_note("eccezione \(exception.name.rawValue): \(exception.reason ?? "")")
-            BuildLog.previous?(exception)
-        }
+        odk_watch_exceptions { odrun_note($0) }
         #endif
     }()
 }
