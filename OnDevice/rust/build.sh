@@ -36,7 +36,9 @@ extended = false
 locked-deps = true
 vendor = true
 [rust]
-llvm-tools = false
+# Serve rust-objcopy, con cui il compilatore toglie i simboli.
+llvm-tools = true
+llvm-bitcode-linker = false
 lld = false
 debuginfo-level = 0
 deny-warnings = false
