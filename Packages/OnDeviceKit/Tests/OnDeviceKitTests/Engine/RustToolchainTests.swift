@@ -71,8 +71,8 @@ import OnDeviceRun
     /// Le librerie di crittografia sono in C e assembly: i loro build script, interpretati, chiamano il compilatore C del motore per iPhone.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_NETWORK"] != nil)) func compilesCForThePhone() throws {
         let temp = try TempProject([
-            "p/Cargo.toml": "[package]\nname = \"cifra\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\ncrate-type = [\"staticlib\"]\n[dependencies]\naws-lc-sys = \"0.43\"\nring = \"0.17\"\n",
-            "p/src/lib.rs": "#[no_mangle] pub extern \"C\" fn cifra() -> usize { ring::digest::digest(&ring::digest::SHA256, b\"x\").as_ref().len() + unsafe { aws_lc_sys::EVP_MD_size(aws_lc_sys::EVP_sha256()) as usize } }",
+            "p/Cargo.toml": "[package]\nname = \"cifra\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\ncrate-type = [\"staticlib\"]\n[dependencies]\naws-lc-rs = \"1.17\"\nring = \"0.17\"\n",
+            "p/src/lib.rs": "#[no_mangle] pub extern \"C\" fn cifra() -> usize { ring::digest::digest(&ring::digest::SHA256, b\"x\").as_ref().len() + aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, b\"x\").as_ref().len() }",
         ])
         func ask(_ words: [String]) throws -> String { try Tool.run("xcrun", words).output.trimmingCharacters(in: .whitespacesAndNewlines) }
         let sdk = try ask(["--sdk", "iphoneos", "--show-sdk-path"]), resources = temp.root.appendingPathComponent("res"), fm = FileManager.default
