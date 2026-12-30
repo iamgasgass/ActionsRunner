@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "RustHost.h"
 
 /// Vero se l'app gira su un processore arm64.
 bool odrun_is_available(void);

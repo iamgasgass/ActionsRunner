@@ -212,6 +212,7 @@ jobs:
           swift test --package-path Packages/OnDeviceKit --skip PythonTests --skip ProgramRunnerTests
           # L'uscita di un programma è quella di tutto il processo: insieme agli altri test ne raccoglierebbe i messaggi.
           swift test --package-path Packages/OnDeviceKit --skip-build --filter ProgramRunnerTests
+          ONDEVICE_ALONE=1 swift test --package-path Packages/OnDeviceKit --skip-build --filter ProcessTableTests
 
       - name: Prepara il motore sul dispositivo
         run: |

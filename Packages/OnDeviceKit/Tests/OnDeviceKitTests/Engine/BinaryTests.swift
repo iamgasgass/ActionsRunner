@@ -3,7 +3,7 @@ import Testing
 @testable import OnDeviceKit
 
 /// Strumenti presenti sulla macchina che esegue i test (Mac o Linux con la toolchain Swift).
-private enum Tool {
+enum Tool {
     static func path(_ name: String) -> String? {
         (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { "\($0)/\(name)" }.first { FileManager.default.isExecutableFile(atPath: $0) }
     }

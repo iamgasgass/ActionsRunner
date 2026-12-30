@@ -1,0 +1,68 @@
+import Foundation
+import OnDeviceRun
+
+/// Una libreria scritta in Rust che fa da programma, come il compilatore: contiene `OnDevice/rust/host.rs`, che gira a noi ciò che iOS vieta.
+struct RustLibrary: @unchecked Sendable {
+    /// Come si caricano le macro procedurali, che il compilatore ha appena creato e nessuno ha firmato.
+    struct Plugins: Sendable {
+        var open: @Sendable (_ path: String) throws -> UnsafeMutableRawPointer
+        var symbol: @Sendable (_ library: UnsafeMutableRawPointer, _ name: String) -> UnsafeMutableRawPointer?
+    }
+
+    typealias Main = @convention(c) (Int32, UnsafePointer<UnsafePointer<CChar>?>?) -> Int32
+    private let main: Main
+
+    /// Le funzioni in C non possono portarsi dietro niente: chi risponde è uno solo per tutta l'app.
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var current: (table: ProcessTable, plugins: Plugins)?
+    private static var answering: (table: ProcessTable, plugins: Plugins)? { lock.withLock { current } }
+
+    /// Da qui in poi le richieste vanno a `table`.
+    static func answer(with table: ProcessTable, plugins: Plugins) { lock.withLock { current = (table, plugins) } }
+
+    /// - entry: la funzione da cui parte, con gli argomenti di `main`.
+    init(_ file: URL, entry: String) throws {
+        // Le altre librerie dell'app non devono trovare qui le loro funzioni di sistema.
+        guard let handle = dlopen(file.path, RTLD_NOW | RTLD_LOCAL) else { throw OnDeviceError("\(file.lastPathComponent) non si carica: \(dlerror().map { String(cString: $0) } ?? "")") }
+        guard let start = dlsym(handle, entry), let set = dlsym(handle, "odk_set_hooks") else { throw OnDeviceError("\(file.lastPathComponent) non contiene \(entry).") }
+        main = unsafeBitCast(start, to: Main.self)
+        var hooks = odk_hooks(
+            spawn: { request in
+                guard let request, let table = RustLibrary.answering?.table else { return -ENOSYS }
+                let files = request.pointee.files
+                return table.spawn(.init(request.pointee), files: [files.0, files.1, files.2])
+            },
+            wait: { number, status, options in
+                guard let table = RustLibrary.answering?.table else { return -ENOSYS }
+                let end = table.wait(number, options: options)
+                status?.pointee = end.status
+                return end.result
+            },
+            kill: { number, _ in RustLibrary.answering?.table.kill(number) ?? ENOSYS },
+            open: { path, message, size in
+                do {
+                    guard let path, let plugins = RustLibrary.answering?.plugins else { return nil }
+                    return try plugins.open(String(cString: path))
+                } catch {
+                    if let message, size > 0 { strncpy(message, OnDeviceError.describe(error), size - 1); message[size - 1] = 0 }
+                    return nil
+                }
+            },
+            symbol: { library, name in
+                guard let library, let name else { return nil }
+                return RustLibrary.answering?.plugins.symbol(library, String(cString: name))
+            },
+            system_symbol: { library, name in name.flatMap { dlsym(library, $0) } },
+            leave: { code in RustLibrary.answering?.table.leave(code) })
+        unsafeBitCast(set, to: (@convention(c) (UnsafePointer<odk_hooks>?) -> Void).self)(&hooks)
+    }
+
+    /// Per la tabella dei processi.
+    var program: ProcessTable.Program {
+        .init(startsOthers: true) { [main] launch, _ in
+            let words = launch.arguments.map { strdup($0) }
+            defer { words.forEach { free($0) } }
+            return (words.map { UnsafePointer($0) } + [nil]).withUnsafeBufferPointer { main(Int32(words.count), $0.baseAddress) }
+        }
+    }
+}
