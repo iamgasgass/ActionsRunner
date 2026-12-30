@@ -229,6 +229,7 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(String(localized: "saluto") != "saluto", "testi")
                 verifica(testoRisorsa() == "dentro il pacchetto", "risorsa del pacchetto")
                 verifica(immagineDelPacchetto() == 15 && coloreDelPacchetto(), "catalogo del pacchetto")
+                verifica(altreRisorse() == "[1, 2, 255] true da Objective-C", "altre risorse: \\(altreRisorse())")
                 let previsione = try? Somma(configuration: MLModelConfiguration()).prediction(x: MLMultiArray([1, 1])).y
                 verifica(previsione == 6, "Core ML: \\(previsione ?? -1)")
                 verifica(Versione.testo == "Debug" || Versione.testo == "Release", "sorgente creato da uno script")
@@ -575,17 +576,33 @@ final class OnDeviceBuildTests: XCTestCase {
         try write("Pacchetti/Locale/Package.swift", """
         // swift-tools-version: 5.9
         import PackageDescription
-        let package = Package(name: "Locale", platforms: [.iOS(.v17)], products: [.library(name: "Locale", targets: ["Locale"])],
-                              targets: [.target(name: "Locale", resources: [.process("testo.txt")])])
+        let package = Package(name: "Locale", defaultLocalization: "it", platforms: [.iOS(.v17)], products: [.library(name: "Locale", targets: ["Locale"])], targets: [
+            .target(name: "Locale", dependencies: ["Vecchio"], resources: [.process("testo.txt"), .embedInCode("sigla.bin"), .process("guida.txt", localization: .default)]),
+            .target(name: "Vecchio", resources: [.copy("dati")]),
+        ])
         """)
         try write("Pacchetti/Locale/Sources/Locale/L.swift", """
         import Foundation
         import UIKit
+        import Vecchio
+        public func altreRisorse() -> String {
+            "\\(PackageResources.sigla_bin) \\(Bundle.module.path(forResource: "guida", ofType: "txt", inDirectory: nil, forLocalization: "it") != nil) \\(Vecchio.testo() ?? "?")"
+        }
         public func immagineDelPacchetto() -> CGFloat? { UIImage(named: "bollo", in: .module, with: nil)?.size.width }
         public func coloreDelPacchetto() -> Bool { UIColor(resource: .tono).cgColor.components?.first == 1 }
         public func testoRisorsa() -> String? { Bundle.module.url(forResource: "testo", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } }
         """)
         try write("Pacchetti/Locale/Sources/Locale/testo.txt", "dentro il pacchetto")
+        try write("Pacchetti/Locale/Sources/Locale/sigla.bin", Data([1, 2, 255]))
+        try write("Pacchetti/Locale/Sources/Locale/guida.txt", "guida")
+        try write("Pacchetti/Locale/Sources/Vecchio/include/Vecchio.h", "#import <Foundation/Foundation.h>\n@interface Vecchio : NSObject\n+ (nullable NSString *)testo;\n@end\n")
+        try write("Pacchetti/Locale/Sources/Vecchio/Vecchio.m", """
+        #import "Vecchio.h"
+        @implementation Vecchio
+        + (NSString *)testo { return [NSString stringWithContentsOfURL:[SWIFTPM_MODULE_BUNDLE URLForResource:@"dati/nota" withExtension:@"txt"] encoding:NSUTF8StringEncoding error:nil]; }
+        @end
+        """)
+        try write("Pacchetti/Locale/Sources/Vecchio/dati/nota.txt", "da Objective-C")
         try write("Pacchetti/Locale/Sources/Locale/M.xcassets/bollo.imageset/Contents.json", #"{"images": [{"idiom": "universal", "scale": "2x", "filename": "b.png"}]}"#)
         try write("Pacchetti/Locale/Sources/Locale/M.xcassets/bollo.imageset/b.png", png(30, .red))
         try write("Pacchetti/Locale/Sources/Locale/M.xcassets/Tono.colorset/Contents.json", #"{"colors": [{"idiom": "universal", "color": {"components": {"red": "1", "green": "0", "blue": "0", "alpha": "1"}}}]}"#)
@@ -636,8 +653,8 @@ final class OnDeviceBuildTests: XCTestCase {
         let output = try await builder.build(BuildRequest(project: try loader.load(configuration: configuration), target: target, configuration: configuration,
                                                           platform: platform, workID: "\(platform)", output: work.appendingPathComponent("out-\(platform)"), prepared: prepared))
         print("ONDEVICE \(platform) finito in \(Date().timeIntervalSince(started))s")
-        if project != nil || output.bundleIdentifier == "it.prova.demo", let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
-            let target = URL(fileURLWithPath: folder).appendingPathComponent("\(platform).ipa")
+        if project != nil || ["it.prova.demo", "it.prova.ponte"].contains(output.bundleIdentifier), let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
+            let target = URL(fileURLWithPath: folder).appendingPathComponent(output.bundleIdentifier == "it.prova.ponte" ? "ponte.ipa" : "\(platform).ipa")
             try? FileManager.default.removeItem(at: target)
             try FileManager.default.copyItem(at: output.ipa, to: target)
         }
@@ -665,6 +682,76 @@ final class OnDeviceBuildTests: XCTestCase {
         _ = try OnDeviceTestSupport.layout()
         try writeDemo()
         _ = try await build(.device, "Release")
+    }
+
+    /// Un'app e un pacchetto in Swift che usano direttamente classi e contenitori di C++.
+    func testUsesCxxFromSwift() async throws {
+        _ = try OnDeviceTestSupport.layout()
+        try write("project.yml", """
+        name: Ponte
+        packages:
+          Motori: {path: Motori}
+        targets:
+          Demo:
+            type: application
+            platform: iOS
+            sources: [App]
+            dependencies: [{package: Motori}]
+            settings: {PRODUCT_BUNDLE_IDENTIFIER: it.prova.ponte, SWIFT_OBJC_INTEROP_MODE: objcxx, CLANG_CXX_LANGUAGE_STANDARD: c++20}
+        """)
+        try write("App/Main.swift", """
+        import CxxStdlib
+        import Motori
+        import MotoreCxx
+        import SwiftUI
+        @main struct A: App {
+            init() {
+                var motore = Motore(3)
+                motore.aggiungi(4)
+                let esito = "\\(String(motore.nome())) \\(motore.numeri.map(Int.init)) \\(somma())"
+                try? (esito == "motore [3, 4] 10" ? "TUTTO OK" : "ERRORI: \\(esito)").write(to: URL.documentsDirectory.appending(path: "esito.txt"), atomically: true, encoding: .utf8)
+            }
+            var body: some Scene { WindowGroup { Text("ponte") } }
+        }
+        """)
+        try write("Motori/Package.swift", """
+        // swift-tools-version: 5.9
+        import PackageDescription
+        let package = Package(name: "Motori", platforms: [.iOS(.v17)], products: [.library(name: "Motori", targets: ["Motori", "MotoreCxx"])], targets: [
+            .target(name: "Motori", dependencies: ["MotoreCxx"], swiftSettings: [.interoperabilityMode(.Cxx)]),
+            .target(name: "MotoreCxx"),
+        ], cxxLanguageStandard: .cxx20)
+        """)
+        try write("Motori/Sources/Motori/M.swift", """
+        import CxxStdlib
+        import MotoreCxx
+        public func somma() -> Int {
+            var motore = Motore(1)
+            for numero in 2...4 { motore.aggiungi(CInt(numero)) }
+            return motore.numeri.reduce(0) { $0 + Int($1) }
+        }
+        """)
+        try write("Motori/Sources/MotoreCxx/include/module.modulemap", "module MotoreCxx { header \"motore.hpp\" requires cplusplus export * }\n")
+        try write("Motori/Sources/MotoreCxx/include/motore.hpp", """
+        #pragma once
+        #include <string>
+        #include <vector>
+        class Motore {
+        public:
+            explicit Motore(int primo);
+            void aggiungi(int numero);
+            std::string nome() const;
+            std::vector<int> numeri;
+        };
+        """)
+        try write("Motori/Sources/MotoreCxx/motore.cpp", """
+        #include "motore.hpp"
+        Motore::Motore(int primo) : numeri{primo} {}
+        void Motore::aggiungi(int numero) { numeri.push_back(numero); }
+        std::string Motore::nome() const { return "motore"; }
+        """)
+        _ = try await build(.device, "Release")
+        _ = try await build(.simulator, "Debug")
     }
 
     /// Un progetto vero, indicato dall'esterno, con ciò che è stato preparato per lui (gli zip creati dal workflow di preparazione).

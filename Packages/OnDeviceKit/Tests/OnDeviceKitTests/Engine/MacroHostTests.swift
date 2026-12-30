@@ -38,6 +38,9 @@ extension InsideTheApp { @Suite(.serialized) struct MacroHostTests {
             + #""declSyntax":{"kind":"declaration","source":"struct A { var uno: Int = 1; var due: String }",\#(location())},"extendedTypeSyntax":{"kind":"type","source":"A",\#(location())},"lexicalContext":[]}}"#
     }
 
+    /// Finché il compilatore non dice quale versione parla, le macro attaccate rispondono con un elenco.
+    private func source(_ answer: [String: Any]) -> String? { answer["expandedSource"] as? String ?? (answer["expandedSources"] as? [String])?.joined(separator: "\n") }
+
     @Test func runsMacrosTheSystemWouldRefuse() throws {
         let work = try makeScratchDirectory(), developer = try run("xcode-select", "-p"), root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let host = "\(developer)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host", key = "0123456789abcdef0123", folder = work.appendingPathComponent(key)
@@ -75,10 +78,10 @@ extension InsideTheApp { @Suite(.serialized) struct MacroHostTests {
         print("ONDEVICE macro: prima espansione in \(Date().timeIntervalSince(begin)) secondi")
         #expect(messages(try send(macros, expression("Raddoppia", "#raddoppia(x)"))) == ["serve un numero"])
         #expect(messages(try send(macros, expression("Raddoppia", "#raddoppia(5000)"))) == ["5000 è troppo"])
-        let answer = try send(macros, attached("member")), members = answer["expandedSource"] as? String
+        let answer = try send(macros, attached("member")), members = source(answer)
         #expect(members?.contains(#"print("due:String")"#) == true && members?.contains(#"print("uno:Int")"#) == true, "\(answer)")
         let wider = try send(macros, attached("extension"))
-        #expect((wider["expandedSource"] as? String)?.contains("extension A: Descritto") == true, "\(wider)")
+        #expect(source(wider)?.contains("extension A: Descritto") == true, "\(wider)")
         // Una macro che si rompe non chiude l'app, e quelle dopo funzionano ancora.
         #expect(messages(try send(macros, expression("Rompi", "#rompi()"))).first?.hasPrefix("la macro rompi si è fermata: il programma si è fermato con un errore") == true)
         #expect(messages(try send(macros, expression("Rompi", "#rompi(1)"))) == ["la macro rompi si è fermata: ha chiuso il programma (codice 3)"])

@@ -15,6 +15,8 @@ public struct BuildEnvironment: Equatable, Sendable {
     /// I moduli di swift-syntax con cui si compilano le macro, e la libreria attraverso cui il compilatore le fa eseguire all'app. Nil se l'app non li contiene.
     var macroModules: String?
     var macroGate: String?
+    /// Le librerie con cui il codice Swift usa quello C++. Vuoto se l'app non le contiene.
+    var cxxInterop: [String] = []
 
     /// Per il codice che gira durante la compilazione.
     var host: BuildEnvironment {
@@ -128,7 +130,7 @@ public enum BuildArgs {
         if isLibrary || !sources.contains(where: { $0.lastPathComponent == "main.swift" }) { args.append("-parse-as-library") }
         if let header = options.bridgingHeader { args += ["-import-objc-header", header] }
         args += importPaths.flatMap { ["-I", $0] }
-        return args + options.flags + clangFlags + plugins(env, macros: clangFlags.contains("-load-resolved-plugin"))
+        return args + options.flags + cxxInterop(options.flags, env) + clangFlags + plugins(env, macros: clangFlags.contains("-load-resolved-plugin"))
     }
 
     /// Un modulo di un pacchetto Swift.
@@ -144,10 +146,15 @@ public enum BuildArgs {
         args += (compile.isScript ? [] : ["-parse-as-library"]) + [optimize ? "-O" : "-Onone", "-swift-version", String(compile.swiftVersion)]
         args += compile.importPaths.flatMap { ["-I", $0] }
         // I pacchetti possono usare le macro di Apple (@Observable, #Preview): servono gli stessi plugin dell'app.
-        args += compile.settings + plugins(env, macros: compile.usesMacros)
+        args += compile.settings + cxxInterop(compile.settings, env) + plugins(env, macros: compile.usesMacros)
         args += ["-emit-module-path", compile.moduleOut]
         guard threads > 0, compile.sources.count > 1 else { return args + ["-o", compile.objectOut] }
         return args + ["-num-threads", String(threads)] + compile.sources.indices.flatMap { ["-o", PackageBuildStep.object($0, of: compile.objectOut)] }
+    }
+
+    /// Quando Swift legge header di C++ gli serve anche la libreria standard, che l'SDK scaricato non contiene.
+    private static func cxxInterop(_ flags: [String], _ env: BuildEnvironment) -> [String] {
+        flags.contains(SwiftModuleOptions.cxxInterop) ? ["-Xcc", "-stdlib++-isystem", "-Xcc", cxxHeaders(env)] : []
     }
 
     // MARK: C, C++, Objective-C

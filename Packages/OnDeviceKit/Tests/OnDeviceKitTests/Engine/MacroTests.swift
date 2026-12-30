@@ -78,6 +78,18 @@ private func packages(macro: String = "struct Raddoppia {}") throws -> [PackageB
         compile.usesMacros = true
         let user = try BuildArgs.package(compile, env: env, optimize: true)
         #expect(user.contains("arm64-apple-ios26.0-simulator") && user.contains("/porta") && !user.contains("/server") && !user.contains("/moduli"))
+        #expect(!user.contains("-stdlib++-isystem"))
+        // Gli header di C++ servono solo a chi usa C++ da Swift.
+        func swift(_ values: [String: String]) -> SwiftModuleOptions {
+            var settings = BuildSettings()
+            settings.push(values, configuration: "Debug")
+            return SwiftModuleOptions(settings: settings, configuration: "Debug", sourceRoot: URL(fileURLWithPath: "/"), root: URL(fileURLWithPath: "/")) { _ in }
+        }
+        let options = swift(["SWIFT_OBJC_INTEROP_MODE": "objcxx", "CLANG_CXX_LANGUAGE_STANDARD": "c++20"])
+        #expect(options.flags.contains(SwiftModuleOptions.cxxInterop) && options.flags.contains("-std=c++20"))
+        let cxx = PackageModuleCompile(sources: compile.sources, moduleName: "M", swiftVersion: 5, settings: options.flags, importPaths: [], objectOut: "/M.o", moduleOut: "/M.swiftmodule")
+        #expect(try BuildArgs.package(cxx, env: env, optimize: true).contains("/res/c++/v1"))
+        #expect(swift(["CLANG_CXX_LANGUAGE_STANDARD": "c++20"]).flags.isEmpty)
         let link = BuildArgs.linkMacro(objects: ["/M.o"], output: "/M.macro", frameworks: ["Foundation"], libraries: ["z"], env: env)
         #expect(link.contains("-dylib") && link.contains("dynamic_lookup") && link.contains("17.0") && link.contains("-lz"))
     }

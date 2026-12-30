@@ -260,7 +260,7 @@ struct ManifestInterpreter {
         try call(e).name.replacingOccurrences(of: "gnucxx", with: "gnu++").replacingOccurrences(of: "cxx", with: "c++").replacingOccurrences(of: "iso9899_", with: "iso9899:")
     }
 
-    /// `.process("Resources")` and `.copy("data")`; any other rule, or a `.process` with a `localization:`, is unsupported.
+    /// `.process("Resources")`, anche con `localization:`, `.copy("data")` ed `.embedInCode("file")`.
     private func resourceRules(_ e: ManifestExpr?) throws -> (rules: [PackageManifest.ResourceRule], unsupported: [String]) {
         var rules: [PackageManifest.ResourceRule] = []
         var unsupported: [String] = []
@@ -268,10 +268,12 @@ struct ManifestInterpreter {
             let (kind, args) = try call(item)
             switch kind {
             case "process" where args.contains(where: { $0.label == "localization" }):
-                unsupported.append("usa una risorsa localizzata (.process con localization:), non supportata")
+                let path = try string(args.first { $0.label == nil }?.value), place = try call(args.value("localization") ?? item).name
+                rules.append(.localized(path, isBase: place == "base"))
+            case "embedInCode": rules.append(.embedInCode(try string(args.first { $0.label == nil }?.value)))
             case "process": rules.append(.process(try string(args.first { $0.label == nil }?.value)))
             case "copy": rules.append(.copy(try string(args.first { $0.label == nil }?.value)))
-            default: unsupported.append("usa la regola .\(kind) per le risorse, non supportata (solo .process e .copy)")
+            default: unsupported.append("usa la regola .\(kind) per le risorse, non supportata")
             }
         }
         return (rules, unsupported)
@@ -315,8 +317,12 @@ struct ManifestInterpreter {
             case "swiftLanguageMode", "swiftLanguageVersion":
                 guard let mode = unconditional.first?.value else { throw fail("missing language mode") }
                 result.languageMode = try languageMode(mode)
-            case "unsafeFlags": result.unsupported.append("usa unsafeFlags")
-            case "interoperabilityMode": result.unsupported.append("usa l'interoperabilità con C++")
+            case "unsafeFlags":
+                let (options, unknown) = SwiftModuleOptions.other(try strings(unconditional.first?.value))
+                result.flags += options.conditions.map { ["-D\($0)"] } + (options.flags.isEmpty ? [] : [options.flags])
+                if let first = unknown.first { result.unsupported.append("usa unsafeFlags con \(first)") }
+            case "interoperabilityMode":
+                if let mode = unconditional.first?.value, try call(mode).name == "Cxx" { result.flags.append([SwiftModuleOptions.cxxInterop]) }
             case "defaultIsolation":
                 let isMainActor: Bool
                 if case .access(.name("MainActor"), "self")? = unconditional.first?.value { isMainActor = true } else { isMainActor = false }

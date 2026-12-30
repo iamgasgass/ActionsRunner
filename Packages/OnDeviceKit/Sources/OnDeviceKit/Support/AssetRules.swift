@@ -1,16 +1,6 @@
 import Foundation
 
 /// Tipi di file ammessi tra le risorse dei pacchetti Swift (quelli dentro `.lproj` sono sempre ammessi).
-enum AssetKind {
-    private static let extensions: Set<String> = [
-        "png", "jpg", "jpeg", "gif", "heic", "webp", "svg", "json", "txt", "csv", "tsv", "md", "xml", "plist", "yaml", "yml", "html",
-        "css", "js", "strings", "stringsdict", "xcstrings", "mp3", "m4a", "wav", "caf", "aiff", "mp4", "mov", "ttf", "otf", "ttc",
-        "pdf", "bin", "dat", "db", "sqlite", "bundle", "xcprivacy", "der", "cer", "pem", "usdz", "reality",
-    ]
-
-    static func isAllowed(fileName: String) -> Bool { extensions.contains(AssetName.fileExtension(of: fileName)) }
-}
-
 enum AssetName {
     static func fileExtension(of name: String) -> String {
         guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "" }

@@ -64,11 +64,17 @@ public struct PackageBuildRunner: Sendable {
                 case .headerOnlyC: try writeShim(step)
                 case .clang:
                     if let map = step.generatedModuleMap { try map.write(to: step.moduleMap, atomically: true, encoding: .utf8) }
+                    if let bundle = step.resourceBundle {
+                        let accessor = ResourceAccessor.native(module: step.module, bundleName: bundle.directoryName), file = step.directory.appendingPathComponent(ResourceAccessor.nativeName)
+                        try accessor.header.write(to: file.appendingPathExtension("h"), atomically: true, encoding: .utf8)
+                        try accessor.source.write(to: file.appendingPathExtension("m"), atomically: true, encoding: .utf8)
+                    }
                     let output = try compileNative(step)
                     guard output.exitCode == 0 else { return failed(step, output) }
                     if let problem = try link(step) { return failed(step, problem) }
                 case .swift, .macro:
                     if let source = step.generatedSource, let file = step.sources.first { try source.write(to: file, atomically: true, encoding: .utf8) }
+                    if !step.embedded.isEmpty { try ResourceAccessor.embedded(step.embedded).write(to: step.directory.appendingPathComponent(ResourceAccessor.embeddedName), atomically: true, encoding: .utf8) }
                     if let bundle = step.resourceBundle {
                         try bundle.accessorSource.write(to: step.directory.appendingPathComponent(ResourceAccessor.fileName), atomically: true, encoding: .utf8)
                         for file in step.isHost ? bundle.files : [] {

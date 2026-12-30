@@ -34,7 +34,7 @@ struct BuildScript: Equatable, Sendable {
 /// Esegue gli script di un progetto durante una compilazione.
 final class ScriptRunner {
     /// Da aumentare quando l'interprete impara altro: ciò che prima non riusciva va riprovato.
-    static let version = 4
+    static let version = 5
 
     private let request: BuildRequest
     private let report: ProjectBuilder.Report

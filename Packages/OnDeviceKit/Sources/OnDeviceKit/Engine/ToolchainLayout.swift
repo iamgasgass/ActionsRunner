@@ -29,8 +29,10 @@ public struct ToolchainLayout: Sendable {
     public let frameworks: URL
     public let sdks: SDKLocator
     let clangRuntime: ClangRuntimeStore
+    private let runtimeCache: URL
 
     public init(resources: URL, frameworks: URL, sdks: SDKLocator, runtimeCache: URL) {
+        self.runtimeCache = runtimeCache
         self.resources = resources; self.frameworks = frameworks; self.sdks = sdks
         clangRuntime = ClangRuntimeStore(bundled: resources.appendingPathComponent(Self.resourceDirName), cache: runtimeCache)
     }
@@ -70,6 +72,11 @@ public struct ToolchainLayout: Sendable {
             clangRuntime: try clangRuntime.path(for: device ? "libclang_rt.ios.a" : "libclang_rt.iossim.a").path, compilerID: compilerID)
         let modules = resources.appendingPathComponent(Self.macroModules).path, gate = frameworks.appendingPathComponent(Self.macroGate).path
         if [modules, gate].allSatisfy(FileManager.default.fileExists) { environment.macroModules = modules; environment.macroGate = gate }
+        // Ognuna ha la sua cartella: estrarne una toglie le versioni vecchie, che per l'altra sarebbero le sue.
+        environment.cxxInterop = ["Cxx", "CxxStdlib"].compactMap { name in
+            let file = "libswift\(name).\(device ? "ios" : "iossim").a"
+            return try? ClangRuntimeStore(bundled: resources.appendingPathComponent(Self.resourceDirName), cache: runtimeCache.appendingPathComponent(name, isDirectory: true)).path(for: file).path
+        }
         return environment
     }
 }

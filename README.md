@@ -218,12 +218,13 @@ interni e pacchetti Swift, locali o su GitHub (versione, branch o commit complet
 | Script di build (sh e bash) | sì, con i comandi più usati (`cp`, `sed`, `grep`, `find`, `PlistBuddy`, `plutil`, `awk`, `git` in lettura, …); se uno usa altro, l'app lo dice e propone GitHub |
 | Script e comandi `python3` | sì, con Python 3.14 e la sua libreria standard inclusi nell'app, connessioni a Internet (`https`) e `multiprocessing` |
 | Pacchetti di Python (`pip install`, `requirements.txt`, `python3 -m venv`, quelli installati dal workflow) | sì, se sono scritti tutti in Python; quelli con codice nativo (`numpy`, `Pillow`) no: iOS non carica librerie non firmate con l'app |
-| Interfacce `.xib` | sì, per gli elementi più usati; se una ha qualcosa che il motore non sa tradurre, l'app lo dice e propone GitHub |
-| Storyboard, app per Apple Watch | sì, dopo la preparazione su GitHub |
+| Storyboard e interfacce `.xib`, anche nei pacchetti Swift | sì, per gli elementi più usati; se ce n'è uno che il motore non sa tradurre, l'app lo dice e propone GitHub |
+| App per Apple Watch | no: l'app si compila senza, oppure si prepara su GitHub |
 | C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |
 | Pacchetti con framework già compilati (`binaryTarget`) | sì, scaricati e verificati con l'impronta di `Package.swift` |
 | Plugin di build che controllano solo lo stile (SwiftLint, SwiftFormat) | si saltano: l'app è la stessa |
-| Pacchetti con macro proprie o plugin che creano codice | no, la compilazione si ferma e lo spiega |
+| Macro dei pacchetti Swift | sì, compilate ed eseguite sul dispositivo, con la versione di swift-syntax di Xcode |
+| Plugin di build che creano codice o risorse, dei pacchetti e del progetto | sì: il plugin e i suoi strumenti si compilano e si eseguono sul dispositivo, compresi quelli già pronti (`.artifactbundle`) con una versione per Mac arm64; se uno strumento avvia altri programmi, l'app lo dice e propone GitHub |
 | Versione minima di iOS | 17.0 o successiva |
 
 iOS non permette di avviare programmi: gli script li esegue un interprete dentro all'app. Ciò che scrivono nel

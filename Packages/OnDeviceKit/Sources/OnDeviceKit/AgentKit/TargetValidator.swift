@@ -171,7 +171,7 @@ public enum TargetValidator {
         }
         let compiled = compiledItems(in: directory, target: target)
 
-        let resources = try TargetResources.resolve(target: target, directory: directory, limits: limits)
+        let resources = try TargetResources.resolve(target: target, directory: directory, defaultLocalization: manifest.defaultLocalization, limits: limits)
 
         let swift = files.filter { ($0 as NSString).pathExtension.lowercased() == "swift" }
         let native = files.filter(isNative)
@@ -335,6 +335,8 @@ public enum TargetValidator {
         guard let walker = fm.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey],
                                          options: [.skipsHiddenFiles]) else { return [] }
         let base = directory.standardizedFileURL.resolvingSymlinksInPath().path
+        // Ciò che si copia com'è non si compila, anche se è codice.
+        let kept = target.resources.compactMap { rule -> String? in switch rule { case .copy, .embedInCode: rule.path; case .process, .localized: nil } }
         var files: [String] = []
         for case let url as URL in walker {
             let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
@@ -347,6 +349,7 @@ public enum TargetValidator {
             if relative.components(separatedBy: "/").contains(where: { $0.hasSuffix(".docc") }) { continue }
             if covered(relative, by: target.exclude) { continue }
             if let sources = target.sources, !covered(relative, by: sources) { continue }
+            if covered(relative, by: kept) { continue }
             files.append(relative)
         }
         return files.sorted()

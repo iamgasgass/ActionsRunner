@@ -115,7 +115,16 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         #expect(m.target(named: "Plain")?.hasResources == false)
     }
 
-    @Test(arguments: [#".embedInCode("secret.txt")"#, #".process("Strings", localization: .base)"#, #".unknownRule("x")"#])
+    @Test func readsTheOtherRules() throws {
+        let kit = try #require(try parseInline("""
+        let package = Package(name: "Kit", targets: [.target(name: "Kit", resources: [.embedInCode("secret.txt"), .process("Strings", localization: .base), .process("a.txt", localization: .default)],
+          swiftSettings: [.unsafeFlags(["-Xfrontend", "-warn-long-function-bodies=100", "-DX", "-O"]), .interoperabilityMode(.Cxx)])])
+        """).target(named: "Kit"))
+        #expect(kit.resources == [.embedInCode("secret.txt"), .localized("Strings", isBase: true), .localized("a.txt", isBase: false)])
+        #expect(kit.settings.flags == [["-DX"], ["-cxx-interoperability-mode=default"]] && kit.settings.unsupported.isEmpty)
+    }
+
+    @Test(arguments: [#".unknownRule("x")"#])
     func unknownResourceRuleUnsupported(rule: String) throws {
         let m = try parseInline("""
         let package = Package(name: "Kit", targets: [.target(name: "Kit", resources: [\(rule)])])
@@ -143,8 +152,7 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         #expect(m.target(named: "Gen")?.kind == .plugin)
         #expect(m.target(named: "tool")?.kind == .executable)
         let flagged = try #require(m.target(named: "Flagged"))
-        #expect(flagged.settings.unsupported.contains { $0.contains("unsafeFlags") })
-        #expect(flagged.settings.unsupported.contains { $0.contains("interoperabilità con C++") })
+        #expect(flagged.settings.unsupported.isEmpty && flagged.settings.flags == [["-cxx-interoperability-mode=default"]])
     }
 
     @Test func branchesAreReadAndShortRevisionsAndPathsAreNot() throws {

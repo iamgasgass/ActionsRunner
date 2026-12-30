@@ -13,7 +13,7 @@ PLUGINS="$HERE/build/Plugins/$SLICE"
 mkdir -p "$APP/ResourceDir" "$APP/MacroModules" "$APP/SDKIndex" "$FRAMEWORKS"
 rsync -a --delete "$HERE/build/ResourceDir/" "$APP/ResourceDir/"
 # Nel simulatore servono entrambi i runtime (si compila anche per il dispositivo); sul telefono solo il suo.
-[ "$SLICE" = iossim ] || rm -f "$APP/ResourceDir/libclang_rt.iossim.a.lzfse"
+[ "$SLICE" = iossim ] || rm -rf "$APP/ResourceDir"/*.iossim.a.lzfse "$APP/ResourceDir/iphonesimulator"
 rsync -a --delete "$HERE/build/MacroModules/$SLICE/" "$APP/MacroModules/"
 rsync -a --delete "$HERE/SDKIndex/" "$APP/SDKIndex/"
 rsync -a "$PLUGINS/" "$FRAMEWORKS/"

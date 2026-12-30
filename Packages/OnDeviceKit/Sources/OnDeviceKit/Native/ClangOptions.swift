@@ -92,7 +92,7 @@ extension ClangOptions {
         search = Self.searchPaths(settings: settings, sourceRoot: sourceRoot, root: root, sdk: sdk)
     }
 
-    private static func standard(_ value: String?) -> String? {
+    static func standard(_ value: String?) -> String? {
         guard let value, !value.isEmpty, value != "compiler-default", value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == ":") }) else { return nil }
         return value == "ansi" ? "c89" : value
     }

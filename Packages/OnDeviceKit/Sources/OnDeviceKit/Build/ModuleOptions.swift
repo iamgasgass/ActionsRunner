@@ -20,6 +20,8 @@ extension SwiftModuleOptions {
             if let feature = Self.features[String(key.dropFirst("SWIFT_UPCOMING_FEATURE_".count))] { features.append(feature) }
         }
         addOther(settings.words("OTHER_SWIFT_FLAGS"), features: &features, warn: warn)
+        if settings["SWIFT_OBJC_INTEROP_MODE"] == "objcxx", !flags.contains(Self.cxxInterop) { flags.append(Self.cxxInterop) }
+        if flags.contains(Self.cxxInterop), let standard = ClangOptions.standard(settings["CLANG_CXX_LANGUAGE_STANDARD"]) { flags += ["-Xcc", "-std=\(standard)"] }
         // In Swift 6 queste sono già attive e il compilatore avviserebbe a ogni modulo.
         var seen: Set<String> = languageMode >= 6 ? Self.impliedBySwift6 : []
         for feature in features where seen.insert(feature).inserted { flags += ["-enable-upcoming-feature", feature] }
@@ -51,7 +53,7 @@ extension SwiftModuleOptions {
             case "-enable-upcoming-feature": if let name = rest.popFirst(), Self.isIdentifier(name) { features.append(name) }
             case "-enable-experimental-feature", "-package-name", "-default-isolation":
                 if let name = rest.popFirst(), Self.isIdentifier(name) { flags += [word, name] }
-            case "-enable-bare-slash-regex", "-suppress-warnings", "-strict-concurrency=complete", "-strict-concurrency=targeted", "-strict-concurrency=minimal":
+            case "-enable-bare-slash-regex", "-suppress-warnings", "-strict-concurrency=complete", "-strict-concurrency=targeted", "-strict-concurrency=minimal", Self.cxxInterop:
                 flags.append(word)
             // Diagnostica e prestazioni: ignorabili senza conseguenze sul risultato.
             case "-warnings-as-errors", "-no-warnings-as-errors", "-debug-time-compilation", "-debug-time-function-bodies", "-driver-time-compilation", "-v": continue
@@ -61,6 +63,18 @@ extension SwiftModuleOptions {
             }
         }
     }
+
+    /// Le opzioni scritte a mano in un `Package.swift`, e quelle che non si conoscono.
+    static func other(_ words: [String]) -> (options: SwiftModuleOptions, unknown: [String]) {
+        var options = SwiftModuleOptions(), features: [String] = [], unknown: [String] = []
+        // Cambiano solo quanto è veloce il codice: qui lo decide chi compila.
+        let speed: Set<String> = ["-O", "-Ounchecked", "-Osize", "-Onone", "-wmo", "-whole-module-optimization", "-cross-module-optimization", "-enable-testing", "-g"]
+        options.addOther(words.filter { !speed.contains($0) }, features: &features) { unknown.append(String($0.split(separator: " ").last ?? "")) }
+        for feature in features { options.flags += ["-enable-upcoming-feature", feature] }
+        return (options, unknown)
+    }
+
+    static let cxxInterop = "-cxx-interoperability-mode=default"
 
     private static let features = [
         "CONCISE_MAGIC_FILE": "ConciseMagicFile", "DEPRECATE_APPLICATION_MAIN": "DeprecateApplicationMain",

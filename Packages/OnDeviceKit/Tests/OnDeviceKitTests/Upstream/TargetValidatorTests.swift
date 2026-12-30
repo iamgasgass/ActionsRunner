@@ -214,9 +214,9 @@ private let swiftFile = "public let x = 1\n"
     }
 
     @Test func rejectsUnsafeFlags() {
-        let unsafe = rejection(#"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K", swiftSettings: [.unsafeFlags(["-O"])])])"#,
+        let unsafe = rejection(#"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K", swiftSettings: [.unsafeFlags(["-O", "-load-pass-plugin=x"])])])"#,
                                files: ["Sources/K/k.swift": swiftFile], products: ["K"])
-        #expect(unsafe?.reason.contains("unsafeFlags") == true)
+        #expect(unsafe?.reason.contains("unsafeFlags con -load-pass-plugin=x") == true)
     }
 
     @Test func aTargetWithNoSwiftFilesIsRejected() {
@@ -320,10 +320,14 @@ private func destinations(_ closure: ValidatedClosure) -> [String] { closure.tar
         }
     }
 
-    @Test func unknownTypeUnderRuleRejected() {
-        let r = resourceRejection(#".copy("Data")"#, files: ["Sources/K/Data/ok.json": "{}", "Sources/K/Data/tool.sh": "#!/bin/sh"])
-        #expect(r?.reason.contains("tool.sh") == true)
-        #expect(r?.reason.contains("tipo") == true)
+    @Test func anyFileCanBeAResource() throws {
+        let closure = try resourceClosure(#".copy("Data"), .embedInCode("chiave.pem"), .process("T", localization: .base)"#, files: [
+            "Sources/K/Data/ok.json": "{}", "Sources/K/Data/tool.sh": "#!/bin/sh", "Sources/K/Data/Modello.swift": "non è codice", "Sources/K/chiave.pem": "abc", "Sources/K/T/a.txt": "", "Sources/K/T/it.lproj/a.txt": ""])
+        let found = closure.targets[0].resources
+        #expect(found.filter { !$0.isEmbedded }.map(\.destination) == ["Base.lproj/a.txt", "Data/Modello.swift", "Data/ok.json", "Data/tool.sh", "it.lproj/a.txt"])
+        #expect(found.filter(\.isEmbedded).map(\.source.lastPathComponent) == ["chiave.pem"] && !closure.targets[0].sourceFiles.contains { $0.lastPathComponent == "Modello.swift" })
+        #expect(try ResourceAccessor.embedded(found.filter(\.isEmbedded).map(\.source)) == "struct PackageResources {\nstatic let chiave_pem: [UInt8] = [97,98,99]\n}\n")
+        #expect(resourceRejection(#".process("R", localization: .default)"#, files: ["Sources/K/R/a.txt": ""])?.reason.contains("defaultLocalization") == true)
         #expect(resourceRejection(#".process("R")"#, files: ["Sources/K/R/extra.swift": swiftFile]) != nil, "Swift files aren't resources")
     }
 

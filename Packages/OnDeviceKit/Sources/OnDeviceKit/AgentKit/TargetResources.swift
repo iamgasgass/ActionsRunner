@@ -10,6 +10,8 @@ public struct ResolvedResource: Equatable, Sendable {
     public let destination: String
     /// From a `.copy` rule (kept as it is) rather than `.process` (flattened, catalogs compiled).
     public let isCopy: Bool
+    /// Finisce nel codice, e non nel bundle.
+    var isEmbedded = false
 
     public init(source: URL, destination: String, isCopy: Bool) {
         self.source = source
@@ -20,22 +22,21 @@ public struct ResolvedResource: Equatable, Sendable {
 
 /// Reads a target's `resources:` rules into the files to ship. Package contents are untrusted and end up inside the
 /// app, so this is strict: a rule path stays inside the target folder, passes through no symbolic link, and has no hidden
-/// or `.`/`..` component; links and hidden files found while walking are skipped; every file has a known type or sits in
-/// an `.lproj` folder; and nothing can land outside the bundle or on another file's path.
+/// or `.`/`..` component; links and hidden files found while walking are skipped; and nothing can land outside the bundle or on another file's path.
 enum TargetResources {
-    /// The file kinds a resource may have: what an asset can be, plus anything inside `<lang>.lproj`.
-        private static let maxDepth = 12
+    private static let maxDepth = 12
     private static let maxNameBytes = 255
 
     private struct Candidate {
         let source: URL
         let destination: String
         let isCopy: Bool
+        var isEmbedded = false
         /// Path relative to the target folder, for messages.
         let origin: String
     }
 
-    static func resolve(target: PackageManifest.Target, directory: URL, limits: PackageLimits) throws -> [ResolvedResource] {
+    static func resolve(target: PackageManifest.Target, directory: URL, defaultLocalization: String? = nil, limits: PackageLimits) throws -> [ResolvedResource] {
         guard target.hasResources else { return [] }
         func reject(_ reason: String) -> TargetRejection {
             TargetRejection(target: target.name, localized: reason)
@@ -46,8 +47,15 @@ enum TargetResources {
             let components = try components(of: rule.path, reject: reject)
             let root = try walkPath(components, from: directory, reject: reject)
             let (isDirectory, rootSize) = try kind(of: root, rule: rule.path, reject: reject)
-            let isCopy: Bool
-            if case .copy = rule { isCopy = true } else { isCopy = false }
+            var isCopy = false, isEmbedded = false, folder: String?
+            switch rule {
+            case .copy: isCopy = true
+            case .embedInCode: isEmbedded = true
+            case .localized(_, let isBase):
+                guard isBase || defaultLocalization != nil else { throw reject("usa la lingua principale per \(rule.path), ma il pacchetto non dichiara defaultLocalization") }
+                folder = (isBase ? "Base" : defaultLocalization!) + ".lproj"
+            case .process: break
+            }
             let files: [(url: URL, relative: [String])]
             if isDirectory {
                 files = try listFiles(in: root, prefix: components, rule: rule.path, reject: reject)
@@ -59,11 +67,9 @@ enum TargetResources {
                 let relative = file.relative
                 let origin = relative.joined(separator: "/")
                 if TargetValidator.covered(origin, by: target.exclude) { continue }
-                if TargetValidator.isCompiled(origin) { continue }
-                guard isAllowed(relative) else {
-                    throw reject("la risorsa \(origin) è di un tipo non supportato (vanno bene png, jpg, json, txt, strings, stringsdict, xcstrings, mp3, ttf, pdf e simili, o qualsiasi file in una cartella .lproj)")
-                }
+                if !isEmbedded, TargetValidator.isCompiled(origin) { continue }
                 let name = relative.last!
+                if !isCopy, !isEmbedded, name.hasSuffix(".swift") { throw reject("la risorsa \(origin) è codice, che si compila") }
                 let destination: String
                 if isCopy {
                     // `.copy("Data")` keeps `Data/…`; `.copy("one.json")` is just `one.json`.
@@ -71,20 +77,20 @@ enum TargetResources {
                 } else if let lproj = relative.dropLast().last(where: { $0.hasSuffix(".lproj") }) {
                     destination = lproj + "/" + name
                 } else {
-                    destination = name
+                    destination = (folder.map { $0 + "/" } ?? "") + name
                 }
                 for part in destination.split(separator: "/") where !isSafeName(String(part)) {
                     throw reject("la risorsa \(origin) ha un nome non ammesso nel bundle")
                 }
                 if isDirectory { bytes += (try? FileManager.default.attributesOfItem(atPath: file.url.path)[.size] as? Int) ?? 0 }
-                candidates.append(Candidate(source: file.url, destination: destination, isCopy: isCopy, origin: origin))
+                candidates.append(Candidate(source: file.url, destination: destination, isCopy: isCopy, isEmbedded: isEmbedded, origin: origin))
                 if candidates.count > limits.resourceFiles { throw reject("ha più di \(String(limits.resourceFiles)) file di risorse") }
                 if bytes > limits.resourceBytes { throw reject("le sue risorse superano \(String(limits.resourceBytes >> 20)) MB") }
             }
         }
-        try rejectClashes(candidates, reject: reject)
+        try rejectClashes(candidates.filter { !$0.isEmbedded }, reject: reject)
         return candidates.sorted { $0.destination < $1.destination }
-            .map { ResolvedResource(source: $0.source, destination: $0.destination, isCopy: $0.isCopy) }
+            .map { var file = ResolvedResource(source: $0.source, destination: $0.destination, isCopy: $0.isCopy); file.isEmbedded = $0.isEmbedded; return file }
     }
 
     // MARK: Paths
@@ -146,11 +152,6 @@ enum TargetResources {
     }
 
     // MARK: Checks
-
-    private static func isAllowed(_ relative: [String]) -> Bool {
-        if relative.dropLast().contains(where: { $0.hasSuffix(".lproj") }) { return true }
-        return AssetKind.isAllowed(fileName: relative.last ?? "")
-    }
 
     /// One path component that is safe to create in an app bundle: no control characters, not too long, not empty.
     private static func isSafeName(_ name: String) -> Bool {

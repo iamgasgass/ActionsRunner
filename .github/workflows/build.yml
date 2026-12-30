@@ -250,14 +250,16 @@ jobs:
       - name: L'app compilata si avvia nel simulatore
         run: |
           device=$(xcrun simctl list devices booted -j | python3 -I -c 'import json,sys; print([d["udid"] for ds in json.load(sys.stdin)["devices"].values() for d in ds][0])')
-          mkdir -p "$RUNNER_TEMP/app"
-          unzip -q "$RUNNER_TEMP/ondevice-output/simulator.ipa" -d "$RUNNER_TEMP/app"
-          xcrun simctl install "$device" "$RUNNER_TEMP"/app/Payload/*.app
-          xcrun simctl launch "$device" it.prova.demo
-          result="$(xcrun simctl get_app_container "$device" it.prova.demo data)/Documents/esito.txt"
-          for _ in $(seq 20); do [ -s "$result" ] && break; sleep 1; done
-          cat "$result"
-          grep -q "TUTTO OK" "$result"
+          for app in simulator:it.prova.demo ponte:it.prova.ponte; do
+            folder="$RUNNER_TEMP/app-${app%%:*}" id="${app#*:}"
+            unzip -q "$RUNNER_TEMP/ondevice-output/${app%%:*}.ipa" -d "$folder"
+            xcrun simctl install "$device" "$folder"/Payload/*.app
+            xcrun simctl launch "$device" "$id"
+            result="$(xcrun simctl get_app_container "$device" "$id" data)/Documents/esito.txt"
+            for _ in $(seq 20); do [ -s "$result" ] && break; sleep 1; done
+            cat "$result"
+            grep -q "TUTTO OK" "$result"
+          done
 
       - name: Log dei test
         if: failure()

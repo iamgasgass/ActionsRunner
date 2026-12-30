@@ -467,7 +467,7 @@ struct BuildJob {
         // Come fa Xcode nelle versioni da distribuire: con una libreria grande i simboli raddoppierebbero l'eseguibile.
         if !request.configuration.lowercased().contains("debug") { flags += ["-S", "-x"] }
         if isExtension, !app.isExtensionKit { flags += ["-e", "_NSExtensionMain", "-framework", "Foundation"] }
-        let extra = flags + binaries.reduce(into: [[String]]()) { if !$0.contains($1.linkArguments) { $0.append($1.linkArguments) } }.flatMap { $0 } + system
+        let extra = flags + binaries.reduce(into: [[String]]()) { if !$0.contains($1.linkArguments) { $0.append($1.linkArguments) } }.flatMap { $0 } + system + (try cxxInteropLibraries())
         let arguments = BuildArgs.link(objects: objects + packages.objectPaths, output: executable.path, extra: extra,
                                        frameworks: unique(targets.flatMap(\.frameworks) + options.flatMap(\.frameworks) + packages.frameworks + (usesObjectiveC ? ["Foundation"] : [])).filter { !weak.contains($0) && Self.isPlain($0) },
                                        weakFrameworks: weak.filter(Self.isPlain), isExtension: isExtension, env: env)
@@ -477,6 +477,12 @@ struct BuildJob {
             let line = result.log.split(whereSeparator: \.isNewline).first { $0.contains("error:") } ?? "vedi il log."
             throw BuildFailure.linker(line.replacingOccurrences(of: "ld64.lld: error: ", with: "").replacingOccurrences(of: "error: ", with: ""))
         }
+    }
+
+    private func cxxInteropLibraries() throws -> [String] {
+        guard modules.contains(where: { $0.options.flags.contains(SwiftModuleOptions.cxxInterop) }) || packages.steps.contains(where: { !$0.isHost && $0.settings.contains(SwiftModuleOptions.cxxInterop) }) else { return [] }
+        guard !env.cxxInterop.isEmpty else { throw OnDeviceError("In questa versione dell'app mancano le librerie con cui Swift usa il codice C++.") }
+        return env.cxxInterop
     }
 
     private static func sources(of target: ProjectTarget, contain pattern: String) -> Bool {

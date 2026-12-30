@@ -73,6 +73,8 @@ public struct PackageBuildStep: Equatable, Sendable {
     public let clangFlags: [String]
     /// The target's resource bundle; its accessor is the last of `sources`, written by the runner before compiling.
     public var resourceBundle: ResourceBundleSpec?
+    /// I file di `.embedInCode`: il sorgente con il loro contenuto si scrive prima di compilare.
+    var embedded: [URL] = []
     /// Per un target C, C++ o Objective-C.
     var clang = ClangOptions()
     /// Il testo della mappa da creare; nil se il pacchetto ha la sua.
@@ -487,7 +489,8 @@ extension PackageBuildPlan {
             // Ciò che serve alle macro usate da questo modulo non serve al modulo: del resto bastano le macro.
             let dependencies = all.filter { node.isHost ? $0.kind != .macro : !$0.isHost } + (!node.isHost ? [] : kind(node) == .plugin ? forPlugins : forMacros)
             let macros = all.filter { $0.kind == .macro }
-            let settings = validated.target.settings.flags.flatMap { $0 }
+            var settings = validated.target.settings.flags.flatMap { $0 }
+            if settings.contains(SwiftModuleOptions.cxxInterop), let standard = package.manifest.cxxStandard { settings += ["-Xcc", "-std=\(standard)"] }
             let swiftVersion = package.manifest.languageMode(for: validated.target)
             var generated: [URL] = []
             if !validated.compiled.isEmpty {
@@ -507,11 +510,14 @@ extension PackageBuildPlan {
             for file in written[node]?.resources ?? [] where !validated.resources.contains(where: { $0.destination.lowercased() == file.lastPathComponent.lowercased() }) {
                 validated.resources.append(ResolvedResource(source: file, destination: file.lastPathComponent, isCopy: false))
             }
+            let embedded = validated.resources.filter(\.isEmbedded).map(\.source)
+            validated.resources.removeAll(where: \.isEmbedded)
             let bundle = try resourceBundle(of: validated, package: package, accessorSource: accessorSource)
             // I sorgenti contano sempre: quelli di un pacchetto locale cambiano senza che cambi la versione.
             let binary = binaries[BinaryTarget(package: node.package, name: node.target)]
             let sourceFiles = try validated.inputs.map { (name: ProjectPaths.relative($0, to: package.directory), contents: try Data(contentsOf: $0)) }
                 + (generated + sources.filter { !generated.contains($0) }).map { (name: "generato:" + $0.lastPathComponent, contents: try Data(contentsOf: $0)) }
+                + embedded.map { (name: "nel codice:" + $0.lastPathComponent, contents: try Data(contentsOf: $0)) }
             let key = SourceDigest.compute(files: try resourceDigestFiles(validated) + sourceFiles, salt: [
                 package.identity.id, package.tag.name, package.tag.commit ?? "-", validated.target.name,
                 String(describing: validated.kind), validated.headers.joined(separator: ","),
@@ -520,10 +526,14 @@ extension PackageBuildPlan {
                 bundle?.directoryName ?? "-", bundle?.accessorSource ?? "-", bundle?.defaultLocalization ?? "-",
             ] + (node.isHost ? ["macro", validated.isProgram ? node.target : "-"] : []) + macros.map(\.key) + dependencies.map(\.key))
             let directory = cacheRoot.appendingPathComponent(key), isSwift = validated.kind == .swift || validated.kind == .macro
+            // Objective-C trova le sue risorse con SWIFTPM_MODULE_BUNDLE. In C e C++ non serve.
+            let usesNativeAccessor = validated.kind == .clang && bundle != nil && (validated.sourceFiles + native).contains { NativeLanguage($0)?.isObjectiveC == true }
             var step = PackageBuildStep(
                 package: package.manifest.name, identity: package.identity.id, tag: package.tag.name, module: module,
                 kind: validated.kind, key: key, directory: directory, packageRoot: package.directory,
-                sources: validated.sourceFiles + native + (isSwift ? generated : []) + (isSwift && bundle != nil ? [directory.appendingPathComponent(ResourceAccessor.fileName)] : []),
+                sources: validated.sourceFiles + native + (isSwift ? generated : []) + (isSwift && !embedded.isEmpty ? [directory.appendingPathComponent(ResourceAccessor.embeddedName)] : [])
+                    + (isSwift && bundle != nil ? [directory.appendingPathComponent(ResourceAccessor.fileName)] : [])
+                    + (usesNativeAccessor ? [directory.appendingPathComponent(ResourceAccessor.nativeName + ".m")] : []),
                 includeDirectory: validated.includeDirectory, headers: validated.headers,
                 swiftVersion: swiftVersion, settings: settings,
                 importPaths: dependencies.filter { $0.kind == .swift }.map(\.directory.path),
@@ -552,6 +562,8 @@ extension PackageBuildPlan {
             step.binary = binary
             step.generatedModuleMap = validated.moduleMap
             step.clang = validated.clang
+            step.embedded = isSwift ? embedded : []
+            if usesNativeAccessor { step.clang.objectiveC += ["-include", directory.appendingPathComponent(ResourceAccessor.nativeName + ".h").path] }
             if validated.kind == .clang { step.clang.search = validated.clang.search + step.clangFlags.filter { $0 != "-Xcc" } }
             built[node] = step
             steps.append(step)

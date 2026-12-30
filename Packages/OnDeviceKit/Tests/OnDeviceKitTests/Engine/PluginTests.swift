@@ -120,4 +120,15 @@ private func packages(tool: String = "print(1)") throws -> [PackageBuildInput] {
         #expect(throws: OnDeviceError.self) { try ProtocTool.Wire.fields(Data([0x0A, 0x05, 1])) }
         #expect(throws: OnDeviceError.self) { try ProtocTool.Wire.fields(Data(repeating: 0xFF, count: 20)) }
     }
+
+    /// Un target Objective-C con risorse le trova con `SWIFTPM_MODULE_BUNDLE`.
+    @Test func resourcesOfObjectiveC() throws {
+        let list = [try package("oggetti", #"let package = Package(name: "Oggetti", products: [.library(name: "Oggetti", targets: ["Ogg-C"])], targets: [.target(name: "Ogg-C", resources: [.copy("a.txt")])])"#,
+                                ["Sources/Ogg-C/a.m": "int a;", "Sources/Ogg-C/include/a.h": "", "Sources/Ogg-C/a.txt": ""], products: ["Oggetti"])]
+        let plan = try PackageBuildPlan.make(imports: ["Ogg_C"], products: ["Oggetti"], packages: list, env: env, cacheRoot: makeScratchDirectory())
+        let step = try #require(plan.steps.first)
+        #expect(step.sources.map(\.lastPathComponent) == ["a.m", "resource_bundle_accessor.m"] && step.clang.objectiveC.suffix(2) == ["-include", step.directory.appendingPathComponent("resource_bundle_accessor.h").path])
+        #expect(plan.resourceBundles.map(\.directoryName) == ["Oggetti_Ogg-C.bundle"])
+        #expect(ResourceAccessor.native(module: "Ogg_C", bundleName: "x.bundle").header.contains("#define SWIFTPM_MODULE_BUNDLE Ogg_C_SWIFTPM_MODULE_BUNDLE()"))
+    }
 }

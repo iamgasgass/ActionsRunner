@@ -89,6 +89,17 @@ for slice in "${SLICES[@]}"; do
   [ -f "$runtime/$lib" ] || die "manca $runtime/$lib"
   lipo -thin arm64 "$runtime/$lib" -output "$WORK/$lib"
   compression_tool -encode -a lzfse -i "$WORK/$lib" -o "$WORK/ResourceDir/$lib.lzfse"
+  # Ciò con cui Swift usa le librerie di C++: moduli e header dove li cerca il compilatore, gli archivi per il linker.
+  platform=iphoneos; [ "$slice" = ios ] || platform=iphonesimulator
+  from="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$platform"
+  mkdir -p "$WORK/ResourceDir/$platform"
+  for module in Cxx CxxStdlib; do
+    mkdir "$WORK/ResourceDir/$platform/$module.swiftmodule"
+    cp "$from/$module.swiftmodule"/arm64-apple-ios*.swiftinterface "$WORK/ResourceDir/$platform/$module.swiftmodule/" || die "manca $module in Xcode"
+    lipo -thin arm64 "$from/libswift$module.a" -output "$WORK/libswift$module.a"
+    compression_tool -encode -a lzfse -i "$WORK/libswift$module.a" -o "$WORK/ResourceDir/libswift$module.$slice.a.lzfse"
+  done
+  cp "$from"/libcxxshim.h "$from"/libcxxshim.modulemap "$from"/libcxxstdlibshim.h "$WORK/ResourceDir/$platform/"
 done
 rm -rf "$OUT/ResourceDir"
 mv "$WORK/ResourceDir" "$OUT/"

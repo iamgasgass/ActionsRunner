@@ -81,16 +81,19 @@ public struct PackageManifest: Equatable, Sendable {
         var frameworks: [String] = []
     }
 
-    /// A `resources:` rule of a target. SwiftPM's other rules (`.embedInCode`, a localized `.process`) are recorded as
-    /// unsupported on the target's settings instead.
+    /// A `resources:` rule of a target. An unknown rule is recorded as unsupported on the target's settings instead.
     public enum ResourceRule: Equatable, Sendable {
         /// Files flattened into the target's resource bundle (`.lproj` folders and catalogs are processed).
         case process(String)
         /// A directory or file copied as it is.
         case copy(String)
+        /// Come `process`, ma ciò che non sta già in una cartella `.lproj` va in quella di base o della lingua principale.
+        case localized(String, isBase: Bool)
+        /// Il contenuto diventa una costante nel codice (`PackageResources.nome`), e non un file.
+        case embedInCode(String)
 
         public var path: String {
-            switch self { case .process(let path), .copy(let path): path }
+            switch self { case .process(let path), .copy(let path), .localized(let path, _), .embedInCode(let path): path }
         }
     }
 
