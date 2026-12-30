@@ -15,6 +15,10 @@ if [ ! -f "$SOURCE/x.py" ]; then
   rm "$WORK/src.tar.xz"
 fi
 cd "$SOURCE"
+# Un punto d'ingresso da chiamare dall'app, e le funzioni che su iOS mancano. Il resto dei sorgenti non cambia.
+driver=compiler/rustc_driver/src
+cp "$HERE/host.rs" $driver/
+grep -q odk_rustc $driver/lib.rs || cat "$HERE/driver.rs" >> $driver/lib.rs
 # Solo iPhone: gli altri processori raddoppierebbero le dimensioni.
 cat > bootstrap.toml << EOF
 change-id = "ignore"
@@ -35,6 +39,7 @@ vendor = true
 llvm-tools = false
 lld = false
 debuginfo-level = 0
+deny-warnings = false
 strip = true
 EOF
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
@@ -44,3 +49,7 @@ ls -la "$sysroot" "$sysroot/lib" "$sysroot/lib/rustlib"/*/lib
 rm -rf "$OUT/rust"
 cp -RL "$sysroot" "$OUT/rust"
 du -sh "$OUT/rust"
+driver=$(ls "$OUT"/rust/lib/librustc_driver-*.dylib)
+nm -gU "$driver" | grep -E ' _odk_(rustc|set_hooks)$'
+# Se il linker avesse preferito quelle del sistema, il compilatore non potrebbe avviare niente.
+if nm -u "$driver" | grep -E '^ *_(posix_spawnp?|fork|waitpid|dlopen|exit|abort)$'; then echo "::error::usa ancora le funzioni del sistema"; exit 1; fi
