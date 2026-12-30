@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, master, wright]
     # Il compilatore di Rust ha il suo workflow.
-    paths-ignore: ["OnDevice/rust/**", ".github/workflows/rust.yml", ".github/workflows/cargo.yml"]
+    paths-ignore: ["OnDevice/rust/**", ".github/workflows/rust.yml", ".github/workflows/cargo.yml", ".github/workflows/rustc-build.yml"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:

@@ -10,33 +10,11 @@ permissions: {contents: read}
 # Una compilazione cominciata va finita: ciò che ha già fatto serve alla successiva.
 concurrency: {group: rust, cancel-in-progress: false}
 
+# Dopo 15 minuti senza un Mac libero GitHub rinuncia: si riprova. Se invece un Mac c'era, l'errore è vero e ripetere non serve.
 jobs:
-  rustc:
-    # Non serve Xcode 27, e di questi Mac GitHub ne ha molti di più.
-    runs-on: macos-26
-    timeout-minutes: 350
-    steps:
-      - uses: actions/checkout@v6
-      - {id: done, uses: actions/cache/restore@v4, with: {path: rust-pronto/rustc, key: "rust-rustc-${{ hashFiles('OnDevice/rust/build.sh', 'OnDevice/rust/driver.rs', 'OnDevice/rust/host.rs') }}"}}
-      # Una cache per ciascuna: LLVM per il Mac richiede mezz'ora, e resta anche se ciò che viene dopo fallisce.
-      - {name: LLVM per il Mac, id: mac, if: steps.done.outputs.cache-hit != 'true', uses: actions/cache/restore@v4, with: {path: rust/rustc-1.101.0-src/build/aarch64-apple-darwin/llvm, key: rust-llvm-26-1.101.0-aarch64-apple-darwin}}
-      - {name: LLVM per iOS, id: ios, if: steps.done.outputs.cache-hit != 'true', uses: actions/cache/restore@v4, with: {path: rust/rustc-1.101.0-src/build/aarch64-apple-ios/llvm, key: rust-llvm-26-1.101.0-aarch64-apple-ios}}
-      - name: Compila
-        if: steps.done.outputs.cache-hit != 'true'
-        run: |
-          sysctl -n hw.ncpu hw.memsize; df -h .
-          for tool in cmake ninja; do command -v $tool || brew install $tool; done
-          OnDevice/rust/fetch.sh rust
-          OnDevice/rust/build.sh rust rust-pronto/rustc
-      - name: LLVM finite
-        id: ready
-        if: ${{ !cancelled() && steps.done.outputs.cache-hit != 'true' }}
-        run: |
-          for target in darwin ios; do
-            # Il file che il build di Rust scrive solo alla fine.
-            if ls rust/rustc-1.101.0-src/build/aarch64-apple-$target/llvm/.llvm-stamp 2> /dev/null; then echo "$target=true" >> "$GITHUB_OUTPUT"; fi
-          done
-      - {name: Conserva LLVM per il Mac, if: "${{ !cancelled() && steps.ready.outputs.darwin == 'true' && steps.mac.outputs.cache-hit != 'true' }}", uses: actions/cache/save@v4, with: {path: rust/rustc-1.101.0-src/build/aarch64-apple-darwin/llvm, key: rust-llvm-26-1.101.0-aarch64-apple-darwin}}
-      - {name: Conserva LLVM per iOS, if: "${{ !cancelled() && steps.ready.outputs.ios == 'true' && steps.ios.outputs.cache-hit != 'true' }}", uses: actions/cache/save@v4, with: {path: rust/rustc-1.101.0-src/build/aarch64-apple-ios/llvm, key: rust-llvm-26-1.101.0-aarch64-apple-ios}}
-      - {if: steps.done.outputs.cache-hit != 'true', uses: actions/cache/save@v4, with: {path: rust-pronto/rustc, key: "${{ steps.done.outputs.cache-primary-key }}"}}
-      - {uses: actions/upload-artifact@v6, with: {name: rustc-ios, path: rust-pronto/rustc, retention-days: 14}}
+  primo: {uses: ./.github/workflows/rustc-build.yml, with: {system: macos-26}}
+  secondo: {needs: primo, if: "${{ !cancelled() && needs.primo.result != 'success' && needs.primo.result != 'skipped' && needs.primo.outputs.started != 'true' }}", uses: ./.github/workflows/rustc-build.yml, with: {system: macos-26}}
+  terzo: {needs: secondo, if: "${{ !cancelled() && needs.secondo.result != 'success' && needs.secondo.result != 'skipped' && needs.secondo.outputs.started != 'true' }}", uses: ./.github/workflows/rustc-build.yml, with: {system: macos-26}}
+  quarto: {needs: terzo, if: "${{ !cancelled() && needs.terzo.result != 'success' && needs.terzo.result != 'skipped' && needs.terzo.outputs.started != 'true' }}", uses: ./.github/workflows/rustc-build.yml, with: {system: macos-26}}
+  quinto: {needs: quarto, if: "${{ !cancelled() && needs.quarto.result != 'success' && needs.quarto.result != 'skipped' && needs.quarto.outputs.started != 'true' }}", uses: ./.github/workflows/rustc-build.yml, with: {system: macos-26}}
+  sesto: {needs: quinto, if: "${{ !cancelled() && needs.quinto.result != 'success' && needs.quinto.result != 'skipped' && needs.quinto.outputs.started != 'true' }}", uses: ./.github/workflows/rustc-build.yml, with: {system: macos-26}}
