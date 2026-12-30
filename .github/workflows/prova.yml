@@ -4,9 +4,9 @@ permissions: {contents: read}
 concurrency: {group: prova, cancel-in-progress: true}
 env: {DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer}
 jobs:
-  xib:
+  macro:
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
-      - run: bash OnDevice/prova/xib.sh
+      - run: bash OnDevice/prova/macro.sh
