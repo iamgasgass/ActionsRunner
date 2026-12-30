@@ -133,6 +133,9 @@ AFTER = {"ssl": certificates}
 
 
 def fake(name):
+    # wheel cerca con ctypes la versione di macOS delle librerie compilate: qui non se ne compilano.
+    if name.endswith("wheel.macosx_libfile"):
+        return dict(calculate_macosx_platform_tag=lambda folder, tag: tag)
     return sysconfig_data() if name.startswith("_sysconfigdata_") else None
 
 

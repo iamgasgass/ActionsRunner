@@ -92,8 +92,8 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
             static malloc_zone_t mio;
             malloc_zone_register(&mio);
             for (int i = 0; i < 100; i++) {
-                malloc_zone_t *altro = malloc_default_zone(); vm_address_t *elenco; unsigned quanti;
-                malloc_zone_unregister(altro); malloc_zone_register(altro);
+                vm_address_t *elenco; unsigned quanti;
+                for (malloc_zone_t *altro : {malloc_default_zone(), malloc_default_purgeable_zone()}) { malloc_zone_unregister(altro); malloc_zone_register(altro); }
                 if (malloc_get_all_zones(0, nullptr, &elenco, &quanti) == KERN_SUCCESS && quanti && elenco[0] == (vm_address_t)&mio) return true;
             }
             return false;

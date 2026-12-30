@@ -178,8 +178,8 @@ class Popen:
             context.set_spawning_popen(None)
         self.returncode, self._code, self._stopped = None, None, 0
         self.pid = 100000 + _odk_host.key()
-        folder = os.path.dirname(avvio.REQUEST["input"])
-        path = os.path.join(folder, f"processo-{self.pid}")
+        # Anche un processo può avviarne altri: la cartella è la stessa per tutti.
+        path = os.path.join(avvio.REQUEST["shared"], f"processo-{self.pid}")
         with open(path, "wb") as file:
             file.write(data.getbuffer())
         self.sentinel, ended = os.pipe()

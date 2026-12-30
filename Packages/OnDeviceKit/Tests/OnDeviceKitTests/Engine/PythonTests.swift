@@ -134,6 +134,8 @@ import Testing
         ("python3 -c 'import subprocess, sys; subprocess.check_call([sys.executable, \"-m\", \"pip\", \"install\", \"-q\", \"six==1.16.0\"], stdout=subprocess.DEVNULL)'; python3 -c 'import six; print(six.PY3)'", "True\n"),
         // I processi avviati vedono gli stessi pacchetti e gli stessi moduli del progetto.
         ("python3 -m venv .venv; .venv/bin/python3 -m pip install -q six==1.16.0; .venv/bin/python3 usa.py", "[2, 4, 6]\n"),
+        // Sul Mac wheel legge le librerie compilate con ctypes, che qui non c'è.
+        ("pip install -q wheel==0.45.1 >/dev/null && python3 -c 'from wheel.macosx_libfile import calculate_macosx_platform_tag as f; print(f(\".\", \"macosx-14.0-arm64\"))'", "macosx-14.0-arm64\n"),
         // Un pacchetto del progetto stesso, costruito con il suo pyproject.toml.
         ("pip install -q ./mio >/dev/null && mio-comando a b", "['a', 'b']\n"),
     ]

@@ -681,36 +681,35 @@ static void *app_zone(void) { return malloc_default_zone(); }
 #else
 static void *app_zone(void) { static int zone; return &zone; }
 #endif
-enum { MAX_ZONES = 8 };
-static void *zones[MAX_ZONES + 1];
+enum { MAX_ZONES = 16 };
+static void *zones[MAX_ZONES];
 static int zone_count;
 static pthread_mutex_t zone_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void remove_zone(void *zone) {
-    for (int i = 0; i < zone_count; i++) if (zones[i] == zone) { zone_count--; memmove(zones + i, zones + i + 1, (size_t)(zone_count - i) * sizeof *zones); return; }
+// L'elenco si comporta come quello del sistema: chi arriva va in fondo, e il posto di chi va via lo prende l'ultimo.
+void odrun_zone_unregister(void *zone) {
+    pthread_mutex_lock(&zone_lock);
+    for (int i = 0; i < zone_count; i++) if (zones[i] == zone) { zones[i] = zones[--zone_count]; break; }
+    pthread_mutex_unlock(&zone_lock);
 }
 void odrun_zone_register(void *zone) {
     pthread_mutex_lock(&zone_lock);
-    remove_zone(zone);
-    if (zone && zone != app_zone() && zone_count < MAX_ZONES) { memmove(zones + 1, zones, (size_t)zone_count * sizeof *zones); zones[0] = zone; zone_count++; }
-    pthread_mutex_unlock(&zone_lock);
-}
-void odrun_zone_unregister(void *zone) {
-    pthread_mutex_lock(&zone_lock);
-    remove_zone(zone);
+    bool is_there = !zone || zone_count == MAX_ZONES;
+    for (int i = 0; i < zone_count; i++) is_there |= zones[i] == zone;
+    if (!is_there) zones[zone_count++] = zone;
     pthread_mutex_unlock(&zone_lock);
 }
 int odrun_zones(unsigned task, void *reader, void ***list, unsigned *count) {
     (void)task; (void)reader;
     pthread_mutex_lock(&zone_lock);
-    zones[zone_count] = app_zone();
     *list = zones;
-    *count = (unsigned)zone_count + 1;
+    *count = (unsigned)zone_count;
     pthread_mutex_unlock(&zone_lock);
     return 0;
 }
 void odrun_forget_zones(void) {
     pthread_mutex_lock(&zone_lock);
-    zone_count = 0;
+    zones[0] = app_zone();
+    zone_count = 1;
     pthread_mutex_unlock(&zone_lock);
 }
