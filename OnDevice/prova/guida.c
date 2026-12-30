@@ -15,7 +15,17 @@ static void *find(const char *name, void *context) {
     if (!strcmp(name, "_dispatch_main") || !strcmp(name, "_swift_task_asyncMainDrainQueue")) return odrun_wait;
     return dlsym(RTLD_DEFAULT, name + 1);
 }
-int main(int count, char **words) {
+#include <pthread.h>
+#include <CoreFoundation/CoreFoundation.h>
+static int count; static char **words;
+static void *work(void *unused);
+int main(int c, char **w) {
+    count = c; words = w;
+    pthread_t thread; pthread_create(&thread, NULL, work, NULL);
+    CFRunLoopAddTimer(CFRunLoopGetMain(), CFRunLoopTimerCreate(NULL, 1e12, 0, 0, 0, NULL, NULL), kCFRunLoopCommonModes);
+    CFRunLoopRun();
+}
+static void *work(void *unused) {
     setbuf(stdout, NULL);
     FILE *file = fopen(words[1], "rb");
     struct stat info; fstat(fileno(file), &info);
@@ -25,7 +35,8 @@ int main(int count, char **words) {
     if (getenv("VOLTE")) for (int i = 0; i < 5; i++) dlopen(libraries[i], RTLD_NOW | RTLD_GLOBAL);
     printf("eccezioni: %d\n", odrun_has_exceptions());
     odrun_image *image = odrun_load(data, info.st_size, find, NULL, message);
-    if (!image) { puts(message); return 1; }
+    if (!image) { puts(message); exit(1); }
     int times = getenv("VOLTE") ? atoi(getenv("VOLTE")) : 1;
     for (int i = 0; i < times; i++) { odrun_result r = odrun_run(image, count - 1, words + 1, (char *[]){NULL}, NULL, NULL); printf("giro %d: stato %d codice %d %s\n", i, r.status, r.code, r.message); }
+    exit(0);
 }

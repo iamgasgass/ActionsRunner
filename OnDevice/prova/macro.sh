@@ -1,1 +1,1 @@
-D="$(dirname "$0")"; bash "$D/ecc.sh"; bash "$D/cxx.sh"
+bash "$(dirname "$0")/ecc.sh"
