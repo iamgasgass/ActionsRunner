@@ -105,7 +105,9 @@ void *odrun_missing(const char *name) {
 
 static _Noreturn void trapped(void) { stop(ODRUN_TRAPPED, 0, "il programma si è fermato con un errore"); }
 static _Atomic uint64_t risky;
+static volatile uint64_t risky_from;
 uint64_t odrun_risky(void) { return atomic_load(&risky); }
+const void *odrun_risky_caller(void) { return (const void *)risky_from; }
 static struct sigaction old[NSIG];
 static const int signals[] = {SIGSEGV, SIGBUS, SIGTRAP, SIGILL};
 
@@ -118,7 +120,7 @@ static void on_fault(int number, siginfo_t *info, void *context) {
     const Code *code = find(pc);
     if (code) {
         // Su iPhone qui non si arriverebbe: l'app sarebbe già chiusa.
-        if (number != SIGILL && !(pc & 3)) atomic_fetch_add(&risky, 1);
+        if (number != SIGILL && !(pc & 3)) { atomic_fetch_add(&risky, 1); risky_from = REGISTER_LR(u); }
         pc &= ~(uint64_t)3;
         // Un thread nato quando il programma era già finito.
         if (code->is_retired) { REGISTER(u, 0) = 0; REGISTER_PC(u) = REGISTER_LR(u); errno = saved; return; }

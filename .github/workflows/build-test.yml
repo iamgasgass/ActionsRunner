@@ -47,10 +47,12 @@ jobs:
           cp "$RUNNER_TEMP/python/macos/libodkpython.dylib" "$RUNNER_TEMP/python/"
           export ONDEVICE_PYTHON="$RUNNER_TEMP/python"
           export ONDEVICE_FRONTEND="$(xcrun -f swift-frontend)" ONDEVICE_FRONTEND_SDK="$(xcrun --sdk macosx --show-sdk-path)"
-          swift test --package-path Packages/OnDeviceKit --skip PythonTests --skip ProgramRunnerTests
+          # Si eseguono tutti, anche se i primi trovano un problema.
+          swift test --package-path Packages/OnDeviceKit --skip PythonTests --skip ProgramRunnerTests || code=$?
           # L'uscita di un programma è quella di tutto il processo: insieme agli altri test ne raccoglierebbe i messaggi.
-          swift test --package-path Packages/OnDeviceKit --skip-build --filter ProgramRunnerTests
-          ONDEVICE_ALONE=1 swift test --package-path Packages/OnDeviceKit --skip-build --filter ProcessTableTests
+          swift test --package-path Packages/OnDeviceKit --skip-build --filter ProgramRunnerTests || code=$?
+          ONDEVICE_ALONE=1 swift test --package-path Packages/OnDeviceKit --skip-build --filter ProcessTableTests || code=$?
+          exit "${code:-0}"
 
       - name: Prepara il motore sul dispositivo
         run: |

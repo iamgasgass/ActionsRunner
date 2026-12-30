@@ -74,7 +74,7 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
         let broken = try start(["rotto"])
         #expect(broken.code == 134 && text(broken.error).contains("si è fermato con un errore"), "\(text(broken.error))")
         #expect(text(try start([]).output) == "niente\n")
-        #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa")
+        #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa: \(riskyCaller())")
         #expect(FileManager.default.currentDirectoryPath != folder.path && ProcessInfo.processInfo.environment["PROVA"] == nil && !CommandLine.arguments.contains(program.path))
     }
 
@@ -126,7 +126,7 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
         let files = ShellFiles(root: root, shadow: shadow, writable: [], temporary: temporary), output = ShellOutput(), error = ShellOutput()
         let shell = ShellInterpreter(files: files, folder: root, environment: ["PATH": "/usr/bin:/bin"]), streams = ShellStreams(input: ShellInput(), output: output, error: error)
         let risky = odrun_risky()
-        defer { #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa") }
+        defer { #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa: \(riskyCaller())") }
         let code = try shell.run(try ShellParser.parse("strumenti/gen dati/a.txt \"$PWD/dati/b.txt\" && cat dati/b.txt"), streams: streams)
         #expect(code == 0 && text(output.data) == "101 1051\nuno3", "\(text(output.data)) \(text(error.data))")
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("dati/b.txt").path))

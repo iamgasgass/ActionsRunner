@@ -4,11 +4,19 @@ import OnDeviceRun
 import Testing
 @testable import OnDeviceKit
 
+/// Quale funzione è entrata per ultima nel codice da leggere in un modo che un iPhone non perdona.
+func riskyCaller() -> String {
+    var info = Dl_info()
+    guard let caller = odrun_risky_caller() else { return "-" }
+    return dladdr(caller, &info) != 0 ? info.dli_sname.map { String(cString: $0) } ?? "\(caller)" : "\(caller)"
+}
+
 /// Una macro compilata con lo swift-syntax di Xcode e fatta eseguire come sul telefono: letta da OnDeviceRun, mai caricata dal sistema.
 extension InsideTheApp { @Suite(.serialized) struct MacroHostTests {
     private struct Failure: Error, CustomStringConvertible { let description: String }
 
-    @discardableResult private func run(_ arguments: String...) throws -> String {
+    @discardableResult private func run(_ arguments: String...) throws -> String { try run(arguments) }
+    @discardableResult private func run(_ arguments: [String]) throws -> String {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = arguments
@@ -42,9 +50,10 @@ extension InsideTheApp { @Suite(.serialized) struct MacroHostTests {
     /// Finché il compilatore non dice quale versione parla, le macro attaccate rispondono con un elenco.
     private func source(_ answer: [String: Any]) -> String? { answer["expandedSource"] as? String ?? (answer["expandedSources"] as? [String])?.joined(separator: "\n") }
 
-    @Test func runsMacrosTheSystemWouldRefuse() throws {
+    /// Collegata come fa l'app, con il codice in pagine sue, e come fa Xcode, con il codice accanto ai dati.
+    @Test(arguments: [true, false]) func runsMacrosTheSystemWouldRefuse(ownPages: Bool) throws {
         let work = try makeScratchDirectory(), developer = try run("xcode-select", "-p"), root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let host = "\(developer)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host", key = "0123456789abcdef0123", folder = work.appendingPathComponent(key)
+        let host = "\(developer)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host", key = "0123456789abcdef012\(ownPages ? 3 : 4)", folder = work.appendingPathComponent(key)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let gate = work.appendingPathComponent("gate.dylib").path, library = folder.appendingPathComponent("Prove.macro").path, plugin = work.appendingPathComponent("SwiftCompilerPlugin.swift")
         try SwiftSyntaxPackage.compilerPlugin.write(to: plugin, atomically: true, encoding: .utf8)
@@ -64,8 +73,8 @@ extension InsideTheApp { @Suite(.serialized) struct MacroHostTests {
         try swift(root.appendingPathComponent("../Fixtures/Macro/Prove.swift").standardizedFileURL.path, "-module-name", "Prove", "-Xfrontend", "-module-abi-name", "-Xfrontend", MacroFile.abiName(module: "Prove", key: key),
                   "-o", work.appendingPathComponent("M.o").path)
         let sdk = try run("xcrun", "--sdk", "macosx", "--show-sdk-path")
-        print(try run("xcrun", "ld", "-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0", "14.0", "-syslibroot", sdk, "-L\(sdk)/usr/lib/swift", "-L\(host)", "-undefined", "dynamic_lookup",
-                      work.appendingPathComponent("M.o").path, work.appendingPathComponent("P.o").path, "-lSystem", "-o", library))
+        print(try run(["xcrun", "ld"] + (ownPages ? BuildArgs.ownPagesForCode : []) + ["-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0", "14.0", "-syslibroot", sdk, "-L\(sdk)/usr/lib/swift", "-L\(host)", "-undefined", "dynamic_lookup",
+                      work.appendingPathComponent("M.o").path, work.appendingPathComponent("P.o").path, "-lSystem", "-o", library]))
 
         let macros = MacroHost(), risky = odrun_risky()
         macros.limit = 3
@@ -89,7 +98,7 @@ extension InsideTheApp { @Suite(.serialized) struct MacroHostTests {
         #expect(messages(try send(macros, expression("Rompi", "#rompi(1, 2)"))) == ["la macro rompi si è fermata: ci metteva troppo"])
         #expect(try send(macros, expression("Raddoppia", "#raddoppia(4)"))["expandedSource"] as? String == "(4 * 2)")
         #expect(try send(macros, #"{"loadPluginLibrary":{"libraryPath":"/x/abc/No.macro","moduleName":"No"}}"#)["loaded"] as? Bool == false)
-        #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa")
+        #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa: \(riskyCaller())")
         let repeated = Date()
         for _ in 0..<100 { _ = try send(macros, attached("member")) }
         print("ONDEVICE macro: \(Date().timeIntervalSince(repeated) * 10) ms per espansione")

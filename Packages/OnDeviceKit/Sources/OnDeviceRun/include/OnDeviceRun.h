@@ -144,4 +144,6 @@ void odrun_guard_thread(void);
 uint64_t odrun_count(void);
 /// Quante volte qualcuno è entrato nel codice in un modo che un iPhone non perdona, per le prove: deve restare fermo.
 uint64_t odrun_risky(void);
+/// Chi è stato l'ultimo.
+const void *odrun_risky_caller(void);
 #endif

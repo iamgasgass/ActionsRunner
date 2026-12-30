@@ -654,6 +654,7 @@ _Noreturn void odrun_exit(int code) { (void)code; __builtin_trap(); }
 _Noreturn void odrun_trap(const char *message) { (void)message; __builtin_trap(); }
 uint64_t odrun_count(void) { return 0; }
 uint64_t odrun_risky(void) { return 0; }
+const void *odrun_risky_caller(void) { return NULL; }
 _Noreturn void odrun_wait(void) { __builtin_trap(); }
 bool odrun_pending(odrun_result *result) { (void)result; return false; }
 bool odrun_finish(void) { return true; }

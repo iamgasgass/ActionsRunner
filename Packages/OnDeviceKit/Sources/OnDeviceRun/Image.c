@@ -196,6 +196,35 @@ static void add_code(odrun_image *image) {
     }
 }
 
+/// Swift scrive nei dati quanto dista una funzione da lì, e il suo sistema ci salta. Quelle che non si possono coprire diventano disallineate
+/// anche così: un numero che indica proprio l'inizio di una di loro non può essere altro.
+static void mark_distances(odrun_image *image) {
+    // Qui le distanze le legge chi risale le chiamate, e devono restare esatte.
+    static const char *const exact[] = {"__eh_frame", "__unwind_info", "__gcc_except_tab", "__init_offsets"};
+    for (int z = 0; z < image->codes; z++) {
+        const struct Zone *zone = &image->code[z];
+        if (!zone->starts) continue;
+        for (int s = 0; s < image->segments; s++) {
+            uint32_t count;
+            const Section *list = sections(image, s, &count);
+            for (uint32_t i = 0; i < count; i++) {
+                uint32_t kind = list[i].flags & 0xFF;
+                // Né codice, né memoria che parte vuota, né testo.
+                bool skips = list[i].flags & 0x80000400 || kind == 1 || kind == 2 || kind == 0xC || kind == 0x12;
+                for (int e = 0; e < 4; e++) skips |= !strncmp(list[i].name, exact[e], 16);
+                if (skips || list[i].address & 3) continue;
+                uint8_t *place = at(image, list[i].address, list[i].size);
+                if (!place) return;
+                for (uint8_t *end = place + (list[i].size & ~(uint64_t)3); place < end; place += 4) {
+                    int32_t distance = *(int32_t *)place;
+                    uint64_t offset = (uint64_t)(place + distance - zone->start);
+                    if (offset < zone->size && !(offset & 3) && zone->starts[offset / 32] >> offset / 4 % 8 & 1) *(int32_t *)place = distance + 2;
+                }
+            }
+        }
+    }
+}
+
 static uint32_t hash(const char *name) { uint32_t value = 5381; while (*name) value = value * 33 ^ (uint8_t)*name++; return value; }
 
 /// Definito in una sezione, e non una nota per il debugger.
@@ -531,6 +560,7 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
     }
     if (!image->failed) variables(image);
     // Prima si può eseguire, poi si dichiara: il sistema può chiamarne subito delle funzioni.
+    if (!image->failed) mark_distances(image);
     if (!image->failed) add_code(image);
     if (!image->failed) {
         size_t dwarf, compact;

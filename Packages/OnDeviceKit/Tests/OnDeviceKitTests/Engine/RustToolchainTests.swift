@@ -332,7 +332,7 @@ import OnDeviceRun
         }
         let commands = CompilerCommands(env: env, clang: { tool("clang", $0) }, link: { tool("ld", $0) }, scratch: temp.root.appendingPathComponent("tmp"))
         let risky = odrun_risky()
-        defer { #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa") }
+        defer { #expect(odrun_risky() == risky, "su un iPhone l'app si sarebbe chiusa: \(riskyCaller())") }
         // La crittografia di cargo riapre la libreria in cui sta: la dà il sistema, non l'esecutore.
         let tools = try RustRuntime.toolchain(commands), place = try #require(RustRuntime.current)
         let environment = try RustToolchain.environment(home: place.home, sdk: sdk, certificates: place.certificates?.path).merging(["IPHONEOS_DEPLOYMENT_TARGET": "17.0"]) { $1 }
