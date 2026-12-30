@@ -154,7 +154,7 @@ pub unsafe extern "C" fn posix_spawnp(
     environment: *const *const c_char,
 ) -> c_int {
     let Some(hooks) = hooks() else { return ENOSYS };
-    let mut request = Request { program, arguments, environment, folder: null(), files: [0, own(1), own(2)] };
+    let mut request = Request { program, arguments, environment, folder: null(), files: [0, inherited(1), inherited(2)] };
     if let Some(actions) = unsafe { actions.as_ref().and_then(|actions| actions.as_ref()) } {
         // Nell'ordine in cui sono state chieste: una può leggere ciò che ha cambiato quella prima.
         for &(from, to) in &actions.files {
@@ -271,7 +271,7 @@ pub extern "C" fn kill(pid: c_int, signal: c_int) -> c_int {
 /// LLVM esce così quando trova un errore da cui non sa riprendersi: chiuderebbe l'app.
 #[unsafe(no_mangle)]
 pub extern "C" fn exit(code: c_int) -> ! {
-    close_outputs();
+    leave();
     if let Some(hooks) = hooks() {
         unsafe { (hooks.leave)(code) };
     }
@@ -290,38 +290,72 @@ pub extern "C" fn abort() -> ! {
     exit(134)
 }
 
-// MARK: Uscite
+// MARK: Il programma in corso
 
-/// Le copie delle uscite del programma in corso. Mentre ne lavora un altro avviato da lui, i numeri 1 e 2 sono dell'altro:
-/// cargo però continua a scrivere i suoi messaggi.
-static OUTPUTS: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
+/// Argomenti e uscite di un programma. Più di uno può essere a metà: il build script di un pacchetto avvia a volte un altro cargo, che qui è
+/// la stessa libreria.
+struct Program {
+    /// Copie delle uscite. Mentre lavora un altro avviato da lui, i numeri 1 e 2 sono dell'altro: cargo però continua a scrivere i suoi messaggi.
+    outputs: [AtomicI32; 2],
+    count: AtomicI32,
+    list: AtomicPtr<*mut c_char>,
+    /// Quello rimasto a metà quando questo è cominciato.
+    before: *const Program,
+}
+
+/// L'ultimo cominciato: vale per i thread che un programma crea.
+static LATEST: AtomicPtr<Program> = AtomicPtr::new(null_mut());
+thread_local! {
+    /// Quello che è cominciato in questo thread.
+    static MINE: Cell<*const Program> = const { Cell::new(null()) };
+}
 
 unsafe extern "C" {
     fn dup(file: c_int) -> c_int;
     fn close(file: c_int) -> c_int;
 }
 
-/// Da chiamare all'inizio di un programma.
-pub fn open_outputs() {
-    close_outputs();
-    for (index, output) in OUTPUTS.iter().enumerate() {
-        output.store(unsafe { dup(index as c_int + 1) }, Ordering::Release);
-    }
+fn program() -> Option<&'static Program> {
+    let mine = MINE.try_with(Cell::get).unwrap_or(null());
+    unsafe { if mine.is_null() { LATEST.load(Ordering::Acquire).cast_const() } else { mine }.as_ref() }
+}
+
+/// Da chiamare all'inizio di un programma, con le parole con cui è stato avviato. Non si libera mai: chi ha chiesto gli argomenti può tenerli.
+pub unsafe fn enter(count: c_int, words: *const *const c_char) {
+    let mut list: Vec<*mut c_char> = (0..count as usize).map(|index| unsafe { CStr::from_ptr(*words.add(index)) }.to_owned().into_raw()).collect();
+    list.push(null_mut());
+    let new = Box::into_raw(Box::new(Program {
+        outputs: [1, 2].map(|file| AtomicI32::new(unsafe { dup(file) })),
+        count: AtomicI32::new(count),
+        list: AtomicPtr::new(list.leak().as_mut_ptr()),
+        before: LATEST.load(Ordering::Acquire),
+    }));
+    LATEST.store(new, Ordering::Release);
+    MINE.set(new);
 }
 
 /// Da chiamare alla fine: chi legge l'uscita aspetta che si chiuda l'ultima copia.
-pub fn close_outputs() {
-    for output in &OUTPUTS {
+pub fn leave() {
+    let Some(program) = program() else { return };
+    for output in &program.outputs {
         let file = output.swap(-1, Ordering::AcqRel);
         if file >= 0 {
             unsafe { close(file) };
         }
     }
+    let _ = MINE.try_with(|mine| mine.set(null()));
+    let _ = LATEST.compare_exchange((&raw const *program).cast_mut(), program.before.cast_mut(), Ordering::AcqRel, Ordering::Acquire);
+}
+
+/// L'uscita che eredita un programma avviato da questo thread. Da qui passano anche i programmi appena compilati, i cui thread non sono di
+/// nessuno dei nostri: le loro uscite sono quelle vere.
+fn inherited(file: c_int) -> c_int {
+    if MINE.try_with(Cell::get).unwrap_or(null()).is_null() { file } else { own(file) }
 }
 
 fn own(file: c_int) -> c_int {
     match file {
-        1 | 2 => match OUTPUTS[file as usize - 1].load(Ordering::Acquire) {
+        1 | 2 => match program().map_or(-1, |program| program.outputs[file as usize - 1].load(Ordering::Acquire)) {
             copy if copy >= 0 => copy,
             _ => file,
         },
@@ -370,27 +404,13 @@ pub unsafe extern "C" fn writev(file: c_int, parts: *const c_void, count: c_int)
 
 // MARK: Argomenti
 
-/// Quelli del programma in corso. Il sistema darebbe quelli dell'app.
-struct Words {
-    count: AtomicI32,
-    list: AtomicPtr<*mut c_char>,
-}
-static WORDS: Words = Words { count: AtomicI32::new(0), list: AtomicPtr::new(null_mut()) };
-
-/// Da chiamare all'inizio di un programma: ne fa una copia che resta.
-pub unsafe fn set_arguments(count: c_int, words: *const *const c_char) {
-    let mut list: Vec<*mut c_char> = (0..count as usize).map(|index| unsafe { CStr::from_ptr(*words.add(index)) }.to_owned().into_raw()).collect();
-    list.push(null_mut());
-    WORDS.list.store(list.leak().as_mut_ptr(), Ordering::Release);
-    WORDS.count.store(count, Ordering::Release);
-}
-
-/// Gli stessi, per chi può chiederli direttamente.
+/// Quelli del programma in corso, per chi può chiederli direttamente. Il sistema darebbe quelli dell'app.
 #[allow(dead_code)]
 pub fn arguments() -> Vec<std::ffi::OsString> {
     use std::os::unix::ffi::OsStringExt;
-    let list = WORDS.list.load(Ordering::Acquire);
-    (0..WORDS.count.load(Ordering::Acquire) as usize)
+    let Some(program) = program() else { return Vec::new() };
+    let list = program.list.load(Ordering::Acquire);
+    (0..program.count.load(Ordering::Acquire) as usize)
         .map(|index| std::ffi::OsString::from_vec(unsafe { CStr::from_ptr(*list.add(index)) }.to_bytes().to_vec()))
         .collect()
 }
@@ -399,13 +419,15 @@ pub fn arguments() -> Vec<std::ffi::OsString> {
 #[cfg(target_vendor = "apple")]
 #[unsafe(no_mangle)]
 pub extern "C" fn _NSGetArgc() -> *mut c_int {
-    WORDS.count.as_ptr()
+    static NONE: AtomicI32 = AtomicI32::new(0);
+    program().map_or(NONE.as_ptr(), |program| program.count.as_ptr())
 }
 
 #[cfg(target_vendor = "apple")]
 #[unsafe(no_mangle)]
 pub extern "C" fn _NSGetArgv() -> *mut *mut *mut c_char {
-    WORDS.list.as_ptr()
+    static NONE: AtomicPtr<*mut c_char> = AtomicPtr::new(null_mut());
+    program().map_or(NONE.as_ptr(), |program| program.list.as_ptr())
 }
 
 // MARK: Librerie

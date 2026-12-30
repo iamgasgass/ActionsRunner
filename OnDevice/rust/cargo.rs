@@ -5,9 +5,8 @@ mod host;
 /// Esegue cargo come se fosse stato avviato con queste parole. Restituisce il codice di uscita.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn odk_cargo(count: std::ffi::c_int, words: *const *const std::ffi::c_char) -> std::ffi::c_int {
-    unsafe { host::set_arguments(count, words) };
+    unsafe { host::enter(count, words) };
     // Un panic non deve attraversare il confine con l'app: il messaggio è già sull'uscita degli errori.
-    host::open_outputs();
     let code = std::panic::catch_unwind(|| match GlobalContext::default() {
         Ok(mut gctx) => match cli::main(&mut gctx) {
             Ok(()) => 0,
@@ -16,7 +15,7 @@ pub unsafe extern "C" fn odk_cargo(count: std::ffi::c_int, words: *const *const 
         Err(error) => odk_explain(error.into(), &mut Shell::new()),
     })
     .unwrap_or(101);
-    host::close_outputs();
+    host::leave();
     code
 }
 

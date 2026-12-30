@@ -13,13 +13,12 @@ mod host;
 pub unsafe extern "C" fn odk_rustc(count: std::ffi::c_int, words: *const *const std::ffi::c_char) -> std::ffi::c_int {
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| install_ice_hook(DEFAULT_BUG_REPORT_URL, |_| ()));
-    unsafe { host::set_arguments(count, words) };
-    host::open_outputs();
+    unsafe { host::enter(count, words) };
     let words: Vec<String> = (0..count as usize)
         .map(|index| unsafe { std::ffi::CStr::from_ptr(*words.add(index)) }.to_string_lossy().into_owned())
         .collect();
     let result = catch_fatal_errors(|| compiler_entrypoint(&words, &mut TimePassesCallbacks::default()));
-    host::close_outputs();
+    host::leave();
     // Il codice per un errore interno è già scritto dal gestore dei panic.
     if result.is_ok() { EXIT_SUCCESS } else { EXIT_FAILURE }
 }

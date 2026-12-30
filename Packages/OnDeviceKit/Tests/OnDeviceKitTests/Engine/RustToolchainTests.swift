@@ -11,6 +11,9 @@ import OnDeviceRun
         var all: [String] { lock.withLock { list } }
     }
 
+    private final class Box<Value>: @unchecked Sendable { var value: Value? }
+    nonisolated(unsafe) private static var stand: ProcessTable.Program?
+
     /// Avvia davvero, con le uscite che il programma ha in quel momento.
     private static func real(_ path: String, _ notes: Notes) -> ProcessTable.Program {
         .init(startsOthers: false) { launch, _ in
@@ -21,6 +24,16 @@ import OnDeviceRun
             guard (try? process.run()) != nil else { return 127 }
             process.waitUntilExit()
             return process.terminationStatus
+        }
+    }
+
+    /// Con `ONDEVICE_RUSTC` anche il compilatore è una libreria, e gira dentro al processo una volta dopo l'altra come su iPhone.
+    private static func compiler(_ sysroot: String, _ notes: Notes) throws -> ProcessTable.Program {
+        guard let file = ProcessInfo.processInfo.environment["ONDEVICE_RUSTC"] else { return real(sysroot + "/bin/rustc", notes) }
+        let program = try RustToolchain.load(URL(fileURLWithPath: file), entry: "odk_rustc").program
+        return .init(startsOthers: true) { launch, isCancelled in
+            notes.add("rustc")
+            return program.run(launch, isCancelled)
         }
     }
 
@@ -35,6 +48,7 @@ import OnDeviceRun
             }
         }
         #else
+        if file.lastPathComponent == "build_script_build", let stand { return stand }
         return FileManager.default.isExecutableFile(atPath: file.path) ? real(file.path, notes) : nil
         #endif
     }
@@ -58,8 +72,9 @@ import OnDeviceRun
         let sysroot = try Tool.run("rustc", ["--print", "sysroot"]).output.trimmingCharacters(in: .whitespacesAndNewlines)
         let env = BuildEnvironment(triple: "arm64-apple-ios17.0", sdk: "/sdk", resourceDir: "/res", moduleCachePath: "", pluginServerPath: "", pluginPath: "", linkPlatform: "ios", minOS: "17.0", sdkVersion: "27.2", clangRuntime: "", compilerID: "")
         let none: @Sendable ([String]) -> ToolResult = { _ in .init(exitCode: 1, log: "non usato") }
-        let tools = RustToolchain(root: URL(fileURLWithPath: sysroot), cargo: cargo, rustc: Self.real(sysroot + "/bin/rustc", notes), commands: .init(env: env, clang: none, link: none, scratch: temp.root), built: { file in
-            Self.built(file, notes)
+        let rustc = try Self.compiler(sysroot, notes)
+        let tools = RustToolchain(root: URL(fileURLWithPath: sysroot), cargo: cargo, rustc: rustc, commands: .init(env: env, clang: none, link: none, scratch: temp.root), built: { file in
+            file.lastPathComponent == "rustc" ? rustc : Self.built(file, notes)
         })
         let own = ProcessInfo.processInfo.environment
         return (tools, try RustToolchain.environment(home: temp.root.appendingPathComponent("home"), sdk: nil).merging(["PATH": own["PATH"] ?? "", "LD_LIBRARY_PATH": own["LD_LIBRARY_PATH"] ?? ""]) { $1 })
@@ -93,6 +108,56 @@ import OnDeviceRun
         #expect(third.messages.contains("error[E0308]: mismatched types\n --> src/lib.rs:1:"))
         #expect(third.code == 101 && third.messages.contains("mismatched types"), "\(third)")
         #expect(try tools.cargo(["non-esiste"], folder: temp.root, environment: environment) { _ in }.code == 101)
+        #expect(!tools.table.isBusy)
+    }
+
+    /// Un build script chiede a cargo com'è fatto il progetto (lo fa cbindgen), e un altro cargo comincia dentro al primo. Ognuno ha argomenti e uscite suoi.
+    @Test func runsCargoInsideCargo() throws {
+        #if !canImport(Darwin)
+        // Qui i build script veri non passano dalla tabella: al loro posto fa le stesse cose una funzione.
+        let table = Box<ProcessTable>()
+        Self.stand = .init(startsOthers: true) { launch, _ in
+            func start(_ words: [String]) -> (Int32, String) {
+                var ends: [Int32] = [0, 0]
+                pipe(&ends)
+                let number = table.value!.spawn(.init(program: "/usr/bin/cargo", arguments: ["cargo"] + words, environment: launch.environment, folder: launch.folder), files: [-1, ends[1], ends[1]])
+                close(ends[1])
+                let text = String(decoding: FileHandle(fileDescriptor: ends[0], closeOnDealloc: true).readDataToEndOfFile(), as: UTF8.self)
+                return (table.value!.wait(number, options: 0).status >> 8, text)
+            }
+            let (code, text) = start(["metadata", "--format-version", "1", "--no-deps", "--offline"]), bad = start(["non-esiste"])
+            guard code == 0, text.hasPrefix("{"), bad.0 == 101, bad.1.contains("no such command"), start(["--version"]).1.hasPrefix("cargo 1.") else { return 1 }
+            print("cargo:rustc-env=TROVATO=\(text.contains("\"name\":\"fuori\""))\ncargo:warning=ancora qui")
+            fflush(nil)
+            return 0
+        }
+        defer { Self.stand = nil }
+        #endif
+        let temp = try TempProject([
+            "Cargo.toml": "[package]\nname = \"fuori\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            "build.rs": """
+            use std::process::Command;
+            fn main() {
+                let cargo = std::env::var("CARGO").unwrap();
+                let out = Command::new(&cargo).args(["metadata", "--format-version", "1", "--no-deps", "--offline"]).output().unwrap();
+                let text = String::from_utf8(out.stdout).unwrap();
+                assert!(out.status.success() && text.starts_with('{') && text.trim_end().ends_with('}'), "{text}");
+                println!("cargo:rustc-env=TROVATO={}", text.contains("\\"name\\":\\"fuori\\""));
+                let bad = Command::new(&cargo).arg("non-esiste").output().unwrap();
+                assert_eq!(bad.status.code(), Some(101));
+                println!("cargo:warning=ancora qui");
+                assert!(Command::new(&cargo).arg("--version").status().unwrap().success());
+            }
+            """,
+            "src/main.rs": "fn main() { println!(env!(\"TROVATO\")) }",
+        ])
+        let notes = Notes(), (tools, environment) = try toolchain(temp, notes)
+        #if !canImport(Darwin)
+        table.value = tools.table
+        #endif
+        let result = try tools.cargo(["run"], folder: temp.root, environment: environment) { _ in }
+        #expect(result.code == 0 && result.output == "true\n", "\(result)")
+        #expect(result.messages.contains("warning: fuori@0.1.0: ancora qui") && result.messages.contains("Finished") && !result.messages.contains("no such command"), "\(result)")
         #expect(!tools.table.isBusy)
     }
 
@@ -175,5 +240,21 @@ import OnDeviceRun
         for key in ["HTTPS_PROXY", "CARGO_HTTP_CAINFO", "SSL_CERT_FILE"] { if let value = own[key] { all[key] = value } }
         let result = try tools.cargo(["build"], folder: temp.root, environment: all) { _ in }
         #expect(result.code == 0, "\(result.messages)")
+    }
+
+    /// Un progetto vero e grande, in una cartella che si può sporcare: `ONDEVICE_RUST_PROJECT`. Qui conta che cargo arrivi in fondo, quindi i compilatori sono quelli del computer.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_RUST_PROJECT"] != nil)) func buildsARealProject() throws {
+        let notes = Notes(), temp = try TempProject([:]), (tools, environment) = try toolchain(temp, notes), own = ProcessInfo.processInfo.environment
+        var all = environment
+        #if !canImport(Darwin)
+        // I build script qui sono processi veri: compilatore e cargo devono trovarli da sé.
+        all["CARGO"] = tools.root.path + "/bin/cargo"
+        all["RUSTC"] = tools.root.path + "/bin/rustc"
+        #endif
+        for key in ["HTTPS_PROXY", "CARGO_HTTP_CAINFO", "SSL_CERT_FILE", "CC", "CXX", "AR", "CARGO_HOME"] { if let value = own[key] { all[key] = value } }
+        let start = Date(), result = try tools.cargo(["build", "--release"], folder: URL(fileURLWithPath: own["ONDEVICE_RUST_PROJECT"]!), environment: all) { print($0) }
+        #expect(result.code == 0, "\(result.messages.suffix(4000))")
+        print("programmi: \(notes.all.count), secondi: \(Int(Date().timeIntervalSince(start)))")
+        #expect(!tools.table.isBusy)
     }
 }

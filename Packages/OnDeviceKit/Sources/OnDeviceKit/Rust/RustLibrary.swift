@@ -68,8 +68,20 @@ struct RustLibrary: @unchecked Sendable {
     var program: ProcessTable.Program {
         .init(startsOthers: true) { [main] launch, _ in
             let words = launch.arguments.map { strdup($0) }
-            defer { words.forEach { free($0) } }
+            defer {
+                words.forEach { free($0) }
+                Self.returnMemory()
+            }
             return (words.map { UnsafePointer($0) } + [nil]).withUnsafeBufferPointer { main(Int32(words.count), $0.baseAddress) }
         }
+    }
+
+    /// Un processo vero, finendo, restituisce la memoria. Qui resterebbe da parte per il programma dopo, e con centinaia di pacchetti sarebbe sempre di più.
+    private static func returnMemory() {
+        #if canImport(Darwin)
+        malloc_zone_pressure_relief(nil, 0)
+        #else
+        if let trim = dlsym(nil, "malloc_trim") { _ = unsafeBitCast(trim, to: (@convention(c) (Int) -> Int32).self)(0) }
+        #endif
     }
 }
