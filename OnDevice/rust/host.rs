@@ -195,9 +195,41 @@ pub extern "C" fn fork() -> c_int {
     fail(ENOSYS)
 }
 
+/// Diventare un altro programma: qui lo si avvia, lo si aspetta e si finisce con il suo codice.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn execvp(_: *const c_char, _: *const *const c_char) -> c_int {
-    fail(ENOSYS)
+pub unsafe extern "C" fn execvp(program: *const c_char, arguments: *const *const c_char) -> c_int {
+    unsafe {
+        #[cfg(target_vendor = "apple")]
+        let place = _NSGetEnviron();
+        #[cfg(not(target_vendor = "apple"))]
+        let place = &raw mut environ;
+        // Chi chiama ci ha appena messo l'ambiente del programma, che sparisce insieme a lui: l'app deve poterlo ancora leggere e cambiare.
+        let mut copy: Vec<*mut c_char> = Vec::new();
+        let mut next = *place;
+        while !next.is_null() && !(*next).is_null() {
+            copy.push(CStr::from_ptr(*next).to_owned().into_raw());
+            next = next.add(1);
+        }
+        copy.push(null_mut());
+        *place = Box::leak(copy.into_boxed_slice()).as_mut_ptr();
+        let mut pid = 0;
+        let code = posix_spawnp(&mut pid, program, null(), null(), arguments, (*place).cast());
+        if code != 0 {
+            return fail(code);
+        }
+        let mut status = 0;
+        waitpid(pid, &mut status, 0);
+        exit(if status & 0x7f == 0 { status >> 8 & 0xff } else { 128 + (status & 0x7f) })
+    }
+}
+
+type Environment = *mut *mut c_char;
+
+unsafe extern "C" {
+    #[cfg(target_vendor = "apple")]
+    fn _NSGetEnviron() -> *mut Environment;
+    #[cfg(not(target_vendor = "apple"))]
+    static mut environ: Environment;
 }
 
 #[unsafe(no_mangle)]

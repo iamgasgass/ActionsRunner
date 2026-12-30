@@ -44,6 +44,28 @@ struct MachOFile {
         return result
     }
 
+    /// Il sistema per cui è compilato, se lo dichiara: `ios`, `ios-simulator`, `macos` oppure un numero.
+    var system: String? {
+        guard let slice else { return nil }
+        for range in Self.isArchive(data, at: slice.lowerBound) ? Self.members(data, slice) : [slice] {
+            guard range.count >= 32, u32(range.lowerBound) == Self.machO else { continue }
+            var command = range.lowerBound + 32
+            for _ in 0..<min(u32(range.lowerBound + 16), 10_000) {
+                let size = Int(u32(command + 4))
+                guard size >= 8, command + size <= range.upperBound else { break }
+                switch u32(command) {
+                case 0x25: return "ios"  // LC_VERSION_MIN_IPHONEOS
+                case 0x24: return "macos"
+                case 0x32:  // LC_BUILD_VERSION
+                    let platform = u32(command + 8)
+                    return [1: "macos", 2: "ios", 7: "ios-simulator"][platform] ?? "\(platform)"
+                default: command += size
+                }
+            }
+        }
+        return nil
+    }
+
     // MARK: Contenitori
 
     private static func isArchive(_ data: Data, at offset: Int) -> Bool { offset + 8 <= data.count && data[offset..<offset + 8].elementsEqual("!<arch>\n".utf8) }

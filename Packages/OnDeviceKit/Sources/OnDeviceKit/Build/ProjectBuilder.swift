@@ -172,6 +172,7 @@ public struct ProjectBuilder: Sendable {
         guard app.kind == .app else { throw OnDeviceError("\(app.name) non è un'app.") }
         let logs = work.appendingPathComponent("logs", isDirectory: true)
         try? FileManager.default.removeItem(at: logs)
+        try buildRecipes(request, app: app, work: work, logs: logs)
         // Gli script vengono per primi: possono creare i sorgenti.
         var request = request
         let scripts = try ScriptRunner(request: request, work: work, report: report)
@@ -201,6 +202,27 @@ public struct ProjectBuilder: Sendable {
         try await run(&job)
         products.prune()
         return try job.package(extensions)
+    }
+
+    /// Crea i framework che il progetto ricava da codice Rust e che non ci sono ancora.
+    private func buildRecipes(_ request: BuildRequest, app: ProjectTarget, work: URL, logs: URL) throws {
+        guard let store = request.binaries else { return }
+        let used = try ([app] + request.project.extensions(of: app).filter(\.canBeCompiledHere)).flatMap { try request.project.libraries(for: $0) + [$0] }
+        for missing in request.project.missingBinaries(in: used, store: store) {
+            guard let recipe = missing.recipe, RecipeRunner.canRun(recipe), let path = used.flatMap(\.binaries).first(where: { $0.name == missing.name }).map({ ProjectPaths.relative($0.url, to: request.project.root) }) else { continue }
+            try Task.checkCancellation()
+            report(.log("Creo \(missing.name) con \(recipe.script): la prima volta può richiedere molto tempo."))
+            BuildMarker.write(project: request.project.targets.first { $0.name == request.target }?.name ?? request.target, step: missing.name, in: folders)
+            let env = try layout.environment(platform: request.platform, sdkVersion: request.sdkVersion, minOS: DeploymentTarget.minimum, moduleCaches: folders.moduleCaches, compilerID: compilerID)
+            let tools = try ToolRunner(toolchain: toolchain, logs: logs)
+            let commands = CompilerCommands(env: env, clang: { tools.clang([$0], label: "rust-c").first ?? ToolResult(exitCode: 1, log: "") }, link: { tools.link($0, label: "rust-link") }, scratch: work.appendingPathComponent("rust-tmp", isDirectory: true))
+            let runner = RecipeRunner(root: request.project.root, work: work.appendingPathComponent("rust", isDirectory: true), commands: commands, report: report)
+            do { try store.install(try runner.run(recipe, name: missing.name, path: path), as: missing.name) } catch {
+                if !(error is CancellationError) { request.prepared?.markScripts((request.prepared?.failedScripts ?? []).union([RecipeRunner.key(recipe)])) }
+                throw error
+            }
+            report(.log("\(missing.name) è pronto: resta per le prossime compilazioni."))
+        }
     }
 
     /// Traduce in anticipo i moduli di sistema più usati, che altrimenti rallentano di minuti la prima compilazione.

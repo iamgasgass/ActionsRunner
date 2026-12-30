@@ -29,6 +29,8 @@ struct RustLibrary: @unchecked Sendable {
         // Le altre librerie dell'app non devono trovare qui le loro funzioni di sistema.
         guard let handle = dlopen(file.path, RTLD_NOW | RTLD_LOCAL) else { throw OnDeviceError("\(file.lastPathComponent) non si carica: \(dlerror().map { String(cString: $0) } ?? "")") }
         guard let start = dlsym(handle, entry), let set = dlsym(handle, "odk_set_hooks") else { throw OnDeviceError("\(file.lastPathComponent) non contiene \(entry).") }
+        // All'avvio di un programma in Rust lo fa la sua libreria standard, qui no: scrivere a chi ha già smesso di leggere chiuderebbe l'app.
+        signal(SIGPIPE, SIG_IGN)
         main = unsafeBitCast(start, to: Main.self)
         starters = Dictionary(uniqueKeysWithValues: ProgramSymbols.starters.compactMap { name in dlsym(handle, name).map { (name, $0) } })
         var hooks = odk_hooks(

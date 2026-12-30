@@ -1,13 +1,14 @@
-name: Rust per iOS
+name: rustc per iOS
 
-# Compila rustc per iPhone. Dura a lungo, quindi parte solo quando cambia qualcosa qui.
+# Compila rustc per iPhone. Dura a lungo, quindi parte solo quando cambia qualcosa qui; il risultato resta nella cache, da cui lo prende la build dell'app.
 on:
   push:
     branches: [wright]
-    paths: ["OnDevice/rust/**", ".github/workflows/rust.yml"]
+    paths: ["OnDevice/rust/build.sh", "OnDevice/rust/driver.rs", "OnDevice/rust/host.rs", ".github/workflows/rust.yml"]
   workflow_dispatch:
 permissions: {contents: read}
-concurrency: {group: rust, cancel-in-progress: true}
+# Una compilazione cominciata va finita: ciò che ha già fatto serve alla successiva.
+concurrency: {group: rust, cancel-in-progress: false}
 env: {DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer}
 
 jobs:
@@ -16,18 +17,20 @@ jobs:
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v6
+      - {id: done, uses: actions/cache/restore@v4, with: {path: rust-pronto/rustc, key: "rust-rustc-${{ hashFiles('OnDevice/rust/build.sh', 'OnDevice/rust/driver.rs', 'OnDevice/rust/host.rs') }}"}}
       # Una cache per ciascuna: LLVM per il Mac richiede mezz'ora, e resta anche se ciò che viene dopo fallisce.
-      - {name: LLVM per il Mac, id: mac, uses: actions/cache/restore@v4, with: {path: rust/rustc-1.101.0-src/build/aarch64-apple-darwin/llvm, key: rust-llvm-1.101.0-aarch64-apple-darwin}}
-      - {name: LLVM per iOS, id: ios, uses: actions/cache/restore@v4, with: {path: rust/rustc-1.101.0-src/build/aarch64-apple-ios/llvm, key: rust-llvm-1.101.0-aarch64-apple-ios}}
-      - name: Strumenti
+      - {name: LLVM per il Mac, id: mac, if: steps.done.outputs.cache-hit != 'true', uses: actions/cache/restore@v4, with: {path: rust/rustc-1.101.0-src/build/aarch64-apple-darwin/llvm, key: rust-llvm-1.101.0-aarch64-apple-darwin}}
+      - {name: LLVM per iOS, id: ios, if: steps.done.outputs.cache-hit != 'true', uses: actions/cache/restore@v4, with: {path: rust/rustc-1.101.0-src/build/aarch64-apple-ios/llvm, key: rust-llvm-1.101.0-aarch64-apple-ios}}
+      - name: Compila
+        if: steps.done.outputs.cache-hit != 'true'
         run: |
           sysctl -n hw.ncpu hw.memsize; df -h .
           for tool in cmake ninja; do command -v $tool || brew install $tool; done
-      - name: Compila
-        run: OnDevice/rust/build.sh rust rust-out
+          OnDevice/rust/fetch.sh rust
+          OnDevice/rust/build.sh rust rust-pronto/rustc
       - name: LLVM finite
         id: ready
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.done.outputs.cache-hit != 'true' }}
         run: |
           for target in darwin ios; do
             # Il file che il build di Rust scrive solo alla fine.
@@ -35,5 +38,5 @@ jobs:
           done
       - {name: Conserva LLVM per il Mac, if: "${{ !cancelled() && steps.ready.outputs.darwin == 'true' && steps.mac.outputs.cache-hit != 'true' }}", uses: actions/cache/save@v4, with: {path: rust/rustc-1.101.0-src/build/aarch64-apple-darwin/llvm, key: rust-llvm-1.101.0-aarch64-apple-darwin}}
       - {name: Conserva LLVM per iOS, if: "${{ !cancelled() && steps.ready.outputs.ios == 'true' && steps.ios.outputs.cache-hit != 'true' }}", uses: actions/cache/save@v4, with: {path: rust/rustc-1.101.0-src/build/aarch64-apple-ios/llvm, key: rust-llvm-1.101.0-aarch64-apple-ios}}
-      - uses: actions/upload-artifact@v6
-        with: {name: rustc-ios, path: rust-out, retention-days: 14}
+      - {if: steps.done.outputs.cache-hit != 'true', uses: actions/cache/save@v4, with: {path: rust-pronto/rustc, key: "${{ steps.done.outputs.cache-primary-key }}"}}
+      - {uses: actions/upload-artifact@v6, with: {name: rustc-ios, path: rust-pronto/rustc, retention-days: 14}}

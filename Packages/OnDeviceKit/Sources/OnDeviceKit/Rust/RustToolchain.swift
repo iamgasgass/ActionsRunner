@@ -12,7 +12,7 @@ final class RustToolchain: @unchecked Sendable {
     /// Le due librerie non si possono caricare due volte: una volta caricate restano.
     nonisolated(unsafe) private static var loaded: [String: RustLibrary] = [:]
 
-    struct Outcome { let code: Int32; let output: String }
+    struct Outcome { let code: Int32; let output, messages: String }
 
     /// Dove cargo crede che stiano i programmi. Non esistono come file eseguibili: li riconosce `table`.
     static let rustcPath = "/usr/bin/rustc", cargoPath = "/usr/bin/cargo"
@@ -76,23 +76,28 @@ final class RustToolchain: @unchecked Sendable {
 
     /// Esegue cargo in una cartella. `onLine` riceve ogni riga appena scritta.
     func cargo(_ arguments: [String], folder: URL, environment: [String: String], onLine: @escaping @Sendable (String) -> Void) throws -> Outcome {
+        try run(Self.cargoPath, arguments, folder: folder, environment: environment, onLine: onLine)
+    }
+
+    /// - onLine: riceve i messaggi, non l'uscita vera e propria.
+    func run(_ program: String, _ arguments: [String], folder: URL, environment: [String: String], onLine: @escaping @Sendable (String) -> Void) throws -> Outcome {
         ProgramSymbols.setStarters(starters)
         defer { ProgramSymbols.setStarters([:]) }
         // Se una macro si ferma con un errore, il compilatore che la usava non può andare avanti.
         odrun_fallback = { _, message in RustToolchain.abandon(message.map { String(cString: $0) } ?? "") }
         defer { odrun_fallback = nil }
-        var ends: [Int32] = [0, 0]
-        guard pipe(&ends) == 0 else { throw OnDeviceError("Non si può avviare cargo: \(String(cString: strerror(errno)))") }
-        let number = table.spawn(.init(program: Self.cargoPath, arguments: [Self.cargoPath] + arguments, environment: environment, folder: folder.path), files: [-1, ends[1], ends[1]])
-        close(ends[1])
-        guard number > 0 else { close(ends[0]); throw OnDeviceError("Non si può avviare cargo: \(String(cString: strerror(-number)))") }
-        let reader = Reader(ends[0], onLine: onLine)
+        var ends: [Int32] = [0, 0, 0, 0]
+        guard ends.withUnsafeMutableBufferPointer({ pipe($0.baseAddress!) == 0 && pipe($0.baseAddress! + 2) == 0 }) else { throw OnDeviceError("Non si può avviare cargo: \(String(cString: strerror(errno)))") }
+        let number = table.spawn(.init(program: program, arguments: [program] + arguments, environment: environment, folder: folder.path), files: [-1, ends[1], ends[3]])
+        close(ends[1]); close(ends[3])
+        guard number > 0 else { close(ends[0]); close(ends[2]); throw OnDeviceError("Non si può avviare cargo: \(String(cString: strerror(-number)))") }
+        let reader = Reader(ends[0]) { _ in }, messages = Reader(ends[2], onLine: onLine)
         while true {
             let end = table.wait(number, options: WNOHANG)
             if end.result != 0 {
-                let output = reader.finish()
+                let output = reader.finish(), messages = messages.finish()
                 if Task.isCancelled { throw CancellationError() }
-                return Outcome(code: end.status & 0x7F == 0 ? end.status >> 8 & 0xFF : 128 + end.status & 0x7F, output: output)
+                return Outcome(code: end.status & 0x7F == 0 ? end.status >> 8 & 0xFF : 128 + end.status & 0x7F, output: output, messages: messages)
             }
             if Task.isCancelled { table.stop() }
             usleep(20_000)
@@ -154,5 +159,5 @@ final class RustToolchain: @unchecked Sendable {
         }
     }
 
-    private static let plugins = RustLibrary.Plugins(open: { try macros.open($0) }, symbol: { odrun_symbol(OpaquePointer($0), "_" + $1) })
+    static let plugins = RustLibrary.Plugins(open: { try macros.open($0) }, symbol: { odrun_symbol(OpaquePointer($0), "_" + $1) })
 }

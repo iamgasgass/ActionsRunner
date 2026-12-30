@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, master, wright]
     # Il compilatore di Rust ha il suo workflow.
-    paths-ignore: ["OnDevice/rust/**", ".github/workflows/rust.yml"]
+    paths-ignore: ["OnDevice/rust/**", ".github/workflows/rust.yml", ".github/workflows/cargo.yml"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -30,6 +30,7 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   ONDEVICE: "YES"
   ONDEVICE_CACHE: ${{ github.workspace }}/.ondevice-cache
+  ONDEVICE_RUST: ${{ github.workspace }}/rust-pronto
 
 jobs:
   build:
@@ -53,6 +54,10 @@ jobs:
         with:
           path: ${{ env.ONDEVICE_CACHE }}
           key: toolchainkit-ios-${{ hashFiles('OnDevice/deps.json', 'OnDevice/python/*') }}
+
+      # Li crea il workflow di Rust, che dura ore: se non ci sono ancora l'app funziona lo stesso.
+      - {name: Rust, uses: actions/cache/restore@v4, with: {path: rust-pronto/rustc, key: "rust-rustc-${{ hashFiles('OnDevice/rust/build.sh', 'OnDevice/rust/driver.rs', 'OnDevice/rust/host.rs') }}"}}
+      - {name: Cargo, uses: actions/cache/restore@v4, with: {path: rust-pronto/cargo, key: "rust-cargo-${{ hashFiles('OnDevice/rust/build-cargo.sh', 'OnDevice/rust/cargo.rs', 'OnDevice/rust/host.rs') }}"}}
 
       - name: Prepara il motore sul dispositivo
         run: |
@@ -201,6 +206,10 @@ jobs:
         with:
           path: ${{ env.ONDEVICE_CACHE }}
           key: toolchainkit-iossim-${{ hashFiles('OnDevice/deps.json', 'OnDevice/python/*') }}
+
+      # Li crea il workflow di Rust, che dura ore: se non ci sono ancora l'app funziona lo stesso.
+      - {name: Rust, uses: actions/cache/restore@v4, with: {path: rust-pronto/rustc, key: "rust-rustc-${{ hashFiles('OnDevice/rust/build.sh', 'OnDevice/rust/driver.rs', 'OnDevice/rust/host.rs') }}"}}
+      - {name: Cargo, uses: actions/cache/restore@v4, with: {path: rust-pronto/cargo, key: "rust-cargo-${{ hashFiles('OnDevice/rust/build-cargo.sh', 'OnDevice/rust/cargo.rs', 'OnDevice/rust/host.rs') }}"}}
 
       - name: Test di OnDeviceKit (macOS)
         # Con il percorso del compilatore girano anche i test che confrontano le build incrementali con quelle da zero.

@@ -19,6 +19,10 @@ final class ShellFiles {
     var skipped = Set<String>()
     /// I comandi con cui il workflow installa pacchetti di Python.
     var pythonSteps: [String] = []
+    /// `cargo` e `rustup`, quando lo script crea una libreria in Rust.
+    var rust: RustCommands?
+    /// I sistemi per cui cargo non ha compilato, e i file che ne sarebbero derivati.
+    var skippedTargets = Set<String>(), skippedOutputs = Set<String>()
     private let fm = FileManager.default
 
     init(root: URL, shadow: URL, overlay: URL? = nil, writable: [URL], temporary: URL) { self.root = root; self.shadow = shadow; self.overlay = overlay; self.writable = writable; self.temporary = temporary }

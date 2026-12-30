@@ -1,0 +1,41 @@
+name: cargo per iOS
+
+# Compila cargo per iPhone (il risultato resta nella cache, da cui lo prende la build dell'app) e lo prova sul Mac insieme all'interprete.
+on:
+  push:
+    branches: [wright]
+    paths: ["OnDevice/rust/build-cargo.sh", "OnDevice/rust/cargo.rs", "OnDevice/rust/host.rs", "OnDevice/rust/fetch.sh", "Packages/OnDeviceKit/Sources/OnDeviceKit/Rust/**", "Packages/OnDeviceKit/Sources/OnDeviceRun/**", "Packages/OnDeviceKit/Tests/OnDeviceKitTests/Engine/RustToolchainTests.swift", ".github/workflows/cargo.yml"]
+  workflow_dispatch:
+permissions: {contents: read}
+concurrency: {group: cargo, cancel-in-progress: true}
+env: {DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer}
+
+jobs:
+  cargo:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
+    steps:
+      - uses: actions/checkout@v6
+      - {id: ios, uses: actions/cache/restore@v4, with: {path: rust-pronto/cargo, key: "rust-cargo-${{ hashFiles('OnDevice/rust/build-cargo.sh', 'OnDevice/rust/cargo.rs', 'OnDevice/rust/host.rs') }}"}}
+      - {id: mac, uses: actions/cache/restore@v4, with: {path: rust-pronto/cargo-mac, key: "rust-cargo-mac-${{ hashFiles('OnDevice/rust/build-cargo.sh', 'OnDevice/rust/cargo.rs', 'OnDevice/rust/host.rs') }}"}}
+      - name: Installa Rust
+        run: |
+          command -v rustup || { brew install rustup; echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"; export PATH="$(brew --prefix rustup)/bin:$PATH"; }
+          rustup toolchain install 1.101.0 --profile minimal --target aarch64-apple-ios --target aarch64-apple-darwin
+      - name: Compila per iOS
+        if: steps.ios.outputs.cache-hit != 'true'
+        run: |
+          OnDevice/rust/fetch.sh rust
+          OnDevice/rust/build-cargo.sh rust/rustc-1.101.0-src rust-pronto/cargo/libcargo.dylib
+      - {if: steps.ios.outputs.cache-hit != 'true', uses: actions/cache/save@v4, with: {path: rust-pronto/cargo, key: "${{ steps.ios.outputs.cache-primary-key }}"}}
+      - name: Compila per il Mac
+        if: steps.mac.outputs.cache-hit != 'true'
+        run: |
+          OnDevice/rust/fetch.sh rust
+          OnDevice/rust/build-cargo.sh rust/rustc-1.101.0-src rust-pronto/cargo-mac/libcargo.dylib aarch64-apple-darwin
+      - {if: steps.mac.outputs.cache-hit != 'true', uses: actions/cache/save@v4, with: {path: rust-pronto/cargo-mac, key: "${{ steps.mac.outputs.cache-primary-key }}"}}
+      - name: Prova cargo, i build script e le macro
+        run: ONDEVICE_NETWORK=1 ONDEVICE_CARGO="$PWD/rust-pronto/cargo-mac/libcargo.dylib" swift test --package-path Packages/OnDeviceKit --filter RustToolchainTests
+      - {if: "${{ !cancelled() }}", uses: actions/upload-artifact@v6, with: {name: cargo-ios, path: rust-pronto/cargo, retention-days: 14}}

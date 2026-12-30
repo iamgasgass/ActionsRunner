@@ -32,6 +32,9 @@ final class OnDeviceEngine {
         let frameworks = main.privateFrameworksURL ?? main.bundleURL.appendingPathComponent("Frameworks")
         PythonRuntime.use(library: frameworks.appendingPathComponent("libodkpython.dylib"), standard: resources.appendingPathComponent("python.zip"),
                           support: AppPaths.caches.appendingPathComponent("Python", isDirectory: true))
+        // Assente se il compilatore di Rust non era pronto quando è stata creata l'app: allora le librerie in Rust si preparano su GitHub.
+        RustRuntime.use(standard: resources.appendingPathComponent("rust.tar.gz"), rustc: frameworks.appendingPathComponent("libodkrustc.dylib"), cargo: frameworks.appendingPathComponent("libodkcargo.dylib"),
+                        certificates: resources.appendingPathComponent("certificati.pem"), support: AppPaths.caches.appendingPathComponent("Rust", isDirectory: true))
         layout = ToolchainLayout(resources: resources, frameworks: frameworks,
                                  sdks: locator, runtimeCache: AppPaths.caches)
         sdk = SDKManager(locator: locator, resources: resources)

@@ -35,7 +35,7 @@ enum ShellTools {
         "cat": cat, "cp": cp, "mv": mv, "rm": rm, "rmdir": rm, "mkdir": mkdir, "touch": touch, "ls": ls, "basename": basename, "dirname": dirname, "find": find, "sed": sed, "grep": grep, "egrep": { try grep(["-E"] + $0, $1, $2) },
         "fgrep": { try grep(["-F"] + $0, $1, $2) }, "head": head, "tail": tail, "tr": tr, "cut": cut, "sort": sort, "uniq": uniq, "wc": wc, "date": date, "diff": diff, "cmp": cmp, "chmod": chmod, "ln": ln, "rsync": rsync, "ditto": ditto,
         "realpath": realpath, "readlink": realpath, "xargs": xargs, "tee": tee, "seq": seq, "uname": uname, "expr": expr, "mktemp": mktemp, "shasum": digest, "PlistBuddy": PlistTools.buddy, "plutil": PlistTools.plutil,
-        "defaults": PlistTools.defaults, "codesign": codesign, "xattr": { _, _, _ in 0 }, "sync": { _, _, _ in 0 }, "git": GitTool.run, "awk": AwkInterpreter.run,
+        "defaults": PlistTools.defaults, "codesign": codesign, "xcodebuild": BinaryTools.xcodebuild, "lipo": BinaryTools.lipo, "xattr": { _, _, _ in 0 }, "sync": { _, _, _ in 0 }, "git": GitTool.run, "awk": AwkInterpreter.run,
     ]
 
     // MARK: Opzioni

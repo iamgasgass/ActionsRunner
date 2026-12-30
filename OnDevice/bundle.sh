@@ -19,6 +19,13 @@ rsync -a --delete "$HERE/SDKIndex/" "$APP/SDKIndex/"
 rsync -a "$PLUGINS/" "$FRAMEWORKS/"
 cp "$HERE/build/Python/$SLICE/libodkpython.dylib" "$FRAMEWORKS/"
 cp "$HERE/build/Python/python.zip" "$APP/python.zip"
+# Il compilatore di Rust c'è solo se è già stato creato: vedi OnDevice/rust.
+RUST="$HERE/build/Rust/$SLICE"
+rm -f "$FRAMEWORKS"/libodkrustc.dylib "$FRAMEWORKS"/libodkcargo.dylib "$APP/rust.tar.gz" "$APP/certificati.pem"
+if [ -f "$RUST/libodkrustc.dylib" ] && [ -f "$RUST/libodkcargo.dylib" ]; then
+  cp "$RUST"/*.dylib "$FRAMEWORKS/"
+  cp "$RUST/rust.tar.gz" "$RUST/certificati.pem" "$APP/"
+fi
 if [ "${CODE_SIGNING_ALLOWED:-YES}" != NO ] && [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
   codesign -f -s "$EXPANDED_CODE_SIGN_IDENTITY" "$FRAMEWORKS"/*.dylib
 fi

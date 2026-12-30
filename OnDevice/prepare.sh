@@ -108,4 +108,9 @@ mv "$WORK/ResourceDir" "$OUT/"
 for slice in "${SLICES[@]}"; do "$HERE/retag-plugins.sh" "$slice"; done
 rm -rf "$OUT/Python"
 ONDEVICE_CACHE="$CACHE" "$HERE/python/build.sh" "$OUT/Python" "${SLICES[@]}"
+# ONDEVICE_RUST: la cartella con ciò che creano OnDevice/rust/build.sh e build-cargo.sh.
+rm -rf "$OUT/Rust"
+if [ -n "${ONDEVICE_RUST:-}" ] && [ -d "$ONDEVICE_RUST/rustc/rust" ] && [ -f "$ONDEVICE_RUST/cargo/libcargo.dylib" ]; then
+  for slice in "${SLICES[@]}"; do "$HERE/rust/pack.sh" "$ONDEVICE_RUST" "$OUT/Rust/$slice" "$slice"; done
+else echo "Senza il compilatore di Rust: le librerie in Rust si prepareranno su GitHub"; fi
 echo "Motore sul dispositivo pronto in $OUT (${SLICES[*]})"

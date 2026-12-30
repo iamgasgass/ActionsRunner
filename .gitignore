@@ -21,3 +21,6 @@ Package.resolved
 .DS_Store
 
 .ondevice-cache/
+/rust/
+/rust-pronto/
+/rust-out/

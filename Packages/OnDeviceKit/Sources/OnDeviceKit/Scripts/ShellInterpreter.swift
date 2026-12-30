@@ -855,7 +855,7 @@ final class ShellInterpreter {
     private func place(_ name: String) throws -> String? {
         if name.contains("/") { return files.isExecutable(url(name)) || ShellTools.isKnown(name) ? name : nil }
         if functions[name] != nil || (Self.builtins.contains(name) && name != "xcrun") { return name }
-        if ShellTools.isKnown(name) { return "/usr/bin/\(name)" }
+        if ShellTools.isKnown(name) || files.rust != nil && RustCommands.names.contains(name) { return "/usr/bin/\(name)" }
         if let found = search(name) { return found.path }
         // Senza un controllo di stile l'app è la stessa. Per gli altri, dire che mancano cambierebbe il risultato.
         guard ShellTools.isHarmless(name) else { throw ShellUnsupported(detail: "il comando \(name)") }
@@ -863,6 +863,7 @@ final class ShellInterpreter {
     }
 
     private func external(_ name: String, _ rest: [String], _ streams: ShellStreams) throws -> Int32 {
+        if let rust = files.rust, RustCommands.names.contains((name as NSString).lastPathComponent) { return try rust.run((name as NSString).lastPathComponent, rest, self, streams) }
         if let code = try ShellTools.run(name, rest, self, streams) { return code }
         // Uno script del progetto, riconosciuto dalla prima riga.
         if name.contains("/"), files.locate(url(name)).map(ProjectPaths.isDirectory) == false { return try child().script(name, rest, streams, isCommand: true) }

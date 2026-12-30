@@ -65,7 +65,10 @@ final class ProcessTable: @unchecked Sendable {
         // Tra quelli in corso, solo il più recente che può avviarne altri sta davvero lavorando.
         let entry = Entry(last, launch, program, parent: stack.last { $0.program.startsOthers }, files: copies)
         entries[last] = entry
-        let thread = Thread { [self] in perform(entry) }
+        let thread = Thread { [self] in
+            Self.listenToSignals()
+            perform(entry)
+        }
         thread.stackSize = 16 << 20
         thread.name = "programma \(last)"
         thread.start()
@@ -119,6 +122,15 @@ final class ProcessTable: @unchecked Sendable {
     var isBusy: Bool { condition.lock(); defer { condition.unlock() }; return !stack.isEmpty }
 
     // MARK: Esecuzione
+
+    /// Un thread eredita i segnali bloccati da chi lo crea, e Dispatch li blocca tutti. A rustc e cargo ne serve uno per svegliare chi aspetta
+    /// il proprio turno: senza, ogni programma finirebbe con un secondo di ritardo e lascerebbe un thread fermo per sempre.
+    private static func listenToSignals() {
+        var signals = sigset_t()
+        sigemptyset(&signals)
+        sigaddset(&signals, SIGUSR1)
+        pthread_sigmask(SIG_UNBLOCK, &signals, nil)
+    }
 
     static func exited(_ code: Int32) -> Int32 { (code & 0xFF) << 8 }
     private static let killed: Int32 = 9
