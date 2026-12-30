@@ -158,12 +158,6 @@ static void on_fault(int number, siginfo_t *info, void *context) {
     }
     // Un errore del programma, non dell'app: suo o di una funzione che ha chiamato.
     Thread *thread = pthread_getspecific(thread_key);
-#ifdef ODRUN_DEBUG
-    Dl_info at = {0}, from = {0};
-    dladdr((void *)pc, &at); dladdr((void *)REGISTER_LR(u), &from);
-    fprintf(stderr, "segnale %d: indirizzo %p, pc %llx %s, lr %llx %s, codice letto da %llx\n", number, info->si_addr, (unsigned long long)pc, at.dli_sname, (unsigned long long)REGISTER_LR(u), from.dli_sname,
-            thread && thread->current ? (unsigned long long)(thread->current->x[30] - thread->current->start) : 0);
-#endif
     if (thread && (thread->current || thread->root)) {
         uint64_t address = is_missing(pc) ? pc : is_missing((uint64_t)info->si_addr) ? (uint64_t)info->si_addr : 0;
         REGISTER_SP(u) &= ~(uint64_t)15;

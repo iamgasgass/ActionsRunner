@@ -219,6 +219,7 @@ interni e pacchetti Swift, locali o su GitHub, GitLab e Bitbucket (versione, bra
 | Script e comandi `python3` | sì, con Python 3.14 e la sua libreria standard inclusi nell'app, connessioni a Internet (`https`) e `multiprocessing` |
 | Pacchetti di Python (`pip install`, `requirements.txt`, `python3 -m venv`, quelli installati dal workflow) | sì, se sono scritti tutti in Python; quelli con codice nativo (`numpy`, `Pillow`) no: iOS non carica librerie non firmate con l'app |
 | Storyboard e interfacce `.xib`, anche nei pacchetti Swift | sì, per gli elementi più usati; se ce n'è uno che il motore non sa tradurre, l'app lo dice e propone GitHub |
+| Librerie in Rust | no, si preparano su GitHub: eseguito dentro all'app, il compilatore di Rust sarebbe troppo lento (in una prova sul Mac 12 secondi per un file quasi vuoto, senza arrivare in fondo) e un'app ha centinaia di librerie |
 | App per Apple Watch | no: l'app si compila senza, oppure si prepara su GitHub |
 | C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |
 | Swift che usa direttamente classi e contenitori di C++ (`objcxx`, `.interoperabilityMode(.Cxx)`) | sì, anche nei pacchetti |
