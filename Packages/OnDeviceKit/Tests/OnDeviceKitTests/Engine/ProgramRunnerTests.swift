@@ -103,6 +103,19 @@ import Testing
         #expect(throws: ShellUnsupported.self) { try shell.run(try ShellParser.parse("strumenti/gen dati/a.txt dati/c.txt altro"), streams: streams) }
     }
 
+    /// Quanto ci mette il compilatore di Rust, letto un'istruzione alla volta. Serve solo a deciderne l'uso.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PROVA_RUST"] != nil)) func rustCompiler() throws {
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PROVA_RUST"]!), work = try makeScratchDirectory()
+        for path in try String(contentsOf: root.appendingPathComponent("prove"), encoding: .utf8).split(separator: "\n").map(String.init) {
+            let source = URL(fileURLWithPath: path), name = path.split(separator: "/").suffix(3).joined(separator: "-")
+            for level in ["0", "3"] {
+                let begin = Date()
+                let result = try ProgramRunner.run(root.appendingPathComponent("rust/bin/rustc"), arguments: ["--sysroot", root.appendingPathComponent("rust").path, "--crate-type", "rlib", "--crate-name", "prova", "--edition", "2021", "--target", "aarch64-apple-ios", "-C", "opt-level=\(level)", "--cap-lints", "allow", "--cfg", "feature=\"std\"", source.path, "-o", work.appendingPathComponent("lib\(name)\(level).rlib").path], environment: ["SDKROOT": "/"], folder: work, scratch: work)
+                print("ONDEVICE rust: \(name) -O\(level) codice \(result.code) in \(Date().timeIntervalSince(begin)) secondi \(text(result.error).suffix(1500))")
+            }
+        }
+    }
+
     /// Un plugin come lo compila il motore, che parla con l'app attraverso `PackagePlugin`.
     @Test func buildToolPlugin() throws {
         let work = try makeScratchDirectory(), api = work.appendingPathComponent("PackagePlugin.swift"), plugin = work.appendingPathComponent("P.swift"), program = work.appendingPathComponent("P")

@@ -16,7 +16,8 @@ enum ProgramRunner {
 
     private static let lock = NSLock()
     /// Il sistema non sa dimenticare i tipi di Swift: questi programmi restano in memoria e si eseguono di nuovo.
-    nonisolated(unsafe) private static var kept: [String: OpaquePointer] = [:]
+    nonisolated(unsafe) private static var kept: [String: ProgramImages] = [:]
+    nonisolated(unsafe) private static var current: ProgramImages?
     /// Il percorso del programma in corso, per chi se lo chiede.
     nonisolated(unsafe) private static var path = ""
 
@@ -49,18 +50,11 @@ enum ProgramRunner {
         while !lock.lock(before: Date().addingTimeInterval(0.25)) { try Task.checkCancellation() }
         defer { lock.unlock() }
 
-        let data = try Data(contentsOf: file, options: .mappedIfSafe), key = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        let image: OpaquePointer
-        if let ready = kept[key] { image = ready } else {
-            guard let code = slice(data) else { throw unsupported("non contiene una versione per arm64") }
-            var message = [CChar](repeating: 0, count: 256)
-            guard let made = code.withUnsafeBytes({ odrun_load($0.baseAddress, code.count, { symbol, _ in symbol.flatMap { ProgramSymbols.address(of: $0) } }, nil, &message) }) else {
-                throw unsupported(message.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
-            }
-            image = made
-            if odrun_is_permanent(image) { kept[key] = image }
-        }
-        defer { if kept[key] == nil { odrun_unload(image) } }
+        let program: ProgramImages
+        do { program = try ProgramImages.open(file, reusing: &kept) } catch let error as ProgramImages.Failure { throw unsupported(error.why) }
+        let image = program.main
+        current = program
+        defer { current = nil; if !program.isPermanent { program.close() } }
 
         let fm = FileManager.default, names = ["in", "out", "err"].map { scratch.appendingPathComponent("\(UUID().uuidString).\($0)") }
         try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -89,9 +83,9 @@ enum ProgramRunner {
 
     /// Prepara ciò che un programma trova quando parte, e rimette tutto com'era.
     private static func inside(folder: URL, environment: [String: String], files: [String], arguments: [String], _ body: (Int32, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> odrun_result) throws -> odrun_result {
-        let fm = FileManager.default, before = fm.currentDirectoryPath
+        let fm = FileManager.default, place = fm.currentDirectoryPath
         guard fm.changeCurrentDirectoryPath(folder.path) else { throw OnDeviceError("La cartella \(folder.lastPathComponent) non si apre.") }
-        defer { _ = fm.changeCurrentDirectoryPath(before) }
+        defer { _ = fm.changeCurrentDirectoryPath(place) }
         // La cartella dell'app e quella dei file temporanei restano le sue: in altre non si può scrivere.
         let values = environment.filter { !["HOME", "TMPDIR"].contains($0.key) && !$0.key.contains("=") && !$0.key.isEmpty }
         let old = values.keys.map { key in (key, getenv(key).map { String(cString: $0) }) }
@@ -119,13 +113,20 @@ enum ProgramRunner {
         let mine = CommandLine.arguments
         CommandLine.arguments = arguments
         defer { CommandLine.arguments = mine }
-        #if canImport(Darwin)
-        let (oldWords, oldCount) = (_NSGetArgv().pointee, _NSGetArgc().pointee)
-        (_NSGetArgv().pointee, _NSGetArgc().pointee) = (words, Int32(arguments.count))
-        defer { (_NSGetArgv().pointee, _NSGetArgc().pointee) = (oldWords, oldCount) }
-        #endif
+        let before = odrun_set_arguments(odrun_words(words: words, count: Int32(arguments.count)))
+        defer { _ = odrun_set_arguments(before) }
         return body(Int32(arguments.count), words)
     }
+
+    #if canImport(Darwin)
+    /// Per `dladdr`: il sistema non conosce i file che non ha caricato lui.
+    static func describe(_ address: UnsafeRawPointer?, _ info: UnsafeMutablePointer<Dl_info>?) -> Int32 {
+        guard let address, let info else { return 0 }
+        guard let (name, base) = current?.owner(of: address) else { return dladdr(address, info) }
+        info.pointee = Dl_info(dli_fname: name, dli_fbase: base, dli_sname: nil, dli_saddr: nil)
+        return 1
+    }
+    #endif
 
     /// Per `_NSGetExecutablePath`.
     static func copyPath(to buffer: UnsafeMutablePointer<CChar>?, _ size: UnsafeMutablePointer<UInt32>?) -> Int32 {
@@ -165,6 +166,12 @@ enum ProgramSymbols {
         for name in ["_atexit", "___cxa_atexit", "___cxa_thread_atexit", "__tlv_atexit", "_signal", "_sigaction", "_sigaltstack", "_setrlimit"] { result[name] = empty }
         for name in ["_dispatch_main", "_swift_task_asyncMainDrainQueue"] { result[name] = pointer(wait) }
         result["__NSGetExecutablePath"] = pointer(place)
+        #if canImport(Darwin)
+        let owner: @convention(c) (UnsafeRawPointer?, UnsafeMutablePointer<Dl_info>?) -> Int32 = { ProgramRunner.describe($0, $1) }
+        result["_dladdr"] = pointer(owner)
+        #endif
+        // Un programma con un gestore della memoria suo lo metterebbe al posto di quello dell'app.
+        for name in ["_malloc_zone_register", "_malloc_zone_unregister"] { result[name] = empty }
         for name in ["_close", "_close$NOCANCEL"] { result[name] = pointer(shut) }
         result["_fclose"] = pointer(shutFile)
         // Qui un programma non ne può avviare un altro.

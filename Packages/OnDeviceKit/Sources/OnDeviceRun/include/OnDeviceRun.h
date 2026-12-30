@@ -63,6 +63,15 @@ void odrun_unload(odrun_image *image);
 _Noreturn void odrun_exit(int code);
 _Noreturn void odrun_trap(const char *message);
 
+/// Le parole con cui l'app crede di essere stata avviata, che un programma può chiedere al sistema. Restituisce quelle di prima.
+typedef struct { char **words; int count; } odrun_words;
+odrun_words odrun_set_arguments(odrun_words words);
+
+/// Una libreria che il programma usa, già caricata: si prepara e si ferma insieme a lui. Falso se sono troppe.
+bool odrun_attach(odrun_image *image, odrun_image *library);
+/// Vero se l'indirizzo sta dentro all'immagine; `base` riceve il suo inizio.
+bool odrun_contains(const odrun_image *image, const void *address, void **base);
+
 /// Ferma appena possibile i programmi in corso, se il valore non è zero.
 extern volatile int odrun_stop;
 

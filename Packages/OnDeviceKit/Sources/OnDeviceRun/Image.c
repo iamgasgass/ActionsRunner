@@ -19,7 +19,7 @@ typedef struct { char name[16], segment[16]; uint64_t address, size; uint32_t of
 typedef struct { uint32_t name; uint8_t type, section; uint16_t description; uint64_t value; } Symbol;
 typedef struct { void *(*thunk)(void *); uint64_t key, offset; } Variable;
 
-enum { MAX_SEGMENTS = 32, SYMTAB = 2, SEGMENT = 0x19, MAIN = 0x80000028, INFO = 0x22, INFO_ONLY = 0x80000022, CHAINED = 0x80000034, ENCRYPTED = 0x2C };
+enum { MAX_SEGMENTS = 32, MAX_LIBRARIES = 16, SYMTAB = 2, SEGMENT = 0x19, MAIN = 0x80000028, INFO = 0x22, INFO_ONLY = 0x80000022, CHAINED = 0x80000034, ENCRYPTED = 0x2C };
 
 struct odrun_image {
     const uint8_t *file;
@@ -45,6 +45,10 @@ struct odrun_image {
     /// Le variabili globali di Swift con il loro valore di partenza, per eseguire di nuovo un programma che non si può togliere.
     struct Global { uint8_t *place, *start; uint64_t size; } *globals;
     uint32_t globalCount;
+    /// I simboli che esporta, per nome: l'indice in `symbols` più uno.
+    uint32_t *table, tableSize;
+    odrun_image *libraries[MAX_LIBRARIES];
+    int libraryCount;
 };
 
 static void fail(odrun_image *image, const char *format, ...) {
@@ -67,6 +71,8 @@ static uint8_t *at(odrun_image *image, uint64_t address, uint64_t length) {
     if (address < image->base || address - image->base > image->length || length > image->length - (address - image->base)) { fail(image, "il file è rovinato (%llx)", (unsigned long long)address); return NULL; }
     return image->memory + (address - image->base);
 }
+
+static uint8_t *at_address(odrun_image *image, uint64_t address) { return at(image, address, 0); }
 
 static const Section *sections(const odrun_image *image, int segment, uint32_t *count) {
     // Le sezioni stanno subito dopo il loro segmento.
@@ -93,12 +99,33 @@ void *odrun_section(const odrun_image *image, const char *name, size_t *size) {
     return found ? at((odrun_image *)image, found->address, found->size) : NULL;
 }
 
-void *odrun_symbol(const odrun_image *image, const char *name) {
+static uint32_t hash(const char *name) { uint32_t value = 5381; while (*name) value = value * 33 ^ (uint8_t)*name++; return value; }
+
+/// Definito in una sezione, e non una nota per il debugger.
+static bool is_defined(const odrun_image *image, const Symbol *symbol) { return !(symbol->type & 0xE0) && (symbol->type & 0x0E) == 0x0E && symbol->name < image->namesSize; }
+
+/// L'elenco può avere centinaia di migliaia di simboli, e si chiede uno per volta.
+static void index_symbols(odrun_image *image) {
+    uint32_t size = 64;
+    while (size < image->symbolCount * 2) size *= 2;
+    image->table = calloc(size, 4);
+    if (!image->table) return;
+    image->tableSize = size;
     for (uint32_t i = 0; i < image->symbolCount; i++) {
-        const Symbol *symbol = &image->symbols[i];
-        // Definito in una sezione, e non una nota per il debugger.
-        if (symbol->type & 0xE0 || (symbol->type & 0x0E) != 0x0E || symbol->name >= image->namesSize) continue;
-        if (!strcmp(image->names + symbol->name, name)) return at((odrun_image *)image, symbol->value, 0);
+        if (!is_defined(image, &image->symbols[i])) continue;
+        const char *name = image->names + image->symbols[i].name;
+        uint32_t at = hash(name) & (size - 1);
+        // Con due uguali vale il primo.
+        while (image->table[at] && strcmp(image->names + image->symbols[image->table[at] - 1].name, name)) at = (at + 1) & (size - 1);
+        if (!image->table[at]) image->table[at] = i + 1;
+    }
+}
+
+void *odrun_symbol(const odrun_image *image, const char *name) {
+    if (!image->table) return NULL;
+    for (uint32_t at = hash(name) & (image->tableSize - 1); image->table[at]; at = (at + 1) & (image->tableSize - 1)) {
+        const Symbol *symbol = &image->symbols[image->table[at] - 1];
+        if (!strcmp(image->names + symbol->name, name)) return at_address((odrun_image *)image, symbol->value);
     }
     return NULL;
 }
@@ -384,6 +411,7 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
         if (image->memory == MAP_FAILED) { image->memory = NULL; fail(image, "non c'è abbastanza memoria"); }
     }
     if (!image->failed) {
+        index_symbols(image);
         image->slide = (int64_t)((uint64_t)image->memory - image->base);
         for (int i = 0; i < image->segments; i++) if (image->segment[i].bytes) memcpy(image->memory + (image->segment[i].address - image->base), image->file + image->segment[i].offset, image->segment[i].bytes);
         const uint8_t *next = image->file + sizeof(Header);
@@ -421,6 +449,7 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
     if (image->failed) {
         for (int i = 0; i < image->codes; i++) odrun_remove_code(image->code[i]);
         if (image->memory) munmap(image->memory, image->length);
+        free(image->table);
         free(image);
         return NULL;
     }
@@ -513,13 +542,20 @@ odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environ
     Run *run = calloc(1, sizeof *run);
     *run = (Run){.image = image, .argc = argc, .argv = argv, .environment = environment, .users = 2};
     odrun_result result = {.status = ODRUN_TRAPPED, .message = "non c'è posto per un altro thread"};
-    for (int i = 0; i < image->codes; i++) odrun_retire_code(image->code[i], false);
-    if (!image->is_initialized) {
-        odrun_result started = odrun_initialize(image);
-        if (started.status != ODRUN_DONE) { free(run); return started; }
-        image->is_initialized = true;
-        remember(image);
-    } else for (uint32_t i = 0; i < image->globalCount; i++) memcpy(image->globals[i].place, image->globals[i].start, image->globals[i].size);
+    // Prima le librerie, nell'ordine in cui sono state caricate, e per ultimo il programma.
+    for (int l = 0; l <= image->libraryCount; l++) {
+        odrun_image *each = l < image->libraryCount ? image->libraries[l] : image;
+        for (int i = 0; i < each->codes; i++) odrun_retire_code(each->code[i], false);
+    }
+    for (int l = 0; l <= image->libraryCount; l++) {
+        odrun_image *each = l < image->libraryCount ? image->libraries[l] : image;
+        if (!each->is_initialized) {
+            odrun_result started = odrun_initialize(each);
+            if (started.status != ODRUN_DONE) { free(run); odrun_finish(); return started; }
+            each->is_initialized = true;
+            remember(each);
+        } else for (uint32_t i = 0; i < each->globalCount; i++) memcpy(each->globals[i].place, each->globals[i].start, each->globals[i].size);
+    }
     pthread_t thread;
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
@@ -536,10 +572,25 @@ odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environ
         if (atomic_load(&run->is_done) && !(has_reason && result.status == ODRUN_CANCELLED)) result = run->result;
     }
     pthread_attr_destroy(&attributes);
-    for (int i = 0; i < image->codes; i++) odrun_retire_code(image->code[i], true);
+    for (int l = 0; l <= image->libraryCount; l++) {
+        odrun_image *each = l < image->libraryCount ? image->libraries[l] : image;
+        for (int i = 0; i < each->codes; i++) odrun_retire_code(each->code[i], true);
+    }
     odrun_finish();
     leave(run);
     return result;
+}
+
+bool odrun_attach(odrun_image *image, odrun_image *library) {
+    if (image->libraryCount == MAX_LIBRARIES) return false;
+    image->libraries[image->libraryCount++] = library;
+    return true;
+}
+
+bool odrun_contains(const odrun_image *image, const void *address, void **base) {
+    if ((const uint8_t *)address < image->memory || (const uint8_t *)address >= image->memory + image->length) return false;
+    *base = image->memory;
+    return true;
 }
 
 static void release(odrun_image *image) {
@@ -548,6 +599,7 @@ static void release(odrun_image *image) {
     munmap(image->memory, image->length);
     for (uint32_t i = 0; i < image->globalCount; i++) free(image->globals[i].start);
     free(image->globals);
+    free(image->table);
     free(image->message);
     free((void *)image->file);
     free(image);
@@ -587,6 +639,8 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
 }
 odrun_result odrun_initialize(odrun_image *image) { (void)image; return odrun_call(NULL, NULL, 0); }
 bool odrun_is_permanent(const odrun_image *image) { (void)image; return false; }
+bool odrun_attach(odrun_image *image, odrun_image *library) { (void)image; (void)library; return false; }
+bool odrun_contains(const odrun_image *image, const void *address, void **base) { (void)image; (void)address; (void)base; return false; }
 odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environment, bool (*is_cancelled)(void *), void *context) {
     (void)image; (void)argc; (void)argv; (void)environment; (void)is_cancelled; (void)context;
     return odrun_call(NULL, NULL, 0);
@@ -595,4 +649,17 @@ void odrun_unload(odrun_image *image) { (void)image; }
 void *odrun_symbol(const odrun_image *image, const char *name) { (void)image; (void)name; return NULL; }
 void *odrun_entry(const odrun_image *image) { (void)image; return NULL; }
 void *odrun_section(const odrun_image *image, const char *name, size_t *size) { (void)image; (void)name; *size = 0; return NULL; }
+#endif
+
+#ifdef __APPLE__
+extern char ***_NSGetArgv(void);
+extern int *_NSGetArgc(void);
+odrun_words odrun_set_arguments(odrun_words words) {
+    odrun_words before = {*_NSGetArgv(), *_NSGetArgc()};
+    *_NSGetArgv() = words.words;
+    *_NSGetArgc() = words.count;
+    return before;
+}
+#else
+odrun_words odrun_set_arguments(odrun_words words) { return words; }
 #endif
