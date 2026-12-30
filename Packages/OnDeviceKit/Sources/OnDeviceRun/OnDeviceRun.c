@@ -130,20 +130,19 @@ static _Noreturn void stop(int status, int code, const char *message);
 // essere codice letto. Per il sistema chi ha chiamato la funzione è odrun_leave: queste istruzioni di DWARF gli dicono di proseguire da
 // dove il programma credeva di averla chiamata, cioè x30 nello stato la cui pila è quella di adesso.
 //   threads = *(pc + 8) + pc + 8; t = *threads; finché la pila non è di t: t = t->next; c = t->current; finché c->x[SP] non è la pila: c = c->previous; c->x[30]
-#define RETURN_ADDRESS " .cfi_escape 0x16, 30, 72," \
+#define RETURN_ADDRESS " .cfi_escape 0x16, 30, 66," \
     "0x92, 32, 8, 0x12, 0x06, 0x22, 0x06," /* bregx pc+8, dup, deref, plus, deref          [cfa t]        0 */ \
     "0x12, 0x23, 8, 0x06, 0x15, 2, 0x2c,"  /* A: dup, +8, deref, pick 2, le                 [cfa t ok]     7 */ \
     "0x15, 1, 0x23, 16, 0x06, 0x15, 3, 0x2b, 0x1a," /* pick 1, +16, deref, pick 3, gt, and  [cfa t ok]    14 */ \
     "0x28, 11, 0,"                         /* bra B                                          [cfa t]       23 */ \
     "0x23, 24, 0x06, 0x12, 0x28, 0xe6, 0xff," /* +24, deref, dup, bra A                      [cfa t]       26 */ \
-    "0x2f, 30, 0, 0x96,"                   /* skip fine                                                    33 */ \
+    "0x2f, 30, 0, 0x12,"                   /* skip fine                                                    33 */ \
     "0x06,"                                /* B: deref                                       [cfa c]       37 */ \
     "0x12, 0x30, 0x29, 0x28, 22, 0,"       /* C: dup, lit0, eq, bra fine                     [cfa c]       38 */ \
     "0x12, 0x23, 0x80, 0x02, 0x06, 0x15, 2, 0x29," /* dup, +256, deref, pick 2, eq           [cfa c ok]    44 */ \
     "0x28, 7, 0,"                          /* bra D                                          [cfa c]       52 */ \
     "0x23, 0xb8, 0x06, 0x06, 0x2f, 0xe8, 0xff," /* +824, deref, skip C                                     55 */ \
-    "0x23, 0xf0, 0x01, 0x06,"              /* D: +240, deref                                 [cfa pc]      62 */ \
-    "0x96, 0x96, 0x96, 0x96, 0x96, 0x96\n" /* fine                                                         66 */
+    "0x23, 0xf0, 0x01, 0x06\n"             /* D: +240, deref                                 [cfa pc]      62; fine è la fine, 66 */
 __asm__(
 ".text\n.p2align 2\n"
 // Ci si arriva da `on_fault`, sulla pila dell'esecutore, con lo stato in x0. Alla fine torna a chi aveva chiamato, con i suoi registri.
@@ -165,8 +164,10 @@ SYMBOL(odrun_unwind) ":\n ldp x19, x20, [x0]\n ldp x21, x22, [x0, #16]\n ldp x23
 " .cfi_def_cfa sp, 0\n" RETURN_ADDRESS
 // Chi legge le istruzioni qui sopra trova la distanza da `odrun_threads` otto byte dopo il ritorno.
 " .p2align 3\n nop\n blr x17\n b 1f\n nop\n0: .quad " SYMBOL(odrun_threads) " - 0b\n1:\n"
-// Di solito lo stato è l'ultimo. Se la funzione ha gestito un'eccezione partita da codice letto più in là, ne sono rimasti di superati.
-THREAD_X16 " ldr x16, [x16]\n2: ldr x17, [x16, #256]\n sub x17, sp, x17, uxtx\n cbz x17, 3f\n ldr x16, [x16, #824]\n b 2b\n3:\n"
+// Di solito lo stato è l'ultimo. Se la funzione ha gestito un'eccezione partita da codice letto più in là, ne sono rimasti di superati: si
+// riconoscono perché anche la pila del precedente è già stata lasciata. Non basta un confronto esatto, perché le funzioni `async` di Swift
+// tolgono dalla pila i loro argomenti prima di tornare.
+THREAD_X16 " ldr x16, [x16]\n2: ldr x17, [x16, #824]\n cbz x17, 3f\n ldr x17, [x17, #256]\n cmp sp, x17\n b.lo 3f\n ldr x16, [x16, #824]\n b 2b\n3:\n"
 " stp q0, q1, [x16, #288]\n stp q2, q3, [x16, #320]\n stp q4, q5, [x16, #352]\n stp q6, q7, [x16, #384]\n"
 " stp x0, x1, [x16]\n stp x2, x3, [x16, #16]\n stp x4, x5, [x16, #32]\n stp x6, x7, [x16, #48]\n stp x8, x9, [x16, #64]\n stp x10, x11, [x16, #80]\n stp x12, x13, [x16, #96]\n stp x14, x15, [x16, #112]\n"
 " stp x19, x20, [x16, #152]\n stp x21, x22, [x16, #168]\n stp x23, x24, [x16, #184]\n stp x25, x26, [x16, #200]\n stp x27, x28, [x16, #216]\n str x29, [x16, #232]\n mov x17, sp\n str x17, [x16, #256]\n"
