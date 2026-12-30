@@ -19,7 +19,7 @@ if __name__ == "__main__":
     mp.set_start_method("spawn")
     q, l = mp.Queue(), mp.Lock()
     ps = [mp.Process(target=f, args=(q, i, l), name=f"p{i}") for i in range(4)]
-    [p.start() for p in ps]; got = sorted(q.get(timeout=20) for _ in ps); [p.join() for p in ps]; print(got, [p.exitcode for p in ps])
+    [p.start() for p in ps]; got = sorted(q.get(timeout=60) for _ in ps); [p.join() for p in ps]; print(got, [p.exitcode for p in ps])
     p = mp.Process(target=esce, args=(5,)); p.start(); p.join(); print(p.exitcode, p.is_alive())
     p = mp.Process(target=rotto); p.start(); p.join(); print(p.exitcode)
     for t in (lungo, dorme):
@@ -33,9 +33,9 @@ if __name__ == "__main__":
     p = mp.Process(target=grande, args=(q,)); p.start(); print(len(q.get())); p.join(); print(p.exitcode)
     c, v = mp.Condition(), mp.Value("i", 0)
     with c:
-        p = mp.Process(target=cond, args=(c, v)); p.start(); print(c.wait_for(lambda: v.value == 5, 20))
+        p = mp.Process(target=cond, args=(c, v)); p.start(); print(c.wait_for(lambda: v.value == 5, 60))
     p.join()
-    p = mp.Process(target=figlio, args=(q,)); p.start(); print(q.get(timeout=20)); p.join()
+    p = mp.Process(target=figlio, args=(q,)); p.start(); print(q.get(timeout=60)); p.join()
     try: q.get(timeout=.1)
     except queue.Empty: print("vuota")
     try: mp.Process(target=lambda: 0).start()

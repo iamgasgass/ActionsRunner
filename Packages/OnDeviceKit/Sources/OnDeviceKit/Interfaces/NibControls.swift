@@ -24,7 +24,7 @@ extension NibBuilder {
             if element.bool("on") ?? false { object["UISwitchOn"] = .bool(true) }
             try paint(element, "onTintColor", object, "UISwitchOnTintColor")
             try paint(element, "thumbTintColor", object, "UISwitchThumbTintColor")
-            if let title = element["title"], !title.isEmpty { throw InterfaceUnsupported(detail: "un interruttore con un titolo") }
+            if let title = element["title"], !title.isEmpty { object["UISwitchTitle"] = localized(title, element, "title") }
             // Ha una dimensione sua: la cornice si rimette dopo averlo creato.
             if let frame = element.child("frame") { set(object, "frame", value(rect: try Self.rect(frame))) }
         case "slider":
@@ -48,21 +48,21 @@ extension NibBuilder {
             if let style = try Self.lookup(element, "progressViewStyle", ["default": 0, "bar": 1]), style != 0 { object["UIProgressViewStyle"] = .integer(style) }
             try paint(element, "progressTintColor", object, "UIProgressProgressTintColor")
             try paint(element, "trackTintColor", object, "UIProgressTrackTintColor")
-            guard element.child("progressImage") == nil, element.child("trackImage") == nil, element["progressImage"] == nil, element["trackImage"] == nil else { throw InterfaceUnsupported(detail: "le immagini di progressView") }
+            if let image = try image(element, "progressImage") { object["UIProgressProgressImage"] = image }
+            if let image = try image(element, "trackImage") { object["UIProgressTrackImage"] = image }
         case "activityIndicatorView":
             guard let style = try Self.lookup(element, "style", ["whiteLarge": 0, "white": 1, "gray": 2, "medium": 100, "large": 101]) else { throw InterfaceUnsupported(detail: "un indicatore senza stile") }
-            guard style >= 100 else { throw InterfaceUnsupported(detail: "un indicatore con uno stile vecchio") }
             object["UIActivityIndicatorViewStyle-Modern"] = .integer(style)
-            object["UIActivityIndicatorViewStyle"] = .integer(style == 101 ? 0 : 1)
+            object["UIActivityIndicatorViewStyle"] = .integer(style == 101 ? 0 : style == 100 ? 1 : style)
             if !(element.bool("hidesWhenStopped") ?? false) { object["UIHidesWhenStopped"] = .bool(false) }
-            if element.bool("animating") ?? false { object["UIAnimating"] = .bool(true) }
+            if element.bool("animating") ?? false { object["UIAnimating"] = .bool(true) } else if element.bool("hidesWhenStopped") ?? false { object["UIHidden"] = .bool(true) }
             if let item = element.child("color"), case .object(let made) = try color(item) {
                 object["UIColor"] = .object(made)
                 object["UITintColor"] = .object(made)
                 object["UIDisableUpdateColorOnTraitCollectionChange"] = .bool(true)
             } else {
                 object["UIColor"] = .null
-                if object["UITintColor"] == nil { object["UITintColor"] = systemColor("secondaryLabelColor", [0.2352941176, 0.2352941176, 0.262745098, 0.6]) }
+                if object["UITintColor"] == nil, style >= 100 { object["UITintColor"] = systemColor("secondaryLabelColor", [0.2352941176, 0.2352941176, 0.262745098, 0.6]) }
             }
         case "pageControl":
             object["UINumberOfPages"] = .integer(element.integer("numberOfPages") ?? 0)
@@ -80,12 +80,23 @@ extension NibBuilder {
             if mode != 2 { object["UIDatePickerMode"] = .integer(mode) }
             for (key, name) in [("date", "UIDate"), ("minimumDate", "UIMinimumDate"), ("maximumDate", "UIMaximumDate")] { if let item = element.child(key), let time = item.number("timeIntervalSinceReferenceDate") { object[name] = .object(NibObject("NSDate", [("NS.time", .double(time))])); item.ignore("timeIntervalSince1970") } }
             if let interval = element.integer("minuteInterval"), interval != 1 { object["UIMinuteInterval"] = .integer(interval) } else if element.attributes["minuteInterval"] == nil, mode == 3 { object["UIMinuteInterval"] = .integer(0) }
-            if let time = element.number("countDownDuration"), mode == 3 { object["UIDatePickerUseCurrentDateDuringDecoding"] = .bool(false); if time != 60 { throw InterfaceUnsupported(detail: "countDownDuration di datePicker") } }
+            if let time = element.number("countDownDuration"), mode == 3 { object["UIDatePickerUseCurrentDateDuringDecoding"] = .bool(false); if time != 60 { object["UICountDownDuration"] = .float(60) } }
             if let use = element.bool("useCurrentDate") { object["UIDatePickerUseCurrentDateDuringDecoding"] = .bool(use) }
-            if let locale = element.child("locale") { throw InterfaceUnsupported(detail: "la lingua \(locale["localeIdentifier"] ?? "") di datePicker") }
+            if let name = element.child("locale")?["localeIdentifier"] { object["UILocale"] = .object(NibObject("NSLocale", [("NS.identifier", string(name))])) }
         case "pickerView": object["UIAllowSelectingCells"] = .bool(true); element.ignore("showsSelectionIndicator")
         case "searchBar": try searchBar(element, object)
-        case "control", "refreshControl": break
+        case "refreshControl":
+            object["UIRefreshControlStyle"] = .integer(2)
+            if element.bool("enabled") == false { object["UIDisabled"] = .bool(true) }
+        case "colorWell":
+            object["UIColorWellColor"] = try element.child("selectedColor").map(color) ?? .null
+            object["UIColorWellSupportsAlpha"] = .bool(element.bool("supportsAlpha") ?? true)
+            object["UIColorWellTitle"] = element["title"].map { localized($0, element, "title") } ?? .null
+        case "pasteControl":
+            object["UIPasteControlConfiguration"] = .object(NibObject("_UIImmutablePasteControlConfiguration", [("UIPasteControlConfigurationDisplayMode", .integer(0)), ("UIPasteControlConfigurationCornerStyle", .integer(-2)), ("UIPasteControlConfigurationBaseBackgroundColor", .null),
+                                                                                                                 ("UIPasteControlConfigurationBaseForegroundColor", .null), ("UIPasteControlConfigurationImagePlacement", .integer(2)), ("UIPasteControlConfigurationCornerRadius", .float(0))]))
+            object["UIPasteControlTarget"] = .null
+        case "control": break
         default: throw InterfaceUnsupported(detail: "l'elemento \(element.name)")
         }
     }
@@ -131,7 +142,7 @@ extension NibBuilder {
             guard item.child("contentOffset") == nil else { throw InterfaceUnsupported(detail: "un segmento spostato") }
             segment["UISegmentStyle"] = .integer(5)
             // Dove sta nella fila: primo, in mezzo, ultimo o da solo.
-            let position = list.count == 1 ? 1 : index == 0 ? 0 : index == list.count - 1 ? 3 : 2
+            let position = list.count == 1 ? (element.attributes["selectedSegmentIndex"] == nil ? 0 : 1) : index == 0 ? 0 : index == list.count - 1 ? 3 : 2
             if position != 0 { segment["UISegmentPosition"] = .integer(position) }
             made.append(segment)
         }
@@ -142,7 +153,7 @@ extension NibBuilder {
         if element.bool("momentary") ?? false { object["UIMomentary"] = .bool(true) }
         object["UISegments"] = .array(made, mutable: true)
         if element.bool("apportionsSegmentWidthsByContent") ?? false { object["UIUseProportionalWidthSegments"] = .bool(true) }
-        if let index = element.integer("selectedSegmentIndex"), index >= 0 { object["UISelectedSegmentIndex"] = .integer(index) }
+        if case let index = element.integer("selectedSegmentIndex") ?? -1, index >= 0 || element.attributes["selectedSegmentIndex"] == nil { object["UISelectedSegmentIndex"] = .integer(index) }
         try paint(element, "selectedSegmentTintColor", object, "UISegmentedControlSelectedSegmentTintColor")
     }
 
@@ -160,7 +171,12 @@ extension NibBuilder {
 
     func button(_ element: Element, _ object: NibObject) throws {
         try controlState(element, object)
-        let type = try Self.lookup(element, "buttonType", Self.buttonTypes) ?? 0, configuration = element.child("configuration")
+        let type = try Self.lookup(element, "buttonType", Self.buttonTypes) ?? 0, configuration = element.child("configuration").flatMap { item -> Element? in
+            // Interface Builder non sa scrivere gli stili nati per SwiftUI e lascia un pulsante semplice.
+            guard ["borderless", "borderedProminent", "bordered", "borderedTinted"].contains(item.attributes["style"]) else { return item }
+            item.ignoreAll()
+            return nil
+        }
         element.ignore("lineBreakMode")
         let states: [(name: String, value: Int)] = [("normal", 0), ("highlighted", 1), ("disabled", 2), ("selected", 4), ("focused", 8)]
         var content: [(NibValue, NibValue)] = []
@@ -169,14 +185,14 @@ extension NibBuilder {
             item.isUsed = true
             item.ignore("key")
             // Con una configurazione valgono solo i suoi valori.
-            if configuration != nil { item.ignoreAll(); continue }
+            if element.child("configuration") != nil { item.ignoreAll(); continue }
             let made = NibObject("UIButtonContent")
             if let title = item["title"] ?? item.child("title")?.string, !title.isEmpty { made["UITitle"] = localized(title, element, "\(state.name)Title") }
             if let image = try image(item, "image") { made["UIImage"] = image }
             if let image = try image(item, "backgroundImage") { made["UIBackgroundImage"] = image }
             try paint(item, "titleColor", made, "UITitleColor")
             try paint(item, "titleShadowColor", made, "UIShadowColor")
-            guard item.child("attributedTitle") == nil else { throw InterfaceUnsupported(detail: "un pulsante con un testo formattato") }
+            if let title = item.child("attributedTitle") { let text = try formatted(title, in: .other); if !text.text.isEmpty { made["UIAttributedTitle"] = text.value } }
             if let symbol = item.child("preferredSymbolConfiguration") { made["UIPreferredSymbolConfiguration"] = try self.symbol(symbol) }
             if !made.values.isEmpty { content.append((number(state.value), .object(made))) }
         }
@@ -189,7 +205,9 @@ extension NibBuilder {
         if configuration == nil, let description = element.child("fontDescription") { object["UIFont"] = try font(description) } else { element.child("fontDescription")?.ignoreAll(); if configuration == nil, type <= 1, type == 1 || !content.isEmpty { object["UIFont"] = try font(nil, size: 15) } }
         for (key, name) in [("contentEdgeInsets", "UIContentEdgeInsets"), ("titleEdgeInsets", "UITitleEdgeInsets"), ("imageEdgeInsets", "UIImageEdgeInsets")] { if let item = element.child(key) { let numbers = insets(item); if numbers != [0, 0, 0, 0] { object[name] = .doubles(numbers) } } }
         if let size = element.child("titleShadowOffset") { object["UITitleShadowOffset"] = .doubles([size.number("width") ?? 0, size.number("height") ?? 0]) }
-        if element.bool("showsMenuAsPrimaryAction") ?? false || element.bool("changesSelectionAsPrimaryAction") ?? false || element.child("menu") != nil { throw InterfaceUnsupported(detail: "i menu dei pulsanti") }
+        if element.bool("showsMenuAsPrimaryAction") ?? false { object["UIContextMenuIsPrimary"] = .bool(true) }
+        if let item = element.child("menu") { object["UIButtonMenu"] = .object(try menu(item, inBar: false)) }
+        if element.bool("changesSelectionAsPrimaryAction") ?? false { object["UIButtonChangesSelectionAsPrimaryAction"] = .bool(true) }
         object["UIButtonConfiguration"] = try configuration.map { try buttonConfiguration($0, owner: element) } ?? .null
     }
 
@@ -198,6 +216,9 @@ extension NibBuilder {
         if let attributes { made["NSAttributes"] = .dictionary(attributes) }
         return .object(made)
     }
+
+    /// Lo stesso colore senza il nome con cui lo conosce il sistema.
+    private static func withoutName(_ color: NibObject) -> NibObject { NibObject("UIColor", color.values.filter { !["UISystemColorName", "UIDynamicCatalogName", "UIDynamicCatalogUseNibBundle"].contains($0.key) }.map { ($0.key, $0.value) }) }
 
     private static let styles: [String: Int] = ["plain": 0, "gray": 1, "tinted": 2, "filled": 3]
 
@@ -211,12 +232,12 @@ extension NibBuilder {
         case 0: clear
         case 1: plainColor([0.47058823529411764, 0.47058823529411764, 0.5019607843137255, 0.16])
         case 2: plainColor([0, 0.5333333333333333, 1, 0.18])
-        default: if case .object = base { base } else { plainColor([0, 0.5333333333333333, 1, 1]) }
+        default: if case .object(let color) = base { .object(Self.withoutName(color)) } else { plainColor([0, 0.5333333333333333, 1, 1]) }
         }
         let background = NibObject("UIBackgroundConfiguration")
         func put(_ key: String, _ value: NibValue, custom: Bool = false) { background[key] = value; background["hasCustomized-\(key)"] = .bool(custom) }
         put("customView", .null)
-        put("cornerRadius", .double(corner == 4 ? 5.95 : size == 3 ? 25 : 17))
+        put("cornerRadius", .double(size == 1 || size == 2 ? 14 : corner == 0 ? (size == 3 ? 25 : 17) : size == 3 ? 8.75 : 5.949999999999999))
         put("maskedCorners", .integer(15))
         put("backgroundColor", fill)
         put("backgroundColorTransformerIdentifier", .integer(0))
@@ -232,7 +253,12 @@ extension NibBuilder {
         put("strokeWidth", .double(1), custom: true)
         put("strokeOutset", .double(0))
         for key in ["strokeLocation", "defaultStyle", "defaultStyle_v2"] { background[key] = .integer(0) }
-        guard element.child("background") == nil, element.child("attributedTitle") == nil, element.child("attributedSubtitle") == nil else { throw InterfaceUnsupported(detail: "uno sfondo o un testo personalizzato di un pulsante") }
+        if let item = element.child("background") {
+            for (key, name) in [("backgroundColor", "backgroundColor"), ("strokeColor", "strokeColor")] { if let shade = item.child(key), case .object(let made) = try color(shade) { put(name, .object(made), custom: true) } }
+            for key in ["cornerRadius", "strokeWidth", "strokeOutset"] { if let number = item.number(key) { put(key, .double(number), custom: true) } }
+            if let image = try image(item, "image") { put("image", image, custom: true) }
+            if let mode = try Self.lookup(item, "imageContentMode", Self.contentModes) { put("imageContentMode", .integer(mode), custom: true) }
+        }
 
         func attributes(_ key: String) throws -> [(NibValue, NibValue)] { try element.child(key).map { [(string("NSFont"), try font($0))] } ?? [] }
         let title = element["title"] ?? "", subtitle = element["subtitle"] ?? "", made = NibObject("UIButtonConfiguration")
@@ -248,8 +274,10 @@ extension NibBuilder {
         made["UIButtonConfigurationSymbolContentTransition"] = .null
         made["UIButtonConfigurationShowsActivityIndicator"] = .bool(element.bool("showsActivityIndicator") ?? false)
         let titleFont = try attributes("titleFontDescription"), subtitleFont = try attributes("subtitleFontDescription")
-        made["UIButtonConfigurationTitle"] = attributed(title, owner, "configuration.title", attributes: title.isEmpty ? nil : titleFont)
-        made["UIButtonConfigurationSubtitle"] = attributed(subtitle, owner, "configuration.subtitle", attributes: subtitle.isEmpty ? nil : subtitleFont)
+        /// Quello formattato, anche vuoto, vale più di quello semplice.
+        func own(_ key: String) throws -> NibValue? { try element.child(key).map { try formatted($0, in: .other).value } }
+        made["UIButtonConfigurationTitle"] = try own("attributedTitle") ?? attributed(title, owner, "configuration.title", attributes: title.isEmpty ? nil : titleFont)
+        made["UIButtonConfigurationSubtitle"] = try own("attributedSubtitle") ?? attributed(subtitle, owner, "configuration.subtitle", attributes: subtitle.isEmpty ? nil : subtitleFont)
         if let item = element.child("contentInsets") { made["UIButtonConfigurationContentInset"] = string("{\(insets(item).map(Self.text).joined(separator: ", "))}") }
         made["UIButtonConfigurationImagePlacement"] = .integer(try Self.lookup(element, "imagePlacement", ["top": 1, "leading": 2, "bottom": 4, "trailing": 8]) ?? 2)
         made["UIButtonConfigurationImagePadding"] = .float(Float(element.number("imagePadding") ?? 0))
@@ -332,6 +360,14 @@ extension NibBuilder {
         if element.bool("allowsSelection") == false { object["UIAllowsSelection"] = .bool(false) }
         element.ignore("allowsMultipleSelection")
         object["UIAllowsUserInitiatedMultipleSelection"] = .bool(true)
+        var cells: [(String, NibObject, NibObject)] = [], extra: [(String, NibObject, NibObject)] = []
+        for item in element.first("cells")?.children ?? [] { let made = try model(item); cells.append((item.attributes["reuseIdentifier"] ?? "", made.file, made.externals)) }
+        for (key, kind) in [("sectionFooterView", "Footer"), ("sectionHeaderView", "Header")] { if let item = element.child(key) { let made = try model(item); extra.append(("UICollectionElementKindSection\(kind)/\(item.attributes["reuseIdentifier"] ?? "")", made.file, made.externals)) } }
+        if element.children.contains(where: { $0.name == "cells" }) || !extra.isEmpty { object["UIDelegate"] = .null }
+        for (list, key, name) in [(cells, "UICollectionViewCellPrototypeNibExternalObjects", "UICollectionViewCellNibDict"), (extra, "UICollectionViewSupplementaryViewPrototypeNibExternalObjects", "UICollectionViewSupplementaryViewNibDict")] where !list.isEmpty {
+            object[key] = .dictionary(list.map { (string($0.0), .object($0.2)) }, mutable: true)
+            object[name] = .dictionary(list.map { (string($0.0), .object($0.1)) }, mutable: true)
+        }
         object["UICollectionViewPrefetchingEnabled"] = .bool(element.bool("prefetchingEnabled") ?? true)
         if let view = element.child("backgroundView") { object["UIBackgroundView"] = .object(try self.view(view)) }
     }
@@ -342,17 +378,27 @@ extension NibBuilder {
         object["UISystemBackgroundView"] = .null
         object["UIContentConfigurationView"] = .null
         guard let item = element.child("contentView") else { throw InterfaceUnsupported(detail: "una cella nel formato di Xcode 10") }
+        let isOld = item.attributes["id"] == nil
         let content = try view(item)
-        content["UIViewDoesNotTranslateAutoresizingMaskIntoConstraints"] = .bool(true)
+        if isOld {
+            // Nel formato vecchio il contenuto è una vista qualsiasi: ne restano solo le viste dentro, e i vincoli con la cella sono con lui.
+            for key in ["UIBackgroundColor", "UIClipsToBounds", "UIContentMode", "UIMultipleTouchEnabled"] { content[key] = nil }
+            content["UIOpaque"] = .bool(true)
+            if let id = element.id { oldCells[id] = content }
+        }
         object["UISubviews"] = .array([content], mutable: true)
         object["UIContentView"] = .object(content)
+        // Interface Builder salta queste viste.
+        for key in ["backgroundView", "selectedBackgroundView"] { element.child(key)?.ignoreAll() }
+        // Nei modelli dentro a uno storyboard basta la maschera.
+        guard element.parent?.name != "cells" else { return }
+        content["UIViewDoesNotTranslateAutoresizingMaskIntoConstraints"] = .bool(true)
         let name = string("UIIBSystemGenerated")
         // Il contenuto riempie la cella.
         object["UIViewAutolayoutConstraints"] = .array([5, 6, 3, 4].map { side in
             NibObject("NSLayoutConstraint", [("NSFirstItem", .object(object)), ("NSFirstAttributeV2", .integer(side)), ("NSFirstAttribute", .integer(side)), ("NSSecondItem", .object(content)), ("NSSecondAttributeV2", .integer(side)), ("NSSecondAttribute", .integer(side)),
                                              ("NSShouldBeArchived", .bool(true)), ("NSLayoutIdentifier", name)])
         }, mutable: true)
-        for key in ["backgroundView", "selectedBackgroundView"] where element.child(key) != nil { throw InterfaceUnsupported(detail: "\(key) di una cella") }
     }
 
     func cell(_ element: Element, _ object: NibObject) throws {
@@ -381,7 +427,8 @@ extension NibBuilder {
             if part.type == "UILabel" { part.type = "UITableViewLabel" }
             object[name] = .object(part)
         }
-        for key in ["backgroundView", "selectedBackgroundView", "accessoryView", "editingAccessoryView"] { if let item = element.child(key) { object["UI" + key.prefix(1).uppercased() + key.dropFirst()] = .object(try view(item)) } }
+        // Interface Builder salta queste viste.
+        for key in ["backgroundView", "selectedBackgroundView", "accessoryView", "editingAccessoryView"] { element.child(key)?.ignoreAll() }
         if let item = element.child("separatorInset") { object["UISeparatorInset"] = .doubles(insets(item)) }
     }
 
@@ -389,16 +436,43 @@ extension NibBuilder {
 
     func map(_ element: Element, _ object: NibObject) throws {
         let type = try Self.lookup(element, "mapType", ["standard": 0, "satellite": 1, "hybrid": 2, "satelliteFlyover": 3, "hybridFlyover": 4, "mutedStandard": 5]) ?? 0
-        guard type == 0 else { throw InterfaceUnsupported(detail: "una mappa che non è standard") }
         object["MKDelegate"] = .null
-        object["MKMapType"] = .integer(0)
+        object["MKMapType"] = .integer(type)
         for (key, name, normal) in [("zoomEnabled", "MKZoomEnabled", true), ("scrollEnabled", "MKScrollEnabled", true), ("showsUserLocation", "MKShowsUserLocation", false), ("pitchEnabled", "MKPitchEnabled", true), ("rotateEnabled", "MKRotateEnabled", true), ("showsBuildings", "MKShowsBuildings", true),
                                     ("showsTraffic", "MKShowsTraffic", false), ("showsCompass", "MKShowsCompass", true), ("showsScale", "MKShowsScaleKey", false), ("showsPointsOfInterest", "MKShowsPointsOfInterest", true)] { object[name] = .bool(element.bool(key) ?? normal) }
         object["MKPointOfInterestFilter"] = .null
-        object["MKPreferredConfiguration"] = .object(NibObject("MKStandardMapConfiguration", [("MKMapConfigurationElevationStyle", .integer(0)), ("MKMapConfigurationShowsTraffic", object["MKShowsTraffic"]!), ("MKMapConfigurationShowsHiking", .bool(false)), ("MKMapConfigurationShowsTopographicFeatures", .bool(false)),
-                                                                                              ("MKMapConfigurationPointOfInterestFilter", .null), ("MKStandardMapConfigurationEmphasisStyle", .integer(0))]))
+        let isStandard = type == 0 || type == 5, isFlat = type != 3 && type != 4
+        let configuration = NibObject(isStandard ? "MKStandardMapConfiguration" : type == 1 || type == 3 ? "MKImageryMapConfiguration" : "MKHybridMapConfiguration",
+                                      [("MKMapConfigurationElevationStyle", .integer(isFlat ? 0 : 1)), ("MKMapConfigurationShowsTraffic", object["MKShowsTraffic"]!), ("MKMapConfigurationShowsHiking", .bool(false)), ("MKMapConfigurationShowsTopographicFeatures", .bool(false)), ("MKMapConfigurationPointOfInterestFilter", .null)])
+        if isStandard { configuration["MKStandardMapConfigurationEmphasisStyle"] = .integer(type == 5 ? 1 : 0) }
+        object["MKPreferredConfiguration"] = .object(configuration)
         object["MKPitchButtonVisibility"] = .integer(1)
         object["MKShowsUserTrackingButton"] = .bool(false)
+    }
+
+    // MARK: Grafica
+
+    /// Le viste di SceneKit, SpriteKit, Metal e OpenGL.
+    func drawing(_ element: Element, _ object: NibObject) throws {
+        func fill(_ values: [(String, NibValue)]) { for (key, value) in values { object[key] = value } }
+        switch element.name {
+        case "sceneKitView", "arscnView":
+            if object["UIBackgroundColor"] == nil { object["UIBackgroundColor"] = systemColor("whiteColor", [1, 1]) }
+            fill([("loops", .bool(element.bool("loops") ?? true)), ("playing", .bool(element.bool("playing") ?? false)), ("autoenablesDefaultLighting", .bool(element.bool("autoenablesDefaultLighting") ?? false)), ("jitteringEnabled", .bool(element.bool("jitteringEnabled") ?? false)),
+                  ("temporalAntialiasingEnabled", .bool(element.bool("temporalAntialiasingEnabled") ?? false)), ("allowsCameraControl", .bool(element.bool("allowsCameraControl") ?? false)), ("backgroundColor", try element.child("backgroundColor").map(color) ?? .null), ("ibSceneName", element["sceneName"].map(string) ?? .null),
+                  ("ibWantsMultisampling", .bool(element.bool("wantsMultisampling") ?? false)), ("ibPreferredRenderingAPI", .integer(0))])
+        case "skView", "arskView":
+            object["UIOpaque"] = .bool(true)
+            fill([("_version", .integer(1)), ("_frame", .doubles(try element.child("frame").map(Self.rect) ?? [0, 0, 0, 0])), ("_info", .dictionary([], mutable: true)), ("_scene", .null), ("_preferredFramesPerSecond", .integer(60)), ("_paused", .bool(false)), ("_asynchronous", .bool(true)),
+                  ("_allowsTransparency", .bool(false)), ("_ignoresSiblingOrder", .bool(false)), ("_shouldCullNonVisibleNodes", .bool(true))])
+        case "mtkView":
+            fill([("MTKViewNumberColorPixelFormatsCoderKey", .integer(1)), ("MTKViewColorPixelFormatArrayCoderKey", .data(Data([80, 0, 0, 0, 0, 0, 0, 0]))), ("MTKViewDrawableAttachmentIndexCoderKey", .integer(0)), ("MTKViewColorPixelFormatCoderKey", .integer(80)), ("MTKViewDepthStencilPixelFormatCoderKey", .integer(252)),
+                  ("MTKViewSampleCountCoderKey", .integer(1)), ("MTKViewClearColorCoderKey", .object(NibObject("NSData", [("NS.bytes", .data(Data(count: 32)))]))), ("MTKViewClearDepthCoderKey", .float(1)), ("MTKViewClearStencilCoderKey", .integer(0)), ("MTKViewPreferredFramesPerSecondCoderKey", .integer(60)),
+                  ("MTKViewEnableSetNeedsDisplayCoderKey", .bool(false)), ("MTKViewPausedCoderKey", .bool(false)), ("MTKViewFramebufferOnlyCoderKey", .bool(true)), ("MTKViewPresentsWithTransactionCoderKey", .bool(false)), ("MTKViewAutoResizeDrawableCoderKey", .bool(true))])
+        default:
+            for part in ["ColorFormat", "DepthFormat", "StencilFormat", "Multisample"] { object["GLKViewDrawable\(part)CoderKey"] = .integer(0) }
+            object["GLKViewEnableSetNeedsDisplayCoderKey"] = .bool(element.bool("enableSetNeedsDisplay") ?? true)
+        }
     }
 
     func web(_ element: Element, _ object: NibObject) throws {

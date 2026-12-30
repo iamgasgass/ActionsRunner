@@ -9,11 +9,12 @@ final class InterfaceContext {
     let isLocalized: Bool
     let minOS: Double
     private var resources: [String: Element] = [:]
-    private var systemImages = Set<String>()
+    private var systemImages = Set<String>(), customFonts = Set<String>()
 
     init(_ document: InterfaceDocument, module: String, isLocalized: Bool, minOS: String) {
         self.module = module; self.isLocalized = isLocalized
         self.minOS = Double(minOS.split(separator: ".").prefix(2).joined(separator: ".")) ?? 15
+        for item in document.root.first("customFonts")?.all("array") ?? [] { for name in item.all("string") { customFonts.insert(name.string) } }
         for item in document.root.first("resources")?.children ?? [] {
             guard let name = item.attributes["name"] else { continue }
             resources["\(item.name) \(name)"] = item
@@ -25,10 +26,12 @@ final class InterfaceContext {
     /// Gli attributi come `selectedImage` non dicono se l'immagine è di sistema: lo dice l'elenco delle risorse.
     func isSystemImage(_ name: String) -> Bool { systemImages.contains(name) && resources["image \(name)"]?.attributes["catalog"] == "system" }
 
+    func isCustomFont(_ name: String) -> Bool { customFonts.contains(name) }
+
     /// Il nome della classe come lo conosce il sistema: quelle in Swift comprendono il modulo.
     func className(_ element: Element) -> String? {
         element.ignore("customModuleProvider")
-        let provided = element.attributes["customModuleProvider"] == "target", stated = element["customModule"]
+        let provided = !(element.attributes["customModuleProvider"] ?? "").isEmpty, stated = element["customModule"]
         guard let name = element["customClass"], !name.isEmpty else { return nil }
         guard let module = provided ? self.module : stated, !module.isEmpty else { return name }
         if name.hasPrefix("_Tt") { return name }

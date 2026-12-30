@@ -14,6 +14,8 @@ final class NibBuilder {
     let context: InterfaceContext
     private(set) var top: [NibObject] = []
     private(set) var all: [NibObject] = []
+    /// Il contenuto delle celle scritte prima di Xcode 11, che prende i vincoli della cella.
+    var oldCells: [String: NibObject] = [:]
     var connections: [NibObject] = []
     var keyValues: [NibObject] = []
     var accessibility: [NibObject] = []
@@ -21,6 +23,13 @@ final class NibBuilder {
     var objects: [String: NibObject] = [:]
     /// Le viste a cui appartengono le aree di layout usate dai vincoli.
     var guides: [String: (owner: Element, key: String)] = [:]
+    /// Gli oggetti che stanno in un altro file: qui li sostituisce un segnaposto, che UIKit riempie quando carica questo.
+    var outside: ((String) -> NibObject?)?
+    private(set) var externals: [(name: String, id: String, object: NibObject)] = []
+    /// Le righe scritte a mano di una tabella.
+    var rows: NibObject?
+    /// Ciò che si scrive solo quando tutti gli altri oggetti esistono.
+    var later: [() throws -> Void] = []
     var variations: [(object: NibObject, element: Element, root: NibObject)] = []
     private var strings: [String: NibObject] = [:]
     private var numbers: [Int: NibObject] = [:]
@@ -35,6 +44,32 @@ final class NibBuilder {
     func proxy(_ name: String) -> NibObject { NibObject("UIProxyObject", [("UIProxiedObjectIdentifier", string(name))]) }
     func add(top object: NibObject) { top.append(object); add(object) }
     func add(_ object: NibObject) { if !all.contains(where: { $0 === object }) { all.append(object) } }
+
+    func find(_ id: String) -> NibObject? {
+        if let known = objects[id] { return known }
+        guard let object = outside?(id) else { return nil }
+        let name = "UpstreamPlaceholder-\(externals.count + 1)", made = proxy(name)
+        externals.append((name, id, object))
+        objects[id] = made
+        top.insert(made, at: externals.count + 1)
+        all.insert(made, at: externals.count + 1)
+        return made
+    }
+
+    func outlet(_ name: String, _ source: NibObject, _ target: NibObject) -> NibObject { NibObject("UIRuntimeOutletConnection", [("UILabel", string(name)), ("UISource", .object(source)), ("UIDestination", .object(target))]) }
+
+    /// Il modello di una cella è un file intero dentro a questo.
+    func model(_ element: Element) throws -> (file: NibObject, externals: NibObject) {
+        let inner = NibBuilder(context), file = NibObject("UINib", [("captureEnclosingNIBBundleOnDecode", .bool(true))]), table = NibObject("NSMutableDictionary", [("NSInlinedValue", .bool(true))])
+        inner.outside = { [unowned self] id in find(id) }
+        inner.add(top: try inner.view(element))
+        later.append { [unowned self] in
+            try inner.finish([element])
+            file["archiveData"] = .object(NibObject("NSData", [("NS.bytes", .data(try inner.write()))]))
+            for item in inner.externals { table.append(NibArchive.item, string(item.name)); table.append(NibArchive.item, .object(item.object)) }
+        }
+        return (file, table)
+    }
 
     func write() throws -> Data {
         let none = NibValue.array([])
@@ -79,6 +114,8 @@ final class NibBuilder {
     func value(size: [Double]) -> NibValue { .object(NibObject("NSValue", [("NS.special", .integer(2)), ("NS.sizeval", string("{\(Self.text(size[0])), \(Self.text(size[1]))}"))])) }
     func value(point: [Double]) -> NibValue { .object(NibObject("NSValue", [("NS.special", .integer(1)), ("NS.pointval", string("{\(Self.text(point[0])), \(Self.text(point[1]))}"))])) }
 
+    func value(insets: [Double]) -> NibValue { .object(NibObject("NSValue", [("NS.special", .integer(11))] + zip(["top", "left", "bottom", "right"], insets).map { ("NS.edgeval.\($0)", .double($1)) })) }
+
     func set(_ object: NibObject, _ path: String, _ value: NibValue) { keyValues.append(NibObject("UINibKeyValuePair", [("UIObject", .object(object)), ("UIValue", value), ("UIKeyPath", string(path))])) }
 
     /// `customClass`: UIKit crea la classe dell'app al posto di quella scritta.
@@ -98,19 +135,22 @@ final class NibBuilder {
         guard element.name == "color" else { throw InterfaceUnsupported(detail: "il colore \(element.name)") }
         element.ignore("key")
         let color = NibObject("UIColor")
-        if let name = element["name"] ?? element["systemColor"] ?? element["cocoaTouchSystemColor"] {
+        if let name = element["name"] ?? element["systemColor"] ?? element["xcode11CocoaTouchSystemColor"] ?? element["cocoaTouchSystemColor"] {
+            element.ignore("systemColor", "xcode11CocoaTouchSystemColor", "cocoaTouchSystemColor")
             let isNamed = element.attributes["name"] != nil, key = "\(isNamed)\(name)"
             if let known = colors[key] { return .object(known) }
             if isNamed { color["UIDynamicCatalogName"] = string(name); color["UIDynamicCatalogUseNibBundle"] = .bool(true) } else { color["UISystemColorName"] = string(name) }
             element.ignore("red", "green", "blue", "white", "alpha", "colorSpace", "customColorSpace")
             let stored = context.resource(isNamed ? "namedColor" : "systemColor", name)?.first("color") ?? (element.attributes["colorSpace"] != nil ? element : nil)
-            components(try stored.map(Self.numbers) ?? [0, 1], of: color)
+            // Un colore che non c'è: Interface Builder scrive questo al suo posto.
+            components(try stored.map(Self.numbers) ?? (isNamed ? [0.329, 0.324, 0.478, 0.33].map { Double(Float($0)) } : [0, 1]), of: color)
             colors[key] = color
             return .object(color)
         }
         let numbers = try Self.numbers(element), key = numbers.map { "\($0)" }.joined(separator: " ")
         if let known = colors[key] { return .object(known) }
-        if numbers == [0, 0] { color["UISystemColorName"] = string("clearColor") }
+        // I colori che UIKit ha già pronti.
+        if numbers == [0, 0] { color["UISystemColorName"] = string("clearColor") } else if (element.attributes["colorSpace"] == "calibratedWhite" || element.attributes["customColorSpace"] == "genericGamma22GrayColorSpace"), numbers == [1, 1] || numbers == [0, 1] { color["UISystemColorName"] = string(numbers[0] == 1 ? "whiteColor" : "blackColor") }
         components(numbers, of: color)
         colors[key] = color
         return .object(color)
@@ -133,21 +173,28 @@ final class NibBuilder {
     /// I valori in sRGB, o il grigio, con la trasparenza alla fine.
     private static func numbers(_ element: Element) throws -> [Double] {
         element.isUsed = true
+        let encode = { (x: Double) in x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1 / 2.4) - 0.055 }
         let alpha = element.number("alpha") ?? 1, space = (element["colorSpace"] ?? "", element["customColorSpace"] ?? "")
         if let white = element.number("white") {
-            guard space.0 != "custom" || space.1 == "genericGamma22GrayColorSpace" else { throw InterfaceUnsupported(detail: "i colori \(space.1)") }
-            return [white, alpha]
+            switch space {
+            case ("calibratedWhite", _), ("custom", "calibratedWhite"): return [Double(Float(encode(pow(white, 1.8)))), alpha]
+            case ("custom", "genericGamma22GrayColorSpace"), ("deviceWhite", _), ("deviceRGB", _), ("", _): return [white, alpha]
+            default: throw InterfaceUnsupported(detail: "i colori \(space.0) \(space.1)")
+            }
         }
+        // Quasi uguale alla conversione di ColorSync, che usa il profilo di una stampante.
+        if let black = element.number("black"), let inks = Optional(["cyan", "magenta", "yellow"].map({ element.number($0) ?? 0 })) { return inks.map { (1 - $0) * (1 - black) } + [alpha] }
         guard let red = element.number("red"), let green = element.number("green"), let blue = element.number("blue") else { throw InterfaceUnsupported(detail: "un colore in \(space.0) \(space.1)") }
-        let encode = { (x: Double) in x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1 / 2.4) - 0.055 }
         func convert(_ matrix: [[Double]], _ decode: (Double) -> Double) -> [Double] {
             let linear = [red, green, blue].map(decode)
             return matrix.map { row in Double(Float(encode(zip(row, linear).reduce(0) { $0 + $1.0 * $1.1 }))) } + [alpha]
         }
         switch space {
-        case ("custom", "sRGB"), ("deviceRGB", _), ("custom", "extendedSRGB"): return [red, green, blue, alpha]
+        case ("deviceRGB", _): return [red, green, blue].map { Double(Float($0)) } + [alpha]
+        case ("custom", "sRGB"), ("custom", "extendedSRGB"): return [red, green, blue].map { ($0 * 1e10).rounded() / 1e10 } + [alpha]
         case ("calibratedRGB", _), ("custom", "calibratedRGB"): return convert([[1.02511903, -0.0263797, 0.00130102], [0.01955016, 0.94794496, 0.03251743], [-0.00179308, -0.00151531, 1.00301185]]) { pow($0, 1.8) }
         case ("custom", "displayP3"): return convert([[1.22483897, -0.224804492, 0], [-0.0420450466, 1.04206954, 0], [-0.0196478058, -0.0786470459, 1.09786726]]) { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+        case ("custom", "adobeRGB1998"): return convert([[1.39835574, -0.39835574, 0], [0, 1, 0], [0, -0.04292933, 1.04292933]]) { pow($0, 2.19921875) }
         default: throw InterfaceUnsupported(detail: "i colori \(space.0) \(space.1)")
         }
     }
@@ -167,7 +214,7 @@ final class NibBuilder {
 
     /// Un'immagine scritta come attributo (`image="foto" catalog="system"`) o come `imageReference`.
     func image(_ element: Element, _ key: String) throws -> NibValue? {
-        if let name = element[key] { return image(name, system: element["catalog"] == "system" && element.attributes[key] != nil && key == "image" || context.isSystemImage(name)) }
+        if let name = element[key] { return image(name, system: element["catalog"] == "system") }
         guard let reference = element.child(key), reference.name == "imageReference" else { return nil }
         guard let name = reference["image"] else { throw InterfaceUnsupported(detail: "un'immagine senza nome") }
         let isSystem = reference["catalog"] == "system"

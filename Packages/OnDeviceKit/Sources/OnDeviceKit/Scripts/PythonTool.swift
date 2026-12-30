@@ -150,7 +150,7 @@ enum PythonTool {
         guard code >= 0 else { throw ShellUnsupported(detail: "python3, che non parte") }
         if !isDirect, code != 0, kind == "module", name == "pip", words.contains("install") {
             let lines = String(decoding: ((try? Data(contentsOf: errors)) ?? Data()) + ((try? Data(contentsOf: output)) ?? Data()), as: UTF8.self).split(separator: "\n")
-            let reason = lines.last { $0.hasPrefix("ERROR:") }.map { ": " + $0.dropFirst(6).trimmingCharacters(in: .whitespaces) } ?? ""
+            let reason = (lines.last { $0.hasPrefix("ERROR:") }.map { $0.dropFirst(6) } ?? lines.last { $0.lowercased().contains("error") } ?? lines.last).map { ": " + $0.trimmingCharacters(in: .whitespaces).prefix(300) } ?? ""
             throw ShellUnsupported(detail: "pip \(words.joined(separator: " "))\(reason). Su iOS si installano solo pacchetti scritti tutti in Python")
         }
         if !isDirect { try shell.files.absorb(copy, before: before, transform: outside) }

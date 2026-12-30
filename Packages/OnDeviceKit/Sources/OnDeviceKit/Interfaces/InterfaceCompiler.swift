@@ -24,24 +24,27 @@ struct InterfaceCompiler {
         made["UIGestureRecognizer.allowedTouchTypes"] = .integer(name == "UIScreenEdgePan" ? 11 : 15)
         made["UIGestureRecognizer.requiresExclusiveTouchType"] = .bool(true)
         for (key, target, normal) in [("cancelsTouchesInView", "UIGestureRecognizer.cancelsTouchesInView", true), ("delaysTouchesBegan", "UIGestureRecognizer.delaysTouchesBegan", false), ("delaysTouchesEnded", "UIGestureRecognizer.delaysTouchesEnded", true), ("enabled", "UIGestureRecognizer.disabled", true)] {
-            if let value = element.bool(key), value != normal { throw InterfaceUnsupported(detail: "\(key) di un gesto") }
-            _ = target
+            if let value = element.bool(key), value != normal { made[target] = .bool(key == "enabled" ? !value : value) }
         }
         switch name {
         case "UITap", "UILongPress":
             let inner = NibObject("UITapRecognizer"), taps = element.integer("numberOfTapsRequired") ?? (name == "UITap" ? 1 : 0), touches = element.integer("numberOfTouchesRequired") ?? 1
             if name == "UILongPress" || taps != 1 { inner["UITapRecognizer.numberOfTapsRequired"] = .integer(taps) }
-            guard touches == 1 else { throw InterfaceUnsupported(detail: "un gesto con più dita") }
+            if touches != 1 { inner["UITapRecognizer.numberOfTouchesRequired"] = .integer(touches) }
             made["\(type)._imp"] = .object(inner)
-            if name == "UILongPress", let time = element.number("minimumPressDuration"), time != 0.5 { throw InterfaceUnsupported(detail: "la durata di un gesto") }
-            element.ignore("allowableMovement")
+            if name == "UILongPress" {
+                if touches != 1 { made["\(type).numberOfTouchesRequired"] = .integer(touches) }
+                if let time = element.number("minimumPressDuration"), time != 0.5 { made["\(type).minimumPressDuration"] = .float(Float(time)) }
+                if let space = element.number("allowableMovement"), space != 10 { made["\(type).allowableMovement"] = .float(Float(space)) }
+            }
         case "UIPan", "UIScreenEdgePan":
-            guard element.integer("minimumNumberOfTouches") ?? 1 == 1, element["maximumNumberOfTouches"] == nil else { throw InterfaceUnsupported(detail: "un gesto con più dita") }
+            if let least = element.integer("minimumNumberOfTouches"), least != 1 { made["UIPanGestureRecognizer.minimumNumberOfTouches"] = .integer(least) }
+            if let most = element.integer("maximumNumberOfTouches") { made["UIPanGestureRecognizer.maximumNumberOfTouches"] = .integer(most) }
             made["UIPanGestureRecognizer.allowedScrollTypesMask"] = .integer(0)
             if let edges = element.child("edges") { made["UIScreenEdgePanGestureRecognizer.edges"] = .integer(try builder.bits_(edges, ["top": 1, "left": 2, "bottom": 4, "right": 8])) }
         case "UISwipe":
             if let direction = try NibBuilder.lookup(element, "direction", ["right": 1, "left": 2, "up": 4, "down": 8]) { made["\(type).direction"] = .integer(direction) }
-            guard element.integer("numberOfTouchesRequired") ?? 1 == 1 else { throw InterfaceUnsupported(detail: "un gesto con più dita") }
+            if let touches = element.integer("numberOfTouchesRequired"), touches != 1 { made["\(type).numberOfTouchesRequired"] = .integer(touches) }
         default: break
         }
         if let id = element.id { builder.objects[id] = made }
@@ -76,7 +79,11 @@ struct InterfaceCompiler {
     }
 
     /// Una cartella `.storyboardc`: un file per ogni schermata, aperto solo quando serve.
-    func storyboard() throws -> [(name: String, data: Data)] { throw InterfaceUnsupported(detail: "gli storyboard") }
+    func storyboard() throws -> [(name: String, data: Data)] {
+        let files = try StoryboardCompiler(document, context).files()
+        try check(document.root)
+        return files
+    }
 
     /// Ciò che serve solo a disegnare in Interface Builder.
     private static let designOnly: Set<String> = ["ambiguous", "misplaced", "verifyAmbiguity", "fixedFrame", "sceneMemberID", "customModuleProvider", "userLabel", "horizontalHuggingPriority", "verticalHuggingPriority", "placeholderIntrinsicWidth", "placeholderIntrinsicHeight", "id"]

@@ -15,7 +15,8 @@ extension NibBuilder {
                             "activityIndicatorView": "UIActivityIndicatorView", "pageControl": "UIPageControl", "segmentedControl": "UISegmentedControl", "datePicker": "UIDatePicker", "pickerView": "UIPickerView", "searchBar": "UISearchBar", "stackView": "UIStackView",
                             "scrollView": "UIScrollView", "visualEffectView": "UIVisualEffectView", "tableView": "UITableView", "collectionView": "UICollectionView", "tableViewCell": "UITableViewCell", "collectionViewCell": "UICollectionViewCell",
                             "collectionReusableView": "UICollectionReusableView", "navigationBar": "UINavigationBar", "toolbar": "UIToolbar", "tabBar": "UITabBar", "mapView": "MKMapView", "wkWebView": "WKWebView", "containerView": "UIView", "refreshControl": "UIRefreshControl",
-                            "tableViewCellContentView": "UITableViewCellContentView", "collectionViewCellContentView": "UIView", "control": "UIControl"]
+                            "tableViewCellContentView": "UITableViewCellContentView", "collectionViewCellContentView": "UIView", "control": "UIControl",
+                            "colorWell": "UIColorWell", "pasteControl": "UIPasteControl", "window": "UIWindow", "sceneKitView": "SCNView", "arscnView": "ARSCNView", "skView": "SKView", "arskView": "ARSKView", "mtkView": "MTKView", "glkView": "GLKView"]
 
     func view(_ element: Element) throws -> NibObject {
         element.isUsed = true
@@ -39,6 +40,8 @@ extension NibBuilder {
         case "navigationBar", "toolbar", "tabBar": try bar(element, object)
         case "mapView": try map(element, object)
         case "wkWebView": try web(element, object)
+        case "window": object["UIShouldNotAdaptToMaterials"] = .bool(true); object["UIResizesToFullScreen"] = .bool(true)
+        case "sceneKitView", "arscnView", "skView", "arskView", "mtkView", "glkView": try drawing(element, object)
         case "view", "containerView", "tableViewCellContentView", "collectionViewCellContentView": break
         default: try control(element, object)
         }
@@ -65,6 +68,7 @@ extension NibBuilder {
             case "size": let e = try child("size"); set(object, path, value(size: [e.number("width") ?? 0, e.number("height") ?? 0]))
             case "rect": set(object, path, value(rect: try Self.rect(try child("rect"))))
             case "image": guard let name = item["value"] else { throw InterfaceUnsupported(detail: "l'attributo \(path)") }; set(object, path, image(name, system: item["catalog"] == "system" || context.isSystemImage(name)))
+            case "range": let e = try child("range"); set(object, path, .object(NibObject("NSValue", [("NS.special", .integer(4)), ("NS.rangeval.length", number(e.integer("length") ?? 0)), ("NS.rangeval.location", number(e.integer("location") ?? 0))])))
             case "nil": set(object, path, .null)
             default: throw InterfaceUnsupported(detail: "gli attributi personalizzati di tipo \(type)")
             }
@@ -105,10 +109,14 @@ extension NibBuilder {
     }
 
     private func base(_ element: Element, _ object: NibObject) throws {
-        let frame = try element.child("frame").map(Self.rect) ?? [0, 0, 0, 0]
+        // Senza una misura Interface Builder ne mette una enorme, che i vincoli poi cambiano.
+        let frame = try element.child("frame").map(Self.rect) ?? [0, 0, 1000, 1000]
         object["UIBounds"] = .doubles([0, 0, frame[2], frame[3]])
         object["UICenter"] = .doubles([frame[0] + frame[2] / 2, frame[1] + frame[3] / 2])
-        if let children = element.first("subviews")?.children, !children.isEmpty { object["UISubviews"] = .array(try children.map(view), mutable: true) }
+        if let children = element.first("subviews")?.children, !children.isEmpty {
+            let excluded = Self.excluded(element, "subviews"), made = try children.map { ($0, try view($0)) }.filter { !excluded.contains($0.0.attributes["id"] ?? "") }.map(\.1)
+            if !made.isEmpty { object["UISubviews"] = .array(made, mutable: true) }
+        }
         if let color = element.child("backgroundColor") { let made = try self.color(color); if case .object = made { object["UIBackgroundColor"] = made } }
         object["UIDeepDrawRect"] = .bool(true)
         if element.bool("opaque") ?? true { object["UIOpaque"] = .bool(true) }
@@ -128,7 +136,7 @@ extension NibBuilder {
         if let id = element["restorationIdentifier"] { object["UIRestorationIdentifier"] = string(id) }
         // Una vista messa a mano resta tale, a meno che la sua posizione la decida una pila.
         let isStacked = element.parent?.name == "subviews" && element.parent?.parent?.name == "stackView" || element.name == "stackView" && object["UISubviews"] != nil, isFixed = (element.bool("fixedFrame") ?? false) && !isStacked
-        if element.bool("translatesAutoresizingMaskIntoConstraints") == false, !isFixed { object["UIViewDoesNotTranslateAutoresizingMaskIntoConstraints"] = .bool(true) }
+        if element.bool("translatesAutoresizingMaskIntoConstraints") == false, !isFixed, !isOnlyAnOwner(element) { object["UIViewDoesNotTranslateAutoresizingMaskIntoConstraints"] = .bool(true) }
         func priorities(_ kind: String, _ normal: Double) -> NibValue? {
             let values = ["horizontal", "vertical"].map { element.number($0 + kind) }
             guard values.contains(where: { $0 != nil }) else { return nil }
@@ -147,17 +155,34 @@ extension NibBuilder {
         if element.bool("insetsLayoutMarginsFromSafeArea") == false { object["UIViewInsetsLayoutMarginsFromSafeArea"] = .integer(0) }
         object["UIViewSemanticContentAttribute"] = .integer(try Self.lookup(element, "semanticContentAttribute", ["unspecified": 0, "playback": 1, "spatial": 2, "forceLeftToRight": 3, "forceRightToLeft": 4]) ?? 0)
         object["UIViewLargeContentStoredProperties"] = .null
-        guard element["largeContentTitle"] == nil, element["showsLargeContentViewer"] == nil else { throw InterfaceUnsupported(detail: "l'anteprima ingrandita") }
+        // Interface Builder salta l'anteprima ingrandita e l'aspetto.
+        element.ignore("showsLargeContentViewer", "largeContentTitle", "largeContentImage", "scalesLargeContentImage", "appearanceType", "simulatedAppContext")
+        element.first("gestureRecognizers")?.ignoreAll()
         for guide in element.children where guide.name == "viewLayoutGuide" || guide.name == "keyboardLayoutGuide" { guide.isUsed = true; if let id = guide.id, let key = guide.key { guides[id] = (element, key) } }
     }
 
     // MARK: Pile, effetti, barre
 
+    /// Ha dei vincoli, ma nessuno dice dove sta: Interface Builder la lascia ferma.
+    private func isOnlyAnOwner(_ element: Element) -> Bool {
+        guard let id = element.attributes["id"], element.name == "view" && element.parent?.parent?.name != "stackView" || !(element.children.first { $0.name == "constraints" }?.children ?? []).isEmpty else { return false }
+        var next: Element? = element
+        while let view = next {
+            for item in view.children.first(where: { $0.name == "constraints" })?.children ?? [] where item.attributes["firstItem"] == id || item.attributes["secondItem"] == id || (view === element && item.attributes["firstItem"] == nil) { return false }
+            next = view.parent
+        }
+        return true
+    }
+
+    static func stackAxis(_ element: Element) throws -> Int? { try lookup(element, "axis", ["horizontal": 0, "vertical": 1]) }
+    static func stackDistribution(_ element: Element) throws -> Int? { try lookup(element, "distribution", ["fill": 0, "fillEqually": 1, "fillProportionally": 2, "equalSpacing": 3, "equalCentering": 4]) }
+    static func stackAlignment(_ element: Element) throws -> Int? { try lookup(element, "alignment", ["fill": 0, "leading": 1, "top": 1, "firstBaseline": 2, "center": 3, "trailing": 4, "bottom": 4, "lastBaseline": 5]) }
+
     private func stack(_ element: Element, _ object: NibObject) throws {
         if case .object(let list)? = object["UISubviews"] { object["UIStackViewArrangedSubviews"] = .array(list.values.dropFirst().compactMap { if case .object(let item) = $0.value { item } else { nil } }) }
-        object["UIStackViewAxis"] = .integer(try Self.lookup(element, "axis", ["horizontal": 0, "vertical": 1]) ?? 0)
-        object["UIStackViewDistribution"] = .integer(try Self.lookup(element, "distribution", ["fill": 0, "fillEqually": 1, "fillProportionally": 2, "equalSpacing": 3, "equalCentering": 4]) ?? 0)
-        object["UIStackViewAlignment"] = .integer(try Self.lookup(element, "alignment", ["fill": 0, "leading": 1, "top": 1, "firstBaseline": 2, "center": 3, "trailing": 4, "bottom": 4, "lastBaseline": 5]) ?? 0)
+        object["UIStackViewAxis"] = .integer(try Self.stackAxis(element) ?? 0)
+        object["UIStackViewDistribution"] = .integer(try Self.stackDistribution(element) ?? 0)
+        object["UIStackViewAlignment"] = .integer(try Self.stackAlignment(element) ?? 0)
         // Lo spazio "standard" si indica con il più piccolo numero possibile.
         object["UIStackViewSpacing"] = .double(element["spacingType"] == "standard" ? Double(Float.leastNormalMagnitude) : element.number("spacing") ?? 0)
         object["UIStackViewBaselineRelative"] = .bool(element.bool("baselineRelativeArrangement") ?? false)
@@ -197,10 +222,83 @@ extension NibBuilder {
         if element.name == "navigationBar" { for item in items { item["UINavigationBar"] = .object(object) }; object["UIBarPosition"] = .integer(2) }
         if element.name == "toolbar" { object["UIBarPosition"] = .integer(1) }
         if let style = try Self.lookup(element, "barStyle", ["default": 0, "black": 1, "blackTranslucent": 2]), style != 0 { object["UIBarStyle"] = .integer(style) }
-        object["UIBarTranslucence"] = .integer(element.bool("translucent") == false ? 2 : 1)
-        if element.name == "navigationBar", element.bool("largeTitles") ?? false { object["UINavigationBarPrefersLargeTitles"] = .bool(true) }
+        let isTranslucent = element.bool("translucent") ?? true
+        object["UIBarTranslucence"] = .integer(isTranslucent ? 1 : 2)
+        if element.name == "navigationBar", isTranslucent { object["UIOpaque"] = nil }
+        if element.name == "navigationBar", element.bool("largeTitles") ?? false { object["UIBarPrefersLargeTitles"] = .bool(true) }
         if let color = element.child("barTintColor") { let made = try self.color(color); if case .object = made { object["UIBarTintColor"] = made } }
-        for key in ["titleTextAttributes", "largeTitleTextAttributes", "standardAppearance", "scrollEdgeAppearance", "compactAppearance"] where element.child(key) != nil { throw InterfaceUnsupported(detail: "\(key) di \(element.name)") }
+        for (key, name) in [("titleTextAttributes", "UITitleTextAttributes"), ("largeTitleTextAttributes", "UIBarLargeTitleTextAttributes")] { if let item = element.child(key) { object[name] = .dictionary(try barText(item)) } }
+        for (key, name) in [("standardAppearance", "StandardAppearance"), ("scrollEdgeAppearance", "ScrollEdgeAppearance"), ("compactAppearance", "CompactAppearance"), ("compactScrollEdgeAppearance", "CompactScrollEdgeAppearance")] {
+            guard let item = element.child(key) else { continue }
+            object[(element.name == "navigationBar" ? "UINavigationBar" : element.name == "tabBar" ? "UITabBar" : "UIToolbar") + name] = .object(try appearance(item, element.name))
+        }
+        // La barra degli strumenti con un aspetto qualunque ha sempre anche quello normale.
+        if element.name == "toolbar", object["UIToolbarStandardAppearance"] == nil, object.values.contains(where: { $0.key.hasSuffix("Appearance") }) { object["UIToolbarStandardAppearance"] = .object(try appearance(nil, element.name)) }
+        if let image = try image(element, "backIndicatorImage") { object["UIBackIndicatorImage"] = image }
+        guard element.name == "tabBar" else { return }
+        if let image = try image(element, "selectionIndicatorImage") { object["UISelectionIndicatorImage"] = image }
+        if let mode = try Self.lookup(element, "itemPositioning", ["automatic": 0, "fill": 1, "centered": 2]), mode != 0 { object["UITabBarItemPositioning"] = .integer(mode) }
+        for (key, name) in [("itemWidth", "UITabBarItemWidth"), ("itemSpacing", "UITabBarItemSpacing")] { if let number = element.number(key), number != 0 { object[name] = .float(Float(number)) } }
+        // Interface Builder lo chiede ma non lo scrive.
+        element.child("unselectedItemTintColor")?.ignoreAll()
+    }
+
+    private func barText(_ element: Element) throws -> [(NibValue, NibValue)] {
+        var made: [(NibValue, NibValue)] = []
+        if let item = element.child("textColor"), case .object(let shade) = try color(item) { made.append((string("NSColor"), .object(shade))) }
+        if let item = element.child("fontDescription") { made.append((string("NSFont"), try font(item))) }
+        let offset = element.child("textShadowOffset")
+        if let item = element.child("textShadowColor"), case .object(let shade) = try color(item) {
+            made.append((string("NSShadow"), .object(NibObject("NSShadow", [("NSShadowHoriz", .double(offset?.number("horizontal") ?? 0)), ("NSShadowVert", .double(-(offset?.number("vertical") ?? 0))), ("NSShadowColor", .object(shade))]))))
+        } else { offset?.ignoreAll() }
+        return made
+    }
+
+    private func appearance(_ element: Element?, _ bar: String, isCopy: Bool = false) throws -> NibObject {
+        func button(_ values: [(String, NibValue)]) -> NibValue { .object(NibObject("UIBarButtonItemAppearance", values)) }
+        // Interface Builder non scrive sfondo, ombra e pulsanti: l'app compilata con Xcode non li ha.
+        element?.ignore("backgroundImage", "shadowImage", "backgroundImageContentMode")
+        for item in element?.children ?? [] where ["backgroundColor", "shadowColor", "backgroundEffect", "backgroundImage", "shadowImage", "background"].contains(item.attributes["key"]) || item.name == "barButtonItemAppearance" { item.ignoreAll() }
+        // Nell'elenco degli oggetti c'è una seconda copia di ciò che è scritto.
+        if let element, !isCopy {
+            later.append { [unowned self] in
+                add(try appearance(element, bar, isCopy: true))
+                if element.children.contains(where: { $0.attributes["key"] == "buttonAppearance" }) { add(NibObject("UIBarButtonItemAppearance", [("DefaultStyle", .integer(0))])) }
+            }
+        }
+        let type = bar == "navigationBar" ? "UINavigationBarAppearance" : bar == "tabBar" ? "UITabBarAppearance" : "UIToolbarAppearance", made = NibObject(type, [("Idiom", .integer(1)), ("Background.Style", .integer(1))])
+        if bar == "tabBar" { for (index, key) in ["Stacked", "Inline", "CompactInline"].enumerated() { made[key] = .object(NibObject("UITabBarItemAppearance", [("DefaultStyle", .integer(index))])) }; return made }
+        if bar == "navigationBar", let element {
+            func title(_ key: String) throws -> NibValue? { try element.child(key).map { .object(NibObject("NSAttributedString", [("NSString", string(" ")), ("NSAttributes", .dictionary(try barText($0)))])) } }
+            made["Title.InlineAttributes"] = try title("titleTextAttributes")
+            if let offset = element.child("titlePositionAdjustment") { made["Title.InlineOffset"] = string("{\(Self.text(offset.number("horizontal") ?? 0)), \(Self.text(offset.number("vertical") ?? 0))}") }
+            made["Title.LargeAttributes"] = try title("largeTitleTextAttributes")
+        }
+        made["PlainButtons"] = button([("DefaultStyle", .integer(0))])
+        made["DoneButtons"] = button([("DefaultStyle", .integer(2))])
+        if bar == "navigationBar" { made["BackButtons"] = button([("IsBackButton", .bool(true)), ("BackIndicator", .null), ("BackIndicatorTransitionMask", .null), ("CustomizedStyle", .integer(0))]) }
+        return made
+    }
+
+    /// I menu dei pulsanti e delle barre.
+    func menu(_ element: Element, inBar: Bool) throws -> NibObject {
+        element.isUsed = true
+        let id = element.id ?? "", object: NibObject, title = localized(element["title"] ?? "", element, "title")
+        switch element.name {
+        case "menu":
+            object = NibObject("UIMenu", [("title", title), ("accessibilityIdentifier", .null), ("preferredDisplayMode", .integer(0)), ("identifier", string("com.apple.ib.menu.dynamic.\(id)")), ("options", .integer(0)), ("preferredElementSize", .integer(-1)), ("resolvedElementSize", .integer(-1))])
+            object["children"] = .array(try (element.first("children")?.children ?? []).map { try menu($0, inBar: inBar) }, mutable: true)
+            object["displayPreferences"] = .object(NibObject("UIMenuDisplayPreferences", [("maximumNumberOfTitleLines", .integer(.max))]))
+        case "command":
+            object = NibObject("UICommand", [("title", title), ("accessibilityIdentifier", .null), ("preferredDisplayMode", .integer(0))])
+            if let text = element["discoverabilityTitle"] { object["discoverabilityTitle"] = localized(text, element, "discoverabilityTitle") }
+            object["action"] = string(inBar ? ".unimplementedUICommandAction-\(id)" : "")
+            if !inBar { object["propertyList"] = string("com.apple.command-tag.ib.\(id)") }
+            if let state = try Self.lookup(element, "state", ["off": 0, "on": 1, "mixed": 2]), state != 0 { object["states"] = .integer(state) }
+        default: throw InterfaceUnsupported(detail: "\(element.name) in un menu")
+        }
+        if !id.isEmpty { objects[id] = object }
+        return object
     }
 
     static let systemItems = ["done": 0, "cancel": 1, "edit": 2, "save": 3, "add": 4, "flexibleSpace": 5, "fixedSpace": 6, "compose": 7, "reply": 8, "action": 9, "organize": 10, "bookmarks": 11, "search": 12, "refresh": 13, "stop": 14, "camera": 15, "trash": 16, "play": 17, "pause": 18, "rewind": 19,
@@ -250,7 +348,8 @@ extension NibBuilder {
                 if let image = try image(element, "landscapeImage") { object["UILandscapeImagePhone"] = image }
             } else { element.ignore("style", "title", "width") }
             if let tint = element.child("tintColor") { let made = try color(tint); if case .object = made { object["UITintColor"] = made } }
-            if element.child("menu") != nil || element["changesSelectionAsPrimaryAction"] != nil { throw InterfaceUnsupported(detail: "i menu delle barre") }
+            if let item = element.child("menu") { object["UIBarButtonMenu"] = .object(try menu(item, inBar: true)) }
+            if element.bool("changesSelectionAsPrimaryAction") ?? false { object["UIBarButtonChangesSelectionAsPrimaryAction"] = .bool(true) }
         case "tabBarItem":
             object = NibObject("UITabBarItem")
             if let id = element.id { objects[id] = object }

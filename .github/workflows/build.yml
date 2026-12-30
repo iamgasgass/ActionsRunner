@@ -205,7 +205,9 @@ jobs:
           cp "$RUNNER_TEMP/python/macos/libodkpython.dylib" "$RUNNER_TEMP/python/"
           export ONDEVICE_PYTHON="$RUNNER_TEMP/python"
           export ONDEVICE_FRONTEND="$(xcrun -f swift-frontend)" ONDEVICE_FRONTEND_SDK="$(xcrun --sdk macosx --show-sdk-path)"
-          swift test --package-path Packages/OnDeviceKit
+          # I programmi in Python hanno dei tempi massimi: da soli non aspettano gli altri test.
+          swift test --package-path Packages/OnDeviceKit --skip PythonTests
+          swift test --package-path Packages/OnDeviceKit --skip-build --filter PythonTests
 
       - name: Prepara il motore sul dispositivo
         run: |

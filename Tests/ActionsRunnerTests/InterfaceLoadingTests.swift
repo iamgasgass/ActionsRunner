@@ -6,8 +6,13 @@ import XCTest
 
 /// Le interfacce compilate qui si aprono con UIKit e danno le stesse viste di quelle compilate da Xcode.
 @MainActor final class InterfaceLoadingTests: XCTestCase {
-    private static let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Packages/OnDeviceKit/Tests/OnDeviceKitTests/Fixtures/Interfacce")
+    private static let samples = Result { () -> [String: Data] in
+        let zip = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Packages/OnDeviceKit/Tests/OnDeviceKitTests/Fixtures/Interfacce/Interfacce.zip")
+        let reader = try ZipReader(url: zip, limits: .init(maxEntries: 5000, maxDirectoryBytes: 4 << 20))
+        var files: [String: Data] = [:]
+        for entry in reader.entries { var data = Data(); try reader.read(entry) { data.append(contentsOf: $0) }; files[entry.name] = data }
+        return files
+    }
 
     override func setUp() async throws {
         // Gli esempi hanno collegamenti verso proprietà che qui non esistono: si ignorano, invece di chiudere il test.
@@ -17,8 +22,10 @@ import XCTest
         _ = (MKMapView.self, WKWebView.self)
     }
 
-    private func views(_ data: Data) -> [String] {
-        let roots = UINib(data: data, bundle: nil).instantiate(withOwner: NSObject()), window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    private func views(_ data: Data) -> [String] { views(UINib(data: data, bundle: nil).instantiate(withOwner: NSObject())) }
+
+    private func views(_ roots: [Any]) -> [String] {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
         var out: [String] = []
         func number(_ value: CGFloat) -> String { String(format: "%.1f", value) }
         func describe(_ view: UIView, _ depth: Int) {
@@ -42,16 +49,54 @@ import XCTest
         return out
     }
 
+    private func compare(_ name: String, _ mine: [String], _ theirs: [String]) {
+        XCTAssertFalse(theirs.isEmpty, name)
+        for (a, b) in zip(mine, theirs) where a != b { XCTFail("\(name)\nnostra: \(a)\nXcode:  \(b)") }
+        XCTAssertEqual(mine.count, theirs.count, name)
+    }
+
     func testUIKitReadsOurInterfaces() throws {
-        let names = try FileManager.default.contentsOfDirectory(atPath: Self.folder.path).filter { $0.hasSuffix(".xib") }.map { String($0.dropLast(4)) }.sorted()
-        XCTAssertGreaterThan(names.count, 20)
-        for name in names {
+        let files = try Self.samples.get()
+        for name in ["Barre", "Campi", "Cella", "CellaGriglia", "Collega", "Controlli", "Effetti", "Griglie", "Immagini", "Mappe", "Maschere", "Pile", "Pulsanti", "Scorri", "Segmenti", "Selettori",
+                     "Testi", "Variazioni", "Vincoli", "Viste", "Web", "Misto", "MistoCampi", "MistoArea", "MistoPulsanti", "TrattoI", "TrattoS", "BarraD", "BarraM", "CarattereG", "CelleVecchie"] {
             print("ONDEVICE interfaccia \(name)")
-            let source = try Data(contentsOf: Self.folder.appendingPathComponent(name + ".xib"))
-            let mine = views(try InterfaceCompiler(source, module: "App", isLocalized: name == "Localizzata", minOS: "17.0").xib()), theirs = views(try Data(contentsOf: Self.folder.appendingPathComponent(name + ".nib")))
-            XCTAssertFalse(theirs.isEmpty)
-            for (a, b) in zip(mine, theirs) where a != b { XCTFail("\(name)\nnostra: \(a)\nXcode:  \(b)") }
-            XCTAssertEqual(mine.count, theirs.count, name)
+            let source = try XCTUnwrap(files["in/\(name).xib"], name)
+            compare(name, views(try InterfaceCompiler(source, module: "App", isLocalized: false, minOS: "17.0").xib()), views(try XCTUnwrap(files[name + ".nib"], name)))
+        }
+    }
+
+    /// Apre tutte le schermate di uno storyboard compilato.
+    private func screens(_ name: String, _ files: [String: Data]) throws -> [String] {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".bundle"), inside = folder.appendingPathComponent(name + ".storyboardc")
+        for (path, data) in files {
+            let url = inside.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        let story = UIStoryboard(name: name, bundle: try XCTUnwrap(Bundle(url: folder))), info = try PropertyListSerialization.propertyList(from: try XCTUnwrap(files["Info.plist"]), format: nil) as? [String: Any]
+        var out: [String] = []
+        func describe(_ controller: UIViewController, _ depth: Int) {
+            controller.loadViewIfNeeded()
+            out.append(String(repeating: " ", count: depth) + "\(type(of: controller)) «\(controller.title ?? "")» \(controller.navigationItem.title ?? "") \(controller.tabBarItem.title ?? "") \(controller.modalPresentationStyle.rawValue) \(controller.children.count)")
+            controller.children.forEach { describe($0, depth + 1) }
+        }
+        for id in (info?["UIViewControllerIdentifiersToNibNames"] as? [String: String] ?? [:]).keys.sorted() {
+            let controller = story.instantiateViewController(withIdentifier: id)
+            describe(controller, 0)
+            out += views([controller.view!])
+        }
+        return out
+    }
+
+    func testUIKitReadsOurStoryboards() throws {
+        let files = try Self.samples.get(), sources = files.keys.filter { $0.hasPrefix("in/") && $0.hasSuffix(".storyboard") && !$0.contains(".lproj/") }.sorted()
+        XCTAssertGreaterThan(sources.count, 20)
+        for source in sources {
+            let name = String(source.dropFirst(3).dropLast(11)), folder = "\(name)/\(name).storyboardc/"
+            print("ONDEVICE storyboard \(name)")
+            let theirs = Dictionary(uniqueKeysWithValues: files.filter { $0.key.hasPrefix(folder) }.map { (String($0.key.dropFirst(folder.count)), $0.value) })
+            let mine = Dictionary(uniqueKeysWithValues: try InterfaceCompiler(try XCTUnwrap(files[source]), module: "App", isLocalized: false, minOS: "17.0").storyboard().map { ($0.name, $0.data) })
+            compare(name, try screens(name, mine), try screens(name, theirs))
         }
     }
 }

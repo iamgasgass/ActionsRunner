@@ -22,6 +22,8 @@ struct DataModel {
 
     /// Il nome del file senza estensione.
     let name: String
+    /// Il nome del modello, uguale per tutte le sue versioni.
+    var modelName: String
     let root: Element
     var entities: [Element] { root.all("entity") }
 
@@ -36,6 +38,7 @@ struct DataModel {
     /// Lancia un errore se il modello contiene qualcosa che qui non si sa tradurre: meglio saperlo che perderlo.
     init(_ url: URL) throws {
         name = url.deletingPathExtension().lastPathComponent
+        modelName = name
         guard AssetName.isPlainName(name), let data = try? Data(contentsOf: url.appendingPathComponent("contents")), data.count < 32 << 20 else {
             throw OnDeviceError("\(url.lastPathComponent): il modello non è leggibile.")
         }
@@ -94,7 +97,11 @@ struct DataModel {
             return ([model], model)
         }
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).filter { $0.lowercased().hasSuffix(".xcdatamodel") }.sorted()
-        let models = try names.map { try DataModel(url.appendingPathComponent($0)) }
+        let models = try names.map { file in
+            var model = try DataModel(url.appendingPathComponent(file))
+            model.modelName = url.deletingPathExtension().lastPathComponent
+            return model
+        }
         let note = (try? Data(contentsOf: url.appendingPathComponent(".xccurrentversion"))).flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
         let wanted = (note?["_XCCurrentVersionName"] as? String).map { ($0 as NSString).deletingPathExtension }
         guard let current = models.first(where: { $0.name == wanted }) ?? models.last else { throw OnDeviceError("\(url.lastPathComponent) non contiene alcun modello.") }
@@ -147,7 +154,7 @@ struct DataModel {
         }
         guard !out.isEmpty else { return nil }
         // Xcode li scrive in un file con il nome del modello: servono solo a usare i due `public import`.
-        let aliases = Self.isIdentifier(name) ? "public typealias \(name)FoundationFrameworkSet = NSSet\npublic typealias \(name)CoreDataFrameworkManagedObject = NSManagedObject\n\n" : ""
+        let aliases = Self.isIdentifier(modelName) ? "public typealias \(modelName)FoundationFrameworkSet = NSSet\npublic typealias \(modelName)CoreDataFrameworkManagedObject = NSManagedObject\n\n" : ""
         return "public import Foundation\npublic import CoreData\n\n" + aliases + out
     }
 

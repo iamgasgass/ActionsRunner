@@ -1,0 +1,191 @@
+// Il collegamento con il resto dell'app: chi chiama il codice, dove gira e come si ferma.
+
+static void release_thread(void *value) {
+    Thread *thread = value;
+    munmap(thread->stack, SIDE_STACK);
+}
+
+static Thread *this_thread(void) {
+    Thread *thread = pthread_getspecific(thread_key);
+    if (thread) return thread;
+    // Le pagine si occupano solo quando servono. Lo stato del thread sta in cima alla sua pila.
+    uint8_t *stack = mmap(NULL, SIDE_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (stack == MAP_FAILED) return NULL;
+    thread = (Thread *)(stack + SIDE_STACK - 256);
+    thread->stack = stack;
+    pthread_setspecific(thread_key, thread);
+#ifndef __APPLE__
+    odrun_thread = thread;
+#endif
+    return thread;
+}
+
+#ifdef __APPLE__
+#define REGISTER(u, r) (u)->uc_mcontext->__ss.__x[r]
+#define REGISTER_FP(u) (u)->uc_mcontext->__ss.__fp
+#define REGISTER_LR(u) (u)->uc_mcontext->__ss.__lr
+#define REGISTER_SP(u) (u)->uc_mcontext->__ss.__sp
+#define REGISTER_PC(u) (u)->uc_mcontext->__ss.__pc
+#else
+#define REGISTER(u, r) (u)->uc_mcontext.regs[r]
+#define REGISTER_FP(u) (u)->uc_mcontext.regs[29]
+#define REGISTER_LR(u) (u)->uc_mcontext.regs[30]
+#define REGISTER_SP(u) (u)->uc_mcontext.sp
+#define REGISTER_PC(u) (u)->uc_mcontext.pc
+#endif
+
+static void copy_vectors(CPU *c, ucontext_t *u) {
+#ifdef __APPLE__
+    memcpy(c->v, u->uc_mcontext->__ns.__v, sizeof c->v);
+#else
+    struct _aarch64_ctx *head = (struct _aarch64_ctx *)u->uc_mcontext.__reserved;
+    while (head->magic && head->magic != FPSIMD_MAGIC) head = (struct _aarch64_ctx *)((char *)head + head->size);
+    if (head->magic) memcpy(c->v, ((struct fpsimd_context *)head)->vregs, sizeof c->v);
+#endif
+}
+
+static _Noreturn void bad_access(void) { stop(ODRUN_TRAPPED, 0, "il programma ha letto o scritto dove non poteva"); }
+static _Noreturn void trapped(void) { stop(ODRUN_TRAPPED, 0, "il programma si è fermato con un errore"); }
+static struct sigaction old[NSIG];
+static const int signals[] = {SIGSEGV, SIGBUS, SIGTRAP, SIGILL};
+
+/// Il telefono non esegue codice non firmato: chi ci salta finisce qui, e la chiamata prosegue nell'esecutore.
+static void on_fault(int number, siginfo_t *info, void *context) {
+    ucontext_t *u = context;
+    uint64_t pc = REGISTER_PC(u);
+    int saved = errno;
+    const Code *code = find(pc);
+    if (code) {
+        Thread *thread = this_thread();
+        if (!thread) _exit(70);
+        uint64_t top = thread->current ? thread->current->host : (uint64_t)thread;
+        if (top < (uint64_t)thread->stack + (64 << 10)) { REGISTER_SP(u) = (uint64_t)thread & ~(uint64_t)15; REGISTER_PC(u) = (uint64_t)bad_access; errno = saved; return; }
+        CPU *c = (CPU *)((top - sizeof(CPU) - 64) & ~(uint64_t)63);
+        for (int i = 0; i < 29; i++) c->x[i] = REGISTER(u, i);
+        c->x[29] = REGISTER_FP(u); c->x[30] = REGISTER_LR(u); c->x[ZERO] = 0; c->x[SP] = REGISTER_SP(u);
+        copy_vectors(c, u);
+        c->pc = pc; c->back = REGISTER_LR(u); c->floor = REGISTER_SP(u);
+        c->start = code->start; c->end = code->end; c->ops = code->ops;
+        c->previous = thread->current; c->thread = thread;
+        c->watchedSize = 0; c->N = c->Z = c->C = c->V = 0; c->host = (uint64_t)c;
+        thread->current = c;
+        REGISTER(u, 0) = (uint64_t)c;
+        REGISTER_SP(u) = (uint64_t)c & ~(uint64_t)15;
+        REGISTER_PC(u) = (uint64_t)odrun_enter;
+        errno = saved;
+        return;
+    }
+    // Un errore del programma, non dell'app: suo o di una funzione che ha chiamato.
+    Thread *thread = pthread_getspecific(thread_key);
+    if (thread && thread->current) { REGISTER_SP(u) &= ~(uint64_t)15; REGISTER_PC(u) = (uint64_t)(number == SIGSEGV || number == SIGBUS ? bad_access : trapped); errno = saved; return; }
+    struct sigaction *next = &old[number];
+    if (next->sa_flags & SA_SIGINFO) { next->sa_sigaction(number, info, context); return; }
+    if (next->sa_handler != SIG_DFL && next->sa_handler != SIG_IGN) { next->sa_handler(number); return; }
+    // Senza nessun altro che lo gestisca, l'errore si ripete e chiude l'app come farebbe da solo.
+    sigaction(number, next, NULL);
+}
+
+static void prepare(void) {
+    if (pthread_key_create(&thread_key, release_thread)) return;
+#ifdef __APPLE__
+    // Dove finiscono i valori di questa chiave: si mette un numero riconoscibile e si cerca.
+    uint64_t magic = 0x6F6472756E736C74, *base;
+    __asm__("mrs %0, tpidrro_el0" : "=r"(base));
+    base = (uint64_t *)((uint64_t)base & ~(uint64_t)7);
+    pthread_setspecific(thread_key, (void *)magic);
+    for (odrun_slot = 0; odrun_slot < 768 && base[odrun_slot] != magic; odrun_slot++) {}
+    pthread_setspecific(thread_key, NULL);
+    if (odrun_slot == 768 || base[odrun_slot] != 0) return;
+#endif
+    is_ready = true;
+}
+
+/// Qualcun altro può aver cambiato chi gestisce questi errori dopo di noi.
+static void install(void) {
+    pthread_once(&once, prepare);
+    if (!is_ready) return;
+    for (int i = 0; i < 4; i++) {
+        struct sigaction now, action = {0};
+        if (sigaction(signals[i], NULL, &now) || now.sa_sigaction == on_fault) continue;
+        // Non serve una pila a parte: chi chiama ha la sua, e il segnale arriva prima che la funzione cominci.
+        action.sa_sigaction = on_fault; action.sa_flags = SA_SIGINFO | SA_NODEFER; sigemptyset(&action.sa_mask);
+        old[signals[i]] = now;
+        sigaction(signals[i], &action, NULL);
+    }
+}
+
+bool odrun_is_available(void) { install(); return is_ready; }
+
+bool odrun_add_code(const void *code, size_t size) {
+    install();
+    size_t bytes = (size / 4 + 1) * sizeof(Op);
+    if (!is_ready || (uintptr_t)code & 3) return false;
+    // Una voce per istruzione, riempita la prima volta che si esegue.
+    Op *ops = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (ops == MAP_FAILED) return false;
+    pthread_mutex_lock(&code_lock);
+    int count = atomic_load(&code_count), at = 0;
+    while (at < count && codes[at].ops) at++;
+    bool fits = at < MAX_CODES;
+    if (fits) {
+        codes[at].ops = ops;
+        codes[at].start = (uintptr_t)code;
+        atomic_thread_fence(memory_order_release);
+        codes[at].end = (uintptr_t)code + size / 4 * 4;
+        if (at == count) atomic_store_explicit(&code_count, count + 1, memory_order_release);
+    }
+    pthread_mutex_unlock(&code_lock);
+    if (!fits) munmap(ops, bytes);
+    return fits;
+}
+
+void odrun_remove_code(const void *code) {
+    pthread_mutex_lock(&code_lock);
+    for (int i = 0; i < atomic_load(&code_count); i++) {
+        Code *found = &codes[i];
+        if (found->start != (uintptr_t)code || !found->ops) continue;
+        size_t bytes = ((found->end - found->start) / 4 + 1) * sizeof(Op);
+        found->end = found->start = 0;
+        munmap(found->ops, bytes);
+        found->ops = NULL;
+    }
+    pthread_mutex_unlock(&code_lock);
+}
+
+odrun_result odrun_call(const void *function, const uint64_t *arguments, int count) {
+    odrun_result result = {.status = ODRUN_DONE};
+    install();
+    Thread *thread = is_ready ? this_thread() : NULL;
+    if (!thread) { result.status = ODRUN_TRAPPED; strcpy(result.message, "l'esecutore non è disponibile"); return result; }
+    Root root = {.previous = thread->root, .current = thread->current, .result = &result};
+    uint64_t a[8] = {0};
+    for (int i = 0; i < count && i < 8; i++) a[i] = arguments[i];
+    if (!_setjmp(root.back)) {
+        thread->root = &root;
+        typedef struct { uint64_t low, high; } Pair;
+        Pair pair = ((Pair (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))function)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+        result.x[0] = pair.low; result.x[1] = pair.high;
+    }
+    thread->root = root.previous;
+    thread->current = root.current;
+    return result;
+}
+
+static _Noreturn void stop(int status, int code, const char *message) {
+    Thread *thread = pthread_getspecific(thread_key);
+    if (thread && thread->root) {
+        Root *root = thread->root;
+        // Fermato da un altro thread del programma: conta il suo motivo.
+        if (status == ODRUN_CANCELLED && pending.status) *root->result = pending;
+        else { root->result->status = status; root->result->code = code; snprintf(root->result->message, sizeof root->result->message, "%s", message); }
+        _longjmp(root->back, 1);
+    }
+    // Un thread creato dal programma: chi lo ha avviato si ferma appena legge `odrun_stop`.
+    if (!pending.status) { pending.code = code; snprintf(pending.message, sizeof pending.message, "%s", message); pending.status = status; }
+    odrun_stop = 1;
+    for (;;) pause();
+}
+
+_Noreturn void odrun_exit(int code) { stop(ODRUN_EXITED, code, ""); }
+_Noreturn void odrun_trap(const char *message) { stop(ODRUN_TRAPPED, 0, message); }
+uint64_t odrun_count(void) { Thread *thread = is_ready ? pthread_getspecific(thread_key) : NULL; return thread ? thread->count : 0; }

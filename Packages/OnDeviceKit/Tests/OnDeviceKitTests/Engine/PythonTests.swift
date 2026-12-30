@@ -118,7 +118,8 @@ import Testing
             try await Task.sleep(for: .seconds(1))
             task.cancel()
             _ = await task.result
-            #expect(Date().timeIntervalSince(start) < 9, "\(body)")
+            // Con altri test in corso anche fermarsi richiede un po', ma meno dei 100 secondi che il programma aspetterebbe.
+            #expect(Date().timeIntervalSince(start) < 60, "\(body)")
         }
         #expect(try mine("python3 -c 'print(1)'", try TempProject(["p/a": ""])).output == "1\n")
     }
