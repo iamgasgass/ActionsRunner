@@ -67,14 +67,45 @@ import OnDeviceRun
     }
     #endif
 
-    private func toolchain(_ temp: TempProject, _ notes: Notes) throws -> (RustToolchain, [String: String]) {
+    #if canImport(Darwin)
+    /// Le librerie di crittografia sono in C e assembly: i loro build script, interpretati, chiamano il compilatore C del motore per iPhone.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_NETWORK"] != nil)) func compilesCForThePhone() throws {
+        let temp = try TempProject([
+            "p/Cargo.toml": "[package]\nname = \"cifra\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\ncrate-type = [\"staticlib\"]\n[dependencies]\naws-lc-sys = \"0.43\"\nring = \"0.17\"\n",
+            "p/src/lib.rs": "#[no_mangle] pub extern \"C\" fn cifra() -> usize { ring::digest::digest(&ring::digest::SHA256, b\"x\").as_ref().len() + unsafe { aws_lc_sys::EVP_MD_size(aws_lc_sys::EVP_sha256()) as usize } }",
+        ])
+        func ask(_ words: [String]) throws -> String { try Tool.run("xcrun", words).output.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let sdk = try ask(["--sdk", "iphoneos", "--show-sdk-path"]), resources = temp.root.appendingPathComponent("res"), fm = FileManager.default
+        try fm.createDirectory(at: resources.appendingPathComponent("c++"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: resources.path + "/clang", withDestinationPath: try ask(["clang", "-print-resource-dir"]))
+        try fm.createSymbolicLink(atPath: resources.path + "/c++/v1", withDestinationPath: sdk + "/usr/include/c++/v1")
+        let env = BuildEnvironment(triple: "arm64-apple-ios17.0", sdk: sdk, resourceDir: resources.path, moduleCachePath: temp.root.path + "/moduli", pluginServerPath: "", pluginPath: "", linkPlatform: "ios", minOS: "17.0", sdkVersion: "27.2", clangRuntime: "", compilerID: "prova")
+        let failures = Notes(), notes = Notes(), own = ProcessInfo.processInfo.environment
+        let commands = CompilerCommands(env: env, clang: { words in
+            guard let done = try? Tool.run("xcrun", ["clang"] + words) else { return .init(exitCode: 127, log: "") }
+            if done.code != 0 { failures.add(done.output + "\n" + words.joined(separator: " ")) }
+            return .init(exitCode: done.code, log: done.output)
+        }, link: { _ in .init(exitCode: 1, log: "non serve") }, scratch: temp.root.appendingPathComponent("tmp"))
+        // I build script girano sul Mac: i loro pezzi li unisce il linker del Mac.
+        let (tools, base) = try toolchain(temp, notes, commands: commands)
+        var all = base.merging(["SDKROOT": sdk, "IPHONEOS_DEPLOYMENT_TARGET": "17.0"]) { $1 }
+        for key in ["DEVELOPER_DIR", "HTTPS_PROXY"] { if let value = own[key] { all[key] = value } }
+        let result = try tools.cargo(["build", "--release", "--target", "aarch64-apple-ios"], folder: temp.root.appendingPathComponent("p"), environment: all) { print($0) }
+        #expect(result.code == 0, "\(result.messages.suffix(6000))\n\(failures.all.suffix(3))")
+        guard result.code == 0 else { return }
+        let file = try MachOFile(temp.root.appendingPathComponent("p/target/aarch64-apple-ios/release/libcifra.a"))
+        #expect(try file.symbols().defined.contains("_cifra") && file.system == "ios")
+    }
+    #endif
+
+    private func toolchain(_ temp: TempProject, _ notes: Notes, commands custom: CompilerCommands? = nil) throws -> (RustToolchain, [String: String]) {
         let cargo = try RustToolchain.load(URL(fileURLWithPath: ProcessInfo.processInfo.environment["ONDEVICE_CARGO"]!), entry: "odk_cargo")
         let sysroot = try Tool.run("rustc", ["--print", "sysroot"]).output.trimmingCharacters(in: .whitespacesAndNewlines)
         let env = BuildEnvironment(triple: "arm64-apple-ios17.0", sdk: "/sdk", resourceDir: "/res", moduleCachePath: "", pluginServerPath: "", pluginPath: "", linkPlatform: "ios", minOS: "17.0", sdkVersion: "27.2", clangRuntime: "", compilerID: "")
         let none: @Sendable ([String]) -> ToolResult = { _ in .init(exitCode: 1, log: "non usato") }
         let rustc = try Self.compiler(sysroot, notes)
-        let tools = RustToolchain(root: URL(fileURLWithPath: sysroot), cargo: cargo, rustc: rustc, commands: .init(env: env, clang: none, link: none, scratch: temp.root), built: { file in
-            file.lastPathComponent == "rustc" ? rustc : Self.built(file, notes)
+        let tools = RustToolchain(root: URL(fileURLWithPath: sysroot), cargo: cargo, rustc: rustc, commands: custom ?? .init(env: env, clang: none, link: none, scratch: temp.root), built: { file in
+            file.lastPathComponent == "rustc" ? RustToolchain.compile(rustc, root: URL(fileURLWithPath: sysroot)) : Self.built(file, notes)
         })
         let own = ProcessInfo.processInfo.environment
         return (tools, try RustToolchain.environment(home: temp.root.appendingPathComponent("home"), sdk: nil).merging(["PATH": own["PATH"] ?? "", "LD_LIBRARY_PATH": own["LD_LIBRARY_PATH"] ?? ""]) { $1 })
@@ -256,5 +287,10 @@ import OnDeviceRun
         #expect(result.code == 0, "\(result.messages.suffix(4000))")
         print("programmi: \(notes.all.count), secondi: \(Int(Date().timeIntervalSince(start)))")
         #expect(!tools.table.isBusy)
+    }
+
+    @Test func leavesMemoryToThePhone() {
+        #expect(RustToolchain.extraTurns(processors: 6, memory: 8 << 30) == 3 && RustToolchain.extraTurns(processors: 6, memory: 6 << 30) == 2)
+        #expect(RustToolchain.extraTurns(processors: 6, memory: 4 << 30) == 1 && RustToolchain.extraTurns(processors: 1, memory: 16 << 30) == 0)
     }
 }

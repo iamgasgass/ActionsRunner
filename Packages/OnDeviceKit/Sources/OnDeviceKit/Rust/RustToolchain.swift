@@ -41,16 +41,50 @@ final class RustToolchain: @unchecked Sendable {
         }
     }
 
+    /// I turni con cui rustc usa più processori insieme. Non sono quelli di cargo, che di programmi ne avvia uno alla volta. rustc legge dove sono una
+    /// volta sola, quindi valgono finché l'app è aperta.
+    private static let turns: (path: String, file: Int32) = {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("odk-turni-\(getpid())").path
+        unlink(path)
+        guard mkfifo(path, 0o600) == 0 else { return (path, -1) }
+        return (path, open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC))
+    }()
+
+    /// Ogni parte compilata insieme alle altre occupa memoria, e su iPhone chi ne usa troppa viene chiuso.
+    static func extraTurns(processors: Int = ProcessInfo.processInfo.activeProcessorCount, memory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
+        max(0, min(processors - 1, memory > 7 << 30 ? 3 : memory > 5 << 30 ? 2 : 1))
+    }
+
+    /// Un compilatore fermato a metà non restituisce i suoi: si ricomincia sempre da quelli giusti.
+    private static func refillTurns() {
+        guard turns.file >= 0 else { return }
+        var old = [UInt8](repeating: 0, count: 64)
+        while read(turns.file, &old, old.count) > 0 {}
+        let new = [UInt8](repeating: UInt8(ascii: "+"), count: extraTurns())
+        _ = write(turns.file, new, new.count)
+    }
+
+    static func compile(_ rustc: ProcessTable.Program, root: URL) -> ProcessTable.Program {
+        .init(startsOthers: true) { launch, isCancelled in
+            var launch = launch
+            if !launch.arguments.contains(where: { $0.hasPrefix("--sysroot") }) { launch.arguments.insert("--sysroot=" + root.path, at: min(1, launch.arguments.count)) }
+            if turns.file >= 0 {
+                refillTurns()
+                for key in ["CARGO_MAKEFLAGS", "MAKEFLAGS"] {
+                    launch.environment[key] = "-j --jobserver-auth=fifo:\(turns.path)"
+                    setenv(key, launch.environment[key]!, 1)
+                }
+            }
+            return rustc.run(launch, isCancelled)
+        }
+    }
+
     /// - rustc: il compilatore, a cui si aggiunge da sé la cartella della libreria standard.
     init(root: URL, cargo: RustLibrary, rustc: ProcessTable.Program, commands: CompilerCommands, built: @escaping @Sendable (URL) -> ProcessTable.Program? = RustToolchain.built) {
         self.root = root
         starters = cargo.starters
         let cargo = cargo.program, compiler = commands.program
-        let compile = ProcessTable.Program(startsOthers: true) { launch, isCancelled in
-            var launch = launch
-            if !launch.arguments.contains(where: { $0.hasPrefix("--sysroot") }) { launch.arguments.insert("--sysroot=" + root.path, at: min(1, launch.arguments.count)) }
-            return rustc.run(launch, isCancelled)
-        }
+        let compile = Self.compile(rustc, root: root)
         table = ProcessTable { launch in
             switch launch.program {
             case Self.rustcPath, "rustc": return compile
