@@ -1,3 +1,4 @@
+import OnDeviceObjC
 @testable import OnDeviceKit
 import UIKit
 import XCTest
@@ -52,7 +53,9 @@ import XCTest
 
     private func compare(_ name: String, _ mine: [String], _ theirs: [String]) {
         XCTAssertFalse(theirs.isEmpty, name)
-        for (a, b) in zip(mine, theirs) where a != b { XCTFail("\(name)\nnostra: \(a)\nXcode:  \(b)") }
+        // La descrizione di un colore può contenere il suo indirizzo in memoria, che cambia ogni volta.
+        func plain(_ text: String) -> String { text.replacingOccurrences(of: "0x[0-9a-f]+", with: "0x", options: .regularExpression) }
+        for (a, b) in zip(mine, theirs) where plain(a) != plain(b) { XCTFail("\(name) · nostra: \(a) · Xcode: \(b)") }
         XCTAssertEqual(mine.count, theirs.count, name)
     }
 
@@ -92,12 +95,23 @@ import XCTest
     func testUIKitReadsOurStoryboards() throws {
         let files = try Self.samples.get(), sources = files.keys.filter { $0.hasPrefix("in/") && $0.hasSuffix(".storyboard") && !$0.contains(".lproj/") }.sorted()
         XCTAssertGreaterThan(sources.count, 20)
+        var refused: [String] = []
         for source in sources {
             let name = String(source.dropFirst(3).dropLast(11)), folder = "\(name)/\(name).storyboardc/"
             print("ONDEVICE storyboard \(name)")
             let theirs = Dictionary(uniqueKeysWithValues: files.filter { $0.key.hasPrefix(folder) }.map { (String($0.key.dropFirst(folder.count)), $0.value) })
             let mine = Dictionary(uniqueKeysWithValues: try InterfaceCompiler(try XCTUnwrap(files[source]), module: "App", isLocalized: false, minOS: "17.0").storyboard().map { ($0.name, $0.data) })
-            compare(name, try screens(name, mine), try screens(name, theirs))
+            var ours: [String] = [], wanted: [String] = [], failure: Error?
+            func reason(_ body: () throws -> Void) -> String? { odk_catch { do { try body() } catch { failure = error } } }
+            let theirProblem = reason { wanted = try screens(name, theirs) }, myProblem = reason { ours = try screens(name, mine) }
+            if let failure { throw failure }
+            XCTAssertEqual(myProblem, theirProblem, name)
+            if let theirProblem {
+                // Alcuni esempi servono solo a confrontare i file: UIKit non apre nemmeno quelli creati da Xcode.
+                print("ONDEVICE storyboard \(name): UIKit rifiuta anche quello di Xcode (\(theirProblem))")
+                refused.append(name)
+            } else { compare(name, ours, wanted) }
         }
+        XCTAssertLessThan(refused.count, sources.count / 4, "\(refused)")
     }
 }
