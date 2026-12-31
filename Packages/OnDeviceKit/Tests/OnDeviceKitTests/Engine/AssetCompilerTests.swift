@@ -81,12 +81,13 @@ struct CarFile {
             if item.header.hasPrefix("ZZZZPackedAsset") || (item.key[27] != nil && item.layout != 1017) || (item.header.contains(".heic ") && item.format != "HEIF") { continue }
             var layout = item.layout, tables = item.tables, header = item.header, isLink = false
             if let link = tables[1010] {
-                // Il riquadro nell'atlante dipende da come lo si riempie; il resto no.
-                let target = names[link.half(30 + 14)] ?? "elemento \(link.half(30 + 14)) sconosciuto"
+                // Il riquadro nell'atlante dipende da come lo si riempie; il resto no. Le immagini piccole, che actool raccoglie da sé, da noi restano sciolte.
                 layout = link.half(24)
                 tables[1010] = nil
-                isLink = true
-                tables[1010] = Data(target.utf8) + link[26..<44]
+                if link.count >= 46, let target = names[link.half(30 + 14)] {
+                    isLink = true
+                    tables[1010] = Data(target.utf8) + link[26..<44]
+                }
             }
             if let table = tables[1018] {
                 tables[1018] = table.prefix(12) + stride(from: 12, to: 40, by: 4).reduce(into: Data()) { $0.append(little: UInt32((Float(bitPattern: UInt32(table.word($1))) * 20).rounded())) }
@@ -205,7 +206,7 @@ enum LZFSETest {
         #expect(plist == output.info as NSDictionary, "\(output.info)")
         #else
         // Qui non si disegnano i vettori né si leggono JPEG e HEIF, e l'icona già disegnata non c'è.
-        let filter: (String) -> Bool = { line in !["JPEG", "HEIF", "macbinar", "nome da_", "nome ruotata", "nome grande", "1=85,2=220", ".svg fl=14 ", ".svg fl=1c ", ".pdf fl=", ".svg fl=114 ", "nome binario", "da_p3", "gamma"].contains { line.contains($0) } }
+        let filter: (String) -> Bool = { line in !["JPEG", "HEIF", "10240 byte", "nome da_", "nome ruotata", "nome grande", "1=85,2=220", ".svg fl=14 ", ".svg fl=1c ", ".pdf fl=", ".svg fl=114 ", "nome binario", "da_p3", "gamma"].contains { line.contains($0) } }
         #endif
         // actool toglie l'immagine universale se ogni dispositivo ha la sua. I margini dei simboli possono avere un'ultima cifra diversa.
         func rows(_ file: CarFile) -> Set<String> { Set(file.lines().filter { filter($0) && !$0.contains(" universal.png ") }) }
