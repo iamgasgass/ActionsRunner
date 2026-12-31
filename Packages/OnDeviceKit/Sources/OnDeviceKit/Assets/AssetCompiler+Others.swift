@@ -60,7 +60,7 @@ extension AssetCompiler {
             let key = tokens([(.element, CarArchive.atlasElement), (.part, CarArchive.Part.image), (.scale, UInt16(link.scale)), (.identifier, archive.identifier(for: link.name))])
             var value = Data("KLNI".utf8) + CarRendition.words([0, link.x, link.y, link.width, link.height])
             value.append(little: link.layout)
-            value.append(little: UInt16(key.count))
+            value.append(little: UInt32(key.count))
             return [(1010, value + key)]
         }
         guard !entry.layers.isEmpty else { return [] }

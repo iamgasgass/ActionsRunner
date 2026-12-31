@@ -102,14 +102,15 @@ import XCTest
             let ours = try compile(catalog, name), theirs = try bundle("xcode-\(name)", car: root.appendingPathComponent("car/\(name)/Assets.car"))
             try compareColors(catalog, ours: ours, theirs: theirs)
             for image in catalog.images {
+                // Xcode comprime questa con perdita, il motore no.
+                let tolerance = image.name == "compressa" ? 12 : 6
                 for style in [UIUserInterfaceStyle.light, .dark] {
                     print("ONDEVICE immagine \(name)/\(image.name) \(style.rawValue)")
                     for scale in [1.0, 2, 3] {
                         for direction in [UITraitEnvironmentLayoutDirection.leftToRight, .rightToLeft] {
                             let traits = UITraitCollection { $0.userInterfaceStyle = style; $0.displayScale = scale; $0.layoutDirection = direction; $0.userInterfaceIdiom = .phone }
-                            // Le immagini compresse con perdita e quelle convertite da un altro spazio di colore possono differire di poco.
                             compare("\(name)/\(image.name) \(style == .dark ? "scura" : "chiara") @\(Int(scale)) \(direction.rawValue)", UIImage(named: image.name, in: ours, compatibleWith: traits),
-                                    UIImage(named: image.name, in: theirs, compatibleWith: traits), tolerance: 6)
+                                    UIImage(named: image.name, in: theirs, compatibleWith: traits), tolerance: tolerance)
                             count += 1
                         }
                     }
@@ -117,7 +118,7 @@ import XCTest
                 // SwiftUI cerca le immagini solo nei cataloghi compilati.
                 print("ONDEVICE SwiftUI \(name)/\(image.name)")
                 let own = ImageRenderer(content: SwiftUI.Image(image.name, bundle: ours)).uiImage, xcode = ImageRenderer(content: SwiftUI.Image(image.name, bundle: theirs)).uiImage
-                compare("SwiftUI \(name)/\(image.name)", own, xcode, tolerance: 6, stretched: false)
+                compare("SwiftUI \(name)/\(image.name)", own, xcode, tolerance: tolerance, stretched: false)
             }
             for symbol in catalog.symbols {
                 for weight in [UIImage.SymbolWeight.ultraLight, .light, .regular, .semibold, .heavy, .black] {

@@ -80,11 +80,13 @@ struct CarFile {
             // Gli atlanti automatici di actool, le copie già disegnate dei simboli e quelle per iOS 10 delle foto HEIF sono solo ottimizzazioni.
             if item.header.hasPrefix("ZZZZPackedAsset") || (item.key[27] != nil && item.layout != 1017) || (item.header.contains(".heic ") && item.format != "HEIF") { continue }
             var layout = item.layout, tables = item.tables, header = item.header, isLink = false
-            if let link = tables[1010], let target = names[link.half(26 + 14)] ?? Optional("") {
+            if let link = tables[1010] {
+                // Il riquadro nell'atlante dipende da come lo si riempie; il resto no.
+                let target = names[link.half(30 + 14)] ?? "elemento \(link.half(30 + 14)) sconosciuto"
                 layout = link.half(24)
                 tables[1010] = nil
-                isLink = !target.isEmpty
-                if isLink { tables[1010] = Data(target.utf8) }
+                isLink = true
+                tables[1010] = Data(target.utf8) + link[26..<44]
             }
             if let table = tables[1018] {
                 tables[1018] = table.prefix(12) + stride(from: 12, to: 40, by: 4).reduce(into: Data()) { $0.append(little: UInt32((Float(bitPattern: UInt32(table.word($1))) * 20).rounded())) }
