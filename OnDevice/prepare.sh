@@ -35,7 +35,7 @@ fetch() {  # fetch <asset>: scarica in cache, verifica, stampa il percorso
   name=$(field assets "$1" name); sha=$(field assets "$1" sha256); file="$CACHE/$name"
   if [ ! -f "$file" ] || [ "$(shasum -a 256 "$file" | cut -d' ' -f1)" != "$sha" ]; then
     echo "scarico $name" >&2
-    curl -fsSL --retry 3 --retry-all-errors -o "$file.part" "$(field baseURL)$name" || die "download non riuscito: $name"
+    curl -fsSL --retry 10 --retry-delay 15 --retry-all-errors -o "$file.part" "$(field baseURL)$name" || die "download non riuscito: $name"
     [ "$(shasum -a 256 "$file.part" | cut -d' ' -f1)" = "$sha" ] || { rm -f "$file.part"; die "$name non corrisponde allo sha256 atteso"; }
     mv "$file.part" "$file"
   fi
