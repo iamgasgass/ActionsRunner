@@ -203,6 +203,21 @@ import FoundationNetworking
         #expect(output.files.first?.path == "Icone/cuore-pieno@2x.png")
     }
 
+    /// I valori sono quelli che dà Xcode: li confronta `AssetColorTests`, nel simulatore.
+    @Test(arguments: [
+        (#""color-space": "srgb", "components": {"red": "1", "green": "0x1", "blue": "0x01", "alpha": "0x80"}"#, [1.0 / 255, 17.0 / 255, 1.0 / 255, 128.0 / 255], false),
+        (#""color-space": "srgb", "components": {"red": "1.0", "green": ".5", "blue": "51"}"#, [1, 0.5, 0.2, 0], false),
+        (#""components": {"red": "1.000", "green": "0", "blue": "0", "alpha": "51"}"#, [1, 0, 0, 0.2], true),
+        (#""color-space": "extended-linear-srgb", "components": {"red": "1.000", "green": "0.500", "blue": "-0.200", "alpha": "0.500"}"#, [1, 0.7354, -0.4845, 0.5], false),
+        (#""color-space": "gray-gamma-22", "components": {"white": "128", "alpha": "1.000"}"#, [128.0 / 255, 128.0 / 255, 128.0 / 255, 1], false),
+    ] as [(String, [Double], Bool)])
+    func readsColorsLikeXcode(json: String, expected: [Double], isWide: Bool) throws {
+        let temp = try TempProject(["A.xcassets/C.colorset/Contents.json": #"{"colors": [{"idiom": "universal", "color": {\#(json)}}]}"#])
+        let color = try #require(AssetCatalog(temp.root.appendingPathComponent("A.xcassets"), root: temp.root).colors.first)
+        guard case .rgb(let red, let green, let blue, let alpha, let displayP3) = color.light else { Issue.record("\(color)"); return }
+        #expect(displayP3 == isWide && zip([red, green, blue, alpha], expected).allSatisfy { abs($0 - $1) < 0.0002 }, "\(color.light)")
+    }
+
     @Test func usesDarkVariantsAccentAndAlternateIcons() async throws {
         let icon = #"{"images": [{"idiom": "universal", "size": "1024x1024", "filename": "i.png"}]}"#
         let temp = try TempProject([

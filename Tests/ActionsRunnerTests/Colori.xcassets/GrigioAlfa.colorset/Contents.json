@@ -1,0 +1,18 @@
+{
+  "colors": [
+    {
+      "idiom": "universal",
+      "color": {
+        "components": {
+          "white": "0x80",
+          "alpha": "51"
+        },
+        "color-space": "gray-gamma-22"
+      }
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

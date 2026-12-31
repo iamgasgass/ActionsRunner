@@ -1,0 +1,20 @@
+{
+  "colors": [
+    {
+      "idiom": "universal",
+      "color": {
+        "components": {
+          "red": "0.002",
+          "green": "-0.300",
+          "blue": "1.500",
+          "alpha": "0.500"
+        },
+        "color-space": "extended-linear-srgb"
+      }
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

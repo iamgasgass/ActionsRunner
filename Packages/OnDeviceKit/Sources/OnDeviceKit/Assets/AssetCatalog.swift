@@ -121,17 +121,28 @@ struct AssetCatalog: Sendable {
             return reference.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) ? .system(reference) : nil
         }
         guard let parts = node["components"] else { return nil }
+        // Come `actool`, provato con `Colori.xcassets`: vale anche per la trasparenza, che se manca è zero.
         func component(_ key: String) -> Double? {
             guard let text = parts[key]?.string?.trimmingCharacters(in: .whitespaces) else { return nil }
-            if text.lowercased().hasPrefix("0x") { return Int(text.dropFirst(2), radix: 16).map { Double($0) / 255 } }
+            if text.lowercased().hasPrefix("0x") {
+                let digits = text.dropFirst(2)
+                // "0x1" è "0x11".
+                return Int(digits.count == 1 ? digits + digits : digits, radix: 16).map { Double($0) / 255 }
+            }
             // "128" è su base 255, "0.5" e "1.000" sono frazioni.
             guard let value = Double(text), value.isFinite else { return nil }
             return text.contains(".") ? value : value / 255
         }
-        let alpha = parts["alpha"]?.string.flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil } ?? 1
+        let alpha = component("alpha") ?? 0, space = node["color-space"]?.string
+        func encoded(_ value: Double) -> Double {
+            guard space == "extended-linear-srgb" else { return value }
+            let size = abs(value)
+            return (value < 0 ? -1 : 1) * (size <= 0.0031308 ? size * 12.92 : 1.055 * pow(size, 1 / 2.4) - 0.055)
+        }
         if let white = component("white") { return .rgb(red: white, green: white, blue: white, alpha: alpha, displayP3: false) }
         guard let red = component("red"), let green = component("green"), let blue = component("blue") else { return nil }
-        return .rgb(red: red, green: green, blue: blue, alpha: alpha, displayP3: node["color-space"]?.string == "display-p3")
+        // Senza uno spazio di colore vale Display P3.
+        return .rgb(red: encoded(red), green: encoded(green), blue: encoded(blue), alpha: alpha, displayP3: space == nil || space == "display-p3")
     }
 
     private mutating func addIcon(_ name: String, _ folder: URL) {

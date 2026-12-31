@@ -610,7 +610,7 @@ final class OnDeviceBuildTests: XCTestCase {
         try write("Pacchetti/Locale/Sources/Vecchio/dati/nota.txt", "da Objective-C")
         try write("Pacchetti/Locale/Sources/Locale/M.xcassets/bollo.imageset/Contents.json", #"{"images": [{"idiom": "universal", "scale": "2x", "filename": "b.png"}]}"#)
         try write("Pacchetti/Locale/Sources/Locale/M.xcassets/bollo.imageset/b.png", png(30, .red))
-        try write("Pacchetti/Locale/Sources/Locale/M.xcassets/Tono.colorset/Contents.json", #"{"colors": [{"idiom": "universal", "color": {"components": {"red": "1", "green": "0", "blue": "0", "alpha": "1"}}}]}"#)
+        try write("Pacchetti/Locale/Sources/Locale/M.xcassets/Tono.colorset/Contents.json", #"{"colors": [{"idiom": "universal", "color": {"color-space": "srgb", "components": {"red": "1.000", "green": "0", "blue": "0", "alpha": "1.000"}}}]}"#)
 
         // Preparato dalla CI: un framework statico in C++, come quelli prodotti da Rust.
         let framework = try XCTUnwrap(ProcessInfo.processInfo.environment["ONDEVICE_FRAMEWORK"])
@@ -619,7 +619,7 @@ final class OnDeviceBuildTests: XCTestCase {
         let catalog = "App/Assets.xcassets"
         try write("\(catalog)/Retro.appiconset/Contents.json", #"{"images": [{"idiom": "universal", "platform": "ios", "size": "1024x1024", "filename": "icona.png"}]}"#)
         try write("\(catalog)/Retro.appiconset/icona.png", png(1024, .systemGreen))
-        try write("\(catalog)/Tinta.colorset/Contents.json", #"{"colors": [{"idiom": "universal", "color": {"components": {"red": "1", "green": "0", "blue": "1", "alpha": "1"}}}]}"#)
+        try write("\(catalog)/Tinta.colorset/Contents.json", #"{"colors": [{"idiom": "universal", "color": {"color-space": "srgb", "components": {"red": "255", "green": "0", "blue": "255", "alpha": "255"}}}]}"#)
         try write("\(catalog)/tema.imageset/Contents.json", #"""
         {"images": [{"idiom": "universal", "scale": "2x", "filename": "l.png"},
          {"idiom": "universal", "scale": "2x", "appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "d.png"}]}
