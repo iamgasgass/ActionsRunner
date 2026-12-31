@@ -15,18 +15,15 @@ esegui() { # nome minimo argomenti…
     --output-format human-readable-text --notices --warnings --output-partial-info-plist "$out/car/$name/parziale.plist" "$@" 2>&1 | cut -c1-400
   if [ -f "$out/car/$name/Assets.car" ]; then xcrun assetutil --info "$out/car/$name/Assets.car" > "$out/car/$name/info.json"; fi
 }
-for g in base vettori colori dati atlante simboli; do esegui $g 17.0 $g.xcassets; done
-esegui base14 14.0 base.xcassets; esegui base26 26.0 base.xcassets
-for g in iconaUnica iconaScura; do
-  esegui $g 17.0 $g.xcassets --app-icon AppIcon --alternate-app-icon Altra --accent-color Accento
-  esegui ${g}Tutte 17.0 $g.xcassets --app-icon AppIcon --include-all-app-icons --accent-color Accento
-done
-esegui iconaVecchia 15.0 iconaUnica.xcassets --app-icon AppIcon
-esegui composta 17.0 Composta.icon --app-icon Composta; esegui composta26 26.0 Composta.icon --app-icon Composta
+for n in ruotata grande; do sips -s format jpeg sorgente.png --out "foto.xcassets/$n.imageset/a.jpg" > /dev/null; done
+python3 -I "$here/ruota.py" foto.xcassets/ruotata.imageset/a.jpg; sips -Z 2000 foto.xcassets/grande.imageset/a.jpg > /dev/null
+for g in dati simboli foto taglio_s9 taglio_t9 taglio_s3o taglio_t3o taglio_s3v taglio_t3v taglio_senza; do esegui $g 17.0 $g.xcassets; done
+for g in Fusioni Riempimenti Sistema SistemaChiaro Automatico SenzaFondo Gruppi Aspetti; do esegui $g 26.0 $g.icon --app-icon $g; done
 # Le frasi con cui Xcode addestra Siri a riconoscere le azioni.
-echo "== frasi"; dev="$(xcode-select -p)"
-find "$dev" -name "*standardAppShortcutNegatives*" -not -path "*/Platforms/*Simulator*" 2> /dev/null | head; find "$dev" -name "appintents*" -perm +111 -type f 2> /dev/null | head
-folder="$(find "$dev" -type d -name standardAppShortcutNegatives 2> /dev/null | head -1)"; [ -z "$folder" ] || cp -R "$(dirname "$folder")" "$out/frasi"
-tool="$(find "$dev" -name "appintentsnltrainingprocessor" -type f 2> /dev/null | head -1)"; [ -z "$tool" ] || "$tool" --help 2>&1 | head -60
-echo; (cd "$out" && mkdir -p frasi && tar cf - frasi in/sorgente.png in/base.xcassets/da_* car) | xz -9e > "$out/tutto.xz"; ls -l "$out/tutto.xz"
+echo "== frasi"; dev="$(xcode-select -p)"; mkdir -p "$out/frasi"
+tool="$(find "$dev" -name appintentsnltrainingprocessor -type f 2> /dev/null | head -1)"
+otool -L "$tool" | head -40; strings - "$tool" | grep -iE "ssu|yaml|negativ|resources" | head -60
+for base in "$dev" /System/Library/PrivateFrameworks /Library/Developer; do find "$base" \( -iname "*ssu*" -o -iname "*AppShortcut*egativ*" -o -iname "*NLTraining*" \) 2> /dev/null | head -40; done
+grep -rl "standardAppShortcutNegatives" "$dev/Toolchains" "$dev/../SharedFrameworks" 2> /dev/null | head -20 | while read -r f; do echo "contiene: $f"; [ "$(stat -f %z "$f")" -gt 3000000 ] || cp "$f" "$out/frasi/"; done
+echo; python3 -I "$here/togli.py" "$out/car"; (cd "$out" && tar cf - frasi in/foto.xcassets car) | xz -9e > "$out/tutto.xz"; ls -l "$out/tutto.xz"
 echo "INIZIO-RIFERIMENTO"; base64 -b 2000 -i "$out/tutto.xz" | sed 's/^/R:/'; echo "FINE-RIFERIMENTO"
