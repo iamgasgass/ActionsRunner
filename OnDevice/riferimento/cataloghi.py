@@ -137,8 +137,7 @@ def full(rects):
         for j, w in enumerate(("Ultralight", "Thin", "Light", "Regular", "Medium", "Semibold", "Bold", "Heavy", "Black")):
             f = (1, 1.25, 1.6)[k]; groups += f'<g id="{w}-{size}" transform="matrix({f} 0 0 {f} {515.4 + 292.25 * j} {696 + 430 * k})">{rects(3 + j)}</g>'
     return text[:at] + '<g id="Symbols">' + groups + "</g></svg>"
-one_only = lambda rects: __import__("re").sub(r'<g id="(Black|Ultralight)-S".*?</g>', "", symbol(rects), flags=16)
-for name, text in (("senzaClassi", symbol(plain)), ("curve", symbol(curve)), ("tutte", full(square)), ("sola", one_only(square)), ("vecchio", full(plain).replace("Template v.5.0", "Template v.2.0"))):
+for name, text in (("senzaClassi", symbol(plain)), ("curve", symbol(curve)), ("tutte", full(square)), ("vecchio", full(plain).replace("Template v.5.0", "Template v.2.0"))):
     contents(c + name + ".symbolset", symbols=[{**u, "filename": "a.svg"}]); save(c + name + ".symbolset/a.svg", text)
 contents(c + "coppia.symbolset", symbols=[{**u, "filename": "a.svg", "language-direction": "left-to-right"}, {**u, "filename": "b.svg", "language-direction": "right-to-left"}])
 for f in "ab": save(c + f"coppia.symbolset/{f}.svg", symbol(curve if f == "a" else plain))
@@ -163,14 +162,16 @@ def ico(name, **v):
 def lay(file="forma", **v): return {"image-name": file + (".png" if file == "foto" else ".svg"), "name": file, **v}
 ap = lambda k, a, b, t=None: {k + "-specializations": [{"value": a}, {"appearance": "dark", "value": b}] + ([{"appearance": "tinted", "value": t}] if t is not None else [])}
 modes = ("darken", "multiply", "plus-darker", "lighten", "screen", "plus-lighter", "overlay", "soft-light", "hard-light", "normal")
-ico("Fusioni", fill={"solid": tri[1]}, groups=[{"layers": [lay(**{"blend-mode": m, "name": m, "opacity": .5 + i / 100}) for i, m in enumerate(modes)]}, *[{"blend-mode": m, "layers": [lay()]} for m in modes]])
+ico("Fusioni", fill={"solid": tri[1]}, groups=[{"layers": [lay(**{"blend-mode": m, "name": m, "opacity": .5 + i / 100}) for i, m in enumerate(modes)]}, *[{"blend-mode": m, "layers": [lay()]} for m in modes[:3]]])
+ico("Fusioni2", fill={"solid": tri[1]}, groups=[{"blend-mode": m, "layers": [lay()]} for m in modes[3:7]]); ico("Fusioni3", fill={"solid": tri[1]}, groups=[{"blend-mode": m, "layers": [lay()]} for m in modes[7:]])
 ico("Riempimenti", fill={"linear-gradient": [tri[0], tri[2]], "orientation": {"start": {"x": .1, "y": .2}, "stop": {"x": .8, "y": .9}}}, groups=[{"layers": [lay(fill=f, name=n) for n, f in (("a", "automatic"), ("b", "none"), ("c", {"solid": tri[1]}), ("d", {"automatic-gradient": tri[0]}), ("e", {"linear-gradient": [tri[0], tri[1]], "orientation": {"start": {"x": .5, "y": 0}, "stop": {"x": .5, "y": 1}}}))]}])
 for name, fill in (("Sistema", {"fill": "system-dark"}), ("SistemaChiaro", {"fill": "system-light"}), ("Automatico", {"fill": "automatic"}), ("SenzaFondo", {})): ico(name, **fill, groups=[{"layers": [lay("foto")]}])
 ico("Gruppi", fill={"solid": tri[0]}, groups=[
     {"name": "uno", "layers": [lay()], "specular": False, "shadow": {"kind": "none", "opacity": 1}, "translucency": {"enabled": False, "value": .2}},
     {"name": "due", "layers": [lay()], "specular": True, "shadow": {"kind": "layer-color", "opacity": .7}, "translucency": {"enabled": True, "value": .3}, "blur-material": .6, "lighting": "individual", "opacity": .9},
     {"layers": [lay(), lay("foto", glass=True)], "lighting": "combined", "position": {"scale": .5, "translation-in-points": [100, 50]}, "shadow": {"kind": "neutral", "opacity": .4}},
-    {"hidden": True, "layers": [lay()]}, {"layers": [lay(hidden=True), lay("foto", opacity=.25, position={"scale": 2, "translation-in-points": [-5, 7.5]})]}, {"layers": [lay()], "blur-material": None}])
+    {"hidden": True, "layers": [lay()]}, {"layers": [lay(hidden=True), lay("foto", opacity=.25, position={"scale": 2, "translation-in-points": [-5, 7.5]})]}])
+ico("Gruppi2", fill={"solid": tri[0]}, groups=[{"layers": [lay()], "blur-material": None}, {"layers": [lay()], "lighting": "individual"}, {"layers": [lay()], "translucency": {"enabled": True, "value": .3}, "position": {"scale": .5, "translation-in-points": [100, 50]}}, {"layers": [lay("foto", glass=True), lay()], "blur-material": .6, "opacity": .9}])
 ico("Aspetti", **ap("fill", {"solid": tri[0]}, {"solid": tri[1]}, {"solid": tri[2]}), groups=[{
     **ap("shadow", {"kind": "neutral", "opacity": .1}, {"kind": "layer-color", "opacity": .2}, {"kind": "none", "opacity": .3}), **ap("specular", True, False), **ap("translucency", {"enabled": True, "value": .1}, {"enabled": False, "value": .2}),
     **ap("opacity", .9, .8, .7), **ap("blend-mode", "normal", "multiply"), **ap("blur-material", .1, .2),

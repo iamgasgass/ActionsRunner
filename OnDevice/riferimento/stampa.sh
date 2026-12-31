@@ -15,15 +15,12 @@ esegui() { # nome minimo argomenti…
     --output-format human-readable-text --notices --warnings --output-partial-info-plist "$out/car/$name/parziale.plist" "$@" 2>&1 | cut -c1-400
   if [ -f "$out/car/$name/Assets.car" ]; then xcrun assetutil --info "$out/car/$name/Assets.car" > "$out/car/$name/info.json"; fi
 }
-for n in ruotata grande; do sips -s format jpeg sorgente.png --out "foto.xcassets/$n.imageset/a.jpg" > /dev/null; done
-python3 -I "$here/ruota.py" foto.xcassets/ruotata.imageset/a.jpg; sips -Z 2000 foto.xcassets/grande.imageset/a.jpg > /dev/null
-for g in dati simboli foto taglio_s9 taglio_t9 taglio_s3o taglio_t3o taglio_s3v taglio_t3v taglio_senza; do esegui $g 17.0 $g.xcassets; done
-for g in Fusioni Riempimenti Sistema SistemaChiaro Automatico SenzaFondo Gruppi Aspetti; do esegui $g 26.0 $g.icon --app-icon $g; done
-# Le frasi con cui Xcode addestra Siri a riconoscere le azioni.
+esegui simboli 17.0 simboli.xcassets
+for g in Fusioni Fusioni2 Fusioni3 Gruppi Gruppi2; do esegui $g 26.0 $g.icon --app-icon $g; done
 echo "== frasi"; dev="$(xcode-select -p)"; mkdir -p "$out/frasi"
-tool="$(find "$dev" -name appintentsnltrainingprocessor -type f 2> /dev/null | head -1)"
-otool -L "$tool" | head -40; strings - "$tool" | grep -iE "ssu|yaml|negativ|resources" | head -60
-for base in "$dev" /System/Library/PrivateFrameworks /Library/Developer; do find "$base" \( -iname "*ssu*" -o -iname "*AppShortcut*egativ*" -o -iname "*NLTraining*" \) 2> /dev/null | head -40; done
-grep -rl "standardAppShortcutNegatives" "$dev/Toolchains" "$dev/../SharedFrameworks" 2> /dev/null | head -20 | while read -r f; do echo "contiene: $f"; [ "$(stat -f %z "$f")" -gt 3000000 ] || cp "$f" "$out/frasi/"; done
-echo; python3 -I "$here/togli.py" "$out/car"; (cd "$out" && tar cf - frasi in/foto.xcassets car) | xz -9e > "$out/tutto.xz"; ls -l "$out/tutto.xz"
+find "$dev/.." -name "SiriSSUKit*" -maxdepth 4 | while read -r f; do find "$f" -type f | head -60; done
+for f in "$dev"/usr/bin/ssu-cli*; do echo "$f"; ls -lR "$f" | head; "$f" --help 2>&1 | head -30; done
+find "$dev/.." -maxdepth 5 -name "*.bundle" | grep -i "ssu\|siri\|intents" | head
+bin="$(find "$dev/.." -path "*SiriSSUKit*" -name SiriSSUKit -type f | head -1)"; strings - "$bin" | grep -iE "yaml|negativ|hey|bundle|ssu:" | head -80
+echo; python3 -I "$here/togli.py" "$out/car"; (cd "$out" && tar cf - frasi car) | xz -9e > "$out/tutto.xz"; ls -l "$out/tutto.xz"
 echo "INIZIO-RIFERIMENTO"; base64 -b 2000 -i "$out/tutto.xz" | sed 's/^/R:/'; echo "FINE-RIFERIMENTO"
