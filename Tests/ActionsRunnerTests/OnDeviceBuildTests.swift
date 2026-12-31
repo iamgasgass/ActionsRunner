@@ -180,6 +180,7 @@ final class OnDeviceBuildTests: XCTestCase {
                         Text("saluto").foregroundStyle(Color("Sfondo"))
                         Text(saluto(nome: "x")).foregroundStyle(Color(.sfondo)).background(.sfondo)
                         Button("Tocchi: \\(modello.tocchi)") { modello.tocchi += 1 }
+                        Schermo()
                     }
                 }
             }
@@ -187,7 +188,34 @@ final class OnDeviceBuildTests: XCTestCase {
 
         @Nomi struct Scheda { var titolo = ""; var pagine = 0 }
 
+        /// Il colore d'accento c'è solo quando l'app è sullo schermo: iOS lo legge creando `UIApplication`, dopo l'`init` dell'app.
+        struct Schermo: View {
+            @Environment(\\.self) private var ambiente
+            var body: some View {
+                Color.clear.frame(width: 1, height: 1).task {
+                    try? await Task.sleep(for: .seconds(1))
+                    let accento = Color.accentColor.resolve(in: ambiente)
+                    let finestra = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first
+                    let tinta = (finestra?.tintColor).map { Color($0).resolve(in: ambiente) }
+                    func giusto(_ colore: Color.Resolved?) -> Bool { colore.map { $0.red > 0.95 && $0.green < 0.05 && $0.blue > 0.95 } == true }
+                    let esito = giusto(accento) && giusto(tinta) ? "TUTTO OK" : "ERRORI: accento \\(accento), finestra \\(tinta.map { "\\($0)" } ?? "assente")"
+                    try? esito.write(to: URL.documentsDirectory.appending(path: "schermo.txt"), atomically: true, encoding: .utf8)
+                    Controllo.icona()
+                }
+            }
+        }
+
         @MainActor enum Controllo {
+            /// iOS mostra un avviso, quindi la risposta può arrivare tardi o mai: la CI la riporta soltanto.
+            static func icona() {
+                func scrivi(_ testo: String) { try? testo.write(to: URL.documentsDirectory.appending(path: "icona.txt"), atomically: true, encoding: .utf8) }
+                scrivi("richiesta, consentita: \\(UIApplication.shared.supportsAlternateIcons)")
+                UIApplication.shared.setAlternateIconName("Retro") { errore in
+                    let testo = errore.map { "\\($0)" } ?? "cambiata"
+                    DispatchQueue.main.async { MainActor.assumeIsolated { scrivi("\\(testo), ora: \\(UIApplication.shared.alternateIconName ?? "principale")") } }
+                }
+            }
+
             /// Salva e rilegge un oggetto con le classi generate dal modello.
             static func dati() -> String {
                 let archivio = NSPersistentContainer(name: "Archivio")
@@ -220,8 +248,6 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(controllo("123456789") == 0xCBF4_3926 && lunghezza("ciao") == 4, "pacchetto in C e C++")
                 verifica(UIImage(named: "tema", in: .main, compatibleWith: UITraitCollection(userInterfaceStyle: .dark))?.pngData() != UIImage(named: "tema", in: .main, compatibleWith: UITraitCollection(userInterfaceStyle: .light))?.pngData(), "variante scura")
                 verifica(ImageRenderer(content: Image("stella")).uiImage?.size.width == 20 && ImageRenderer(content: Image("tema")).uiImage.map { $0.size.width > 1 } == true, "immagini di SwiftUI")
-                let accento = Color.accentColor.resolve(in: EnvironmentValues())
-                verifica(accento.red > 0.95 && accento.green < 0.05 && accento.blue > 0.95, "accento: \\(accento)")
                 verifica(Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons").map { "\\($0)" }?.contains("Retro") == true, "icona alternativa")
                 verifica(UIImage(named: "stella")?.size.width == 20, "stella")
                 verifica(UIImage(resource: .cuore).size.width == 10, "cuore")
@@ -255,18 +281,6 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(widget?.bundleIdentifier == "it.prova.demo.widget" && widget?.executableURL != nil, "widget")
                 let esito = errori.isEmpty ? "TUTTO OK" : "ERRORI: " + errori.joined(separator: ", ")
                 try? esito.write(to: URL.documentsDirectory.appending(path: "esito.txt"), atomically: true, encoding: .utf8)
-                // iOS mostra un avviso, quindi la risposta può arrivare tardi o mai: la CI la riporta soltanto.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                    UIApplication.shared.setAlternateIconName("Retro") { errore in
-                        let testo = errore.map { "\\($0)" } ?? "cambiata"
-                        try? testo.write(to: URL.documentsDirectory.appending(path: "icona.txt"), atomically: true, encoding: .utf8)
-                    }
-                    // Se l'avviso resta aperto, il nome dice se l'icona è cambiata.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                        let file = URL.documentsDirectory.appending(path: "icona.txt")
-                        if !FileManager.default.fileExists(atPath: file.path) { try? "in attesa dell'avviso, icona attuale: \\(UIApplication.shared.alternateIconName ?? "principale")".write(to: file, atomically: true, encoding: .utf8) }
-                    }
-                }
             }
         }
 
