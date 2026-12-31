@@ -143,31 +143,41 @@ jobs:
             result="$(xcrun simctl get_app_container "$device" "$id" data)/Documents/esito.txt"
             for _ in $(seq 20); do [ -s "$result" ] && break; sleep 1; done
             echo "$id: $(cat "$result" 2> /dev/null || echo "nessun esito")"
-            if [ "$id" = it.prova.demo ]; then
-              reference=$(OnDevice/riferimento/accento.sh "$RUNNER_TEMP/accento")
-              xcrun simctl install "$device" "$reference"
-              # Si misurano uno alla volta: solo un'app sta davanti.
-              measure() { # identificativo
-                xcrun simctl terminate "$device" "$1" 2> /dev/null || true
-                local documents; documents="$(xcrun simctl get_app_container "$device" "$1" data)/Documents"
-                rm -f "$documents/schermo.txt" "$documents/icona.txt"
-                xcrun simctl launch "$device" "$1" > /dev/null
-                for _ in $(seq 45); do grep -qs "^8s" "$documents/schermo.txt" && break; sleep 1; done
-                cat "$documents/schermo.txt" 2> /dev/null || echo "nessuna misura"
-                echo "icona: $(cat "$documents/icona.txt" 2> /dev/null || echo "nessuna richiesta")"
-              }
-              expected=$(measure it.prova.accento) found=$(measure it.prova.demo)
-              printf 'Xcode:  %s\nmotore: %s\n' "$expected" "$found"
-              if [ "$expected" != "$found" ]; then echo "$id: con l'app aperta il risultato non è quello di Xcode"; failed=1; fi
-              plutil -p "$folder"/Payload/*.app/Info.plist > "$RUNNER_TEMP/a.txt"; plutil -p "$reference/Info.plist" > "$RUNNER_TEMP/b.txt"
-              diff "$RUNNER_TEMP/b.txt" "$RUNNER_TEMP/a.txt" || true
-            fi
             if ! grep -qs "TUTTO OK" "$result"; then
               failed=1
               # Se si è chiusa, il rapporto dice dove.
               report=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2> /dev/null | head -1)
               if [ -n "$report" ]; then echo "$report"; head -c 12000 "$report"; echo; fi
             fi
+          done
+          exit $failed
+
+      - name: Con l'app aperta, colore d'accento e icone sono quelli di Xcode
+        if: ${{ !cancelled() }}
+        run: |
+          ipa="$RUNNER_TEMP/ondevice-output/paragone.ipa"
+          if [ ! -e "$ipa" ]; then echo "non compilata in questa prova"; exit 0; fi
+          device=$(xcrun simctl list devices booted -j | python3 -I -c 'import json,sys; print([d["udid"] for ds in json.load(sys.stdin)["devices"].values() for d in ds][0])')
+          reference=$(OnDevice/riferimento/accento.sh "$RUNNER_TEMP/accento")
+          unzip -q "$ipa" -d "$RUNNER_TEMP/paragone"
+          xcrun simctl install "$device" "$reference"
+          xcrun simctl install "$device" "$RUNNER_TEMP"/paragone/Payload/*.app
+          # Si misurano una alla volta, perché solo un'app sta davanti.
+          measure() { # identificativo, letture prima dell'avvio
+            local documents; documents="$(xcrun simctl get_app_container "$device" "$1" data)/Documents"
+            mkdir -p "$documents"; rm -f "$documents/schermo.txt" "$documents/icona.txt"
+            SIMCTL_CHILD_PRIMA="$2" xcrun simctl launch --terminate-running-process "$device" "$1" > /dev/null
+            for _ in $(seq 45); do grep -qs "^8s" "$documents/schermo.txt" && break; sleep 1; done
+            echo "$1 [$2] $(cat "$documents/schermo.txt" 2> /dev/null || echo "nessuna misura") · icona: $(cat "$documents/icona.txt" 2> /dev/null || echo "nessuna richiesta")"
+          }
+          colors() { grep -oE "(accento|tintColor|catalogo)=[^ ]+" <<< "$1" || true; }
+          failed=0
+          for before in "" colore disegno; do
+            expected=$(measure it.prova.accento "$before"); echo "$expected"
+            found=$(measure it.prova.paragone "$before"); echo "$found"
+            if [ -z "$(colors "$expected")" ] || [ "$(colors "$expected")" != "$(colors "$found")" ]; then echo "::error::colori diversi da quelli di Xcode"; failed=1; fi
+            # L'avviso di iOS può restare aperto: conta che la richiesta sia accettata.
+            if ! grep -qE "icona: (richiesta, consentita: true|cambiata)" <<< "$found"; then echo "::error::cambio di icona rifiutato"; failed=1; fi
           done
           exit $failed
 

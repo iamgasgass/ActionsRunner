@@ -688,6 +688,25 @@ final class OnDeviceBuildTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 60)
     }
 
+    /// La mini app che la CI compila anche con Xcode: aperte nel simulatore devono dare le stesse misure.
+    func testBuildsTheAppUsedForComparison() async throws {
+        _ = try OnDeviceTestSupport.layout()
+        let from = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../OnDevice/riferimento/accento").standardized
+        try FileManager.default.copyItem(at: from, to: work.appendingPathComponent("repo"))
+        let project = try String(contentsOf: from.appending(path: "project.yml"), encoding: .utf8)
+        try write("project.yml", project.replacingOccurrences(of: "it.prova.accento", with: "it.prova.paragone"))
+        for (name, color) in [("AppIcon", UIColor.red), ("Retro", .green)] {
+            try write("Assets.xcassets/\(name).appiconset/Contents.json", #"{"images": [{"idiom": "universal", "platform": "ios", "size": "1024x1024", "filename": "icona.png"}]}"#)
+            try write("Assets.xcassets/\(name).appiconset/icona.png", png(1024, color))
+        }
+        let output = try await build(.simulator, "Debug", target: "Accento")
+        if let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
+            let copy = URL(fileURLWithPath: folder).appendingPathComponent("paragone.ipa")
+            try? FileManager.default.removeItem(at: copy)
+            try FileManager.default.copyItem(at: output.ipa, to: copy)
+        }
+    }
+
     func testBuildsAnIPAForTheDevice() async throws {
         _ = try OnDeviceTestSupport.layout()
         try writeDemo()
