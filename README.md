@@ -207,7 +207,8 @@ interni e pacchetti Swift, locali o su GitHub, GitLab e Bitbucket (versione, bra
 | Elemento | Sul dispositivo |
 | --- | --- |
 | Swift, SwiftUI, UIKit, macro di Apple | sì |
-| Immagini (PNG, JPEG, PDF, SVG), colori, icone, colore d'accento, testi `.xcstrings` | sì |
+| Cataloghi di risorse: immagini (PNG, JPEG, HEIF, PDF, SVG) con tutte le varianti, colori, simboli, dati, atlanti, icone anche alternative e di Icon Composer | sì, in un `Assets.car` come quello di Xcode |
+| Colore d'accento, testi `.xcstrings` | sì |
 | Framework già compilati (`.xcframework`, `.framework`, `.a`), `OTHER_LDFLAGS` | sì, statici e dinamici |
 | Estensioni e widget | sì, compilati e inseriti nell'app |
 | Modelli Core Data (`.xcdatamodeld`), con le classi generate | sì |

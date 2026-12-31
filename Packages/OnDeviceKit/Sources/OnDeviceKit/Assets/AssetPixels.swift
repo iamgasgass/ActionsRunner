@@ -123,7 +123,7 @@ enum AssetPixels {
         private let paint: (CGContext) -> Void
 
         init(_ url: URL) throws {
-            if url.pathExtension.lowercased() == "svg" { try self.init(svg: Data(contentsOf: url), name: url.lastPathComponent); return }
+            if url.pathExtension.lowercased() == "svg" { (size, paint) = try Self.svg(Data(contentsOf: url), name: url.lastPathComponent); return }
             guard let page = CGPDFDocument(url as CFURL)?.page(at: 1) else { throw OnDeviceError("\(url.lastPathComponent) non è un PDF leggibile.") }
             let box = page.getBoxRect(.cropBox)
             size = box.size
@@ -133,20 +133,19 @@ enum AssetPixels {
             }
         }
 
-        init(svg data: Data, name: String) throws {
+        private static func svg(_ data: Data, name: String) throws -> (CGSize, (CGContext) -> Void) {
             let library = dlopen("/System/Library/PrivateFrameworks/CoreSVG.framework/CoreSVG", RTLD_LAZY)
             guard let library, let create = dlsym(library, "CGSVGDocumentCreateFromData"), let measure = dlsym(library, "CGSVGDocumentGetCanvasSize"),
                   let draw = dlsym(library, "CGContextDrawSVGDocument") else { throw OnDeviceError("gli SVG non sono supportati su questa versione di iOS.") }
             // CoreSVG restituisce un oggetto CF posseduto dal chiamante.
             guard let document = unsafeBitCast(create, to: Create.self)(data as CFData, nil)?.takeRetainedValue() else { throw OnDeviceError("\(name) non è un SVG leggibile.") }
             let canvas = unsafeBitCast(measure, to: Size.self)(document)
-            size = canvas
-            paint = { context in
+            return (canvas, { context in
                 // L'origine di un SVG è in alto a sinistra.
                 context.translateBy(x: 0, y: canvas.height)
                 context.scaleBy(x: 1, y: -1)
                 unsafeBitCast(draw, to: Draw.self)(context, document)
-            }
+            })
         }
 
         func draw(in context: CGContext) { paint(context) }
