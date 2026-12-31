@@ -1,0 +1,20 @@
+{
+  "colors": [
+    {
+      "idiom": "universal",
+      "color": {
+        "components": {
+          "red": "255",
+          "green": "128",
+          "blue": "51",
+          "alpha": "1.000"
+        },
+        "color-space": "display-p3"
+      }
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

@@ -228,7 +228,8 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(UIColor(resource: .sfondo).resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)) != UIColor.sfondo.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)), "colore scuro")
                 verifica(String(localized: "saluto") != "saluto", "testi")
                 verifica(testoRisorsa() == "dentro il pacchetto", "risorsa del pacchetto")
-                verifica(immagineDelPacchetto() == 15 && coloreDelPacchetto(), "catalogo del pacchetto")
+                verifica(immagineDelPacchetto() == 15, "immagine del pacchetto: \\(immagineDelPacchetto() ?? -1)")
+                verifica(coloreDelPacchetto(), "colore del pacchetto")
                 verifica(altreRisorse() == "[1, 2, 255] true da Objective-C", "altre risorse: \\(altreRisorse())")
                 let previsione = try? Somma(configuration: MLModelConfiguration()).prediction(x: MLMultiArray([1, 1])).y
                 verifica(previsione == 6, "Core ML: \\(previsione ?? -1)")
