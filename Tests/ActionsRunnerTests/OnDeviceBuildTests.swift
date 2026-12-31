@@ -220,7 +220,8 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(controllo("123456789") == 0xCBF4_3926 && lunghezza("ciao") == 4, "pacchetto in C e C++")
                 verifica(UIImage(named: "tema", in: .main, compatibleWith: UITraitCollection(userInterfaceStyle: .dark))?.pngData() != UIImage(named: "tema", in: .main, compatibleWith: UITraitCollection(userInterfaceStyle: .light))?.pngData(), "variante scura")
                 verifica(ImageRenderer(content: Image("stella")).uiImage?.size.width == 20 && ImageRenderer(content: Image("tema")).uiImage.map { $0.size.width > 1 } == true, "immagini di SwiftUI")
-                verifica(Color.accentColor == sfondo("Tinta"), "accento")
+                let accento = Color.accentColor.resolve(in: EnvironmentValues())
+                verifica(accento.red > 0.95 && accento.green < 0.05 && accento.blue > 0.95, "accento: \\(accento)")
                 verifica(Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons").map { "\\($0)" }?.contains("Retro") == true, "icona alternativa")
                 verifica(UIImage(named: "stella")?.size.width == 20, "stella")
                 verifica(UIImage(resource: .cuore).size.width == 10, "cuore")
@@ -259,6 +260,11 @@ final class OnDeviceBuildTests: XCTestCase {
                     UIApplication.shared.setAlternateIconName("Retro") { errore in
                         let testo = errore.map { "\\($0)" } ?? "cambiata"
                         try? testo.write(to: URL.documentsDirectory.appending(path: "icona.txt"), atomically: true, encoding: .utf8)
+                    }
+                    // Se l'avviso resta aperto, il nome dice se l'icona è cambiata.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        let file = URL.documentsDirectory.appending(path: "icona.txt")
+                        if !FileManager.default.fileExists(atPath: file.path) { try? "in attesa dell'avviso, icona attuale: \\(UIApplication.shared.alternateIconName ?? "principale")".write(to: file, atomically: true, encoding: .utf8) }
                     }
                 }
             }

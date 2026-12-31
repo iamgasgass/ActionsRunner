@@ -60,7 +60,7 @@ final class OnDeviceEngine {
 
     func model(for project: Project) -> LocalBuildModel {
         if let model = builds[project.id] { return model }
-        let model = LocalBuildModel()
+        let model = LocalBuildModel(built: BuiltAppStore(file: project.folder.appendingPathComponent("ipa.json"), folder: Self.output))
         model.restore(project.buildLog, leftover: .everything(of: project.id.uuidString, in: Self.folders))
         builds[project.id] = model
         return model
@@ -103,6 +103,7 @@ final class OnDeviceEngine {
             return
         }
         let file = model.begin(project.buildLog, header: Self.logHeader(project, target: target, configuration: configuration, sdk: sdk.installedVersion, isInLiveContainer: host.isLiveContainer))
+        model.request = (target, configuration)
         let layout = layout, folders = Self.folders
         let compilerID = Self.compilerID
         if waits { model.note("Aspetto che siano pronti i moduli di sistema…", .info) }
@@ -236,6 +237,19 @@ final class LocalBuildModel {
     /// File intermedi da togliere se la compilazione continua a non riuscire.
     private(set) var leftovers: [BuildLeftover] = []
     static let errorMark = "✖ "
+    /// Gli IPA di questo progetto, dal più recente: ci sono anche dopo la chiusura dell'app o una compilazione non riuscita.
+    private(set) var built: [BuiltApp] = []
+    @ObservationIgnored private let store: BuiltAppStore
+    @ObservationIgnored fileprivate var request = (target: "", configuration: "")
+
+    init(built store: BuiltAppStore) { self.store = store }
+
+    func url(of app: BuiltApp) -> URL { store.url(of: app) }
+    /// L'IPA si può cancellare o sostituire anche dall'app File.
+    func refreshBuilt() {
+        let apps = store.apps()
+        if apps != built { built = apps }
+    }
 
     var isRunning: Bool { state == .running }
     private(set) var isCancelling = false
@@ -260,6 +274,8 @@ final class LocalBuildModel {
 
     /// Mostra il log dell'ultima compilazione, fatta prima di chiudere l'app.
     fileprivate func restore(_ url: URL, leftover: BuildLeftover) {
+        store.recover(from: url)
+        refreshBuilt()
         guard let old = LogFile.read(url, last: 2_000) else { return }
         logURL = url
         if leftover.exists, old.lines.last?.hasSuffix(": riuscita") == false { leftovers = [leftover] }
@@ -324,6 +340,7 @@ final class LocalBuildModel {
             state = .succeeded(output)
             leftovers = []
             outcome = "riuscita"
+            store.add(output, target: request.target, configuration: request.configuration)
             note("Creato \(output.ipa.lastPathComponent)", .notice)
         case .failure(is CancellationError):
             state = .cancelled
@@ -337,6 +354,7 @@ final class LocalBuildModel {
         }
         file?.finish(outcome)
         file = nil
+        refreshBuilt()
     }
 }
 

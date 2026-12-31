@@ -170,7 +170,8 @@ l'app: il codice non lascia l'iPhone. Il motore GitHub resta com'è, i due sono 
 
 1. **Impostazioni → Motore sul dispositivo**: installa l'SDK di iOS (una volta sola).
 2. Nel progetto, **Compila sul dispositivo** → scegli app e configurazione → **Compila**.
-3. **Installa in LiveContainer**, oppure condividi l'IPA. Resta anche nell'app File, nella cartella *IPA*.
+3. **Installa in LiveContainer**, oppure **Condividi l'IPA**. L'ultimo IPA compilato resta nella stessa schermata, anche dopo
+   aver chiuso l'app, e nell'app File, nella cartella *IPA*.
 
 I moduli di sistema si preparano una volta sola, dopo l'installazione dell'SDK. In **Debug** si ricompilano solo i
 file cambiati e quelli che ne dipendono; in **Release** ogni modulo cambiato si ottimizza per intero, usando più core

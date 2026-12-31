@@ -92,6 +92,42 @@ struct FailureTests {
         #expect(LogFile.read(temp.root.appendingPathComponent("manca"), last: 1) == nil)
     }
 
+    /// L'IPA già compilato si ritrova alla riapertura, finché è proprio quello.
+    @Test func remembersTheLastIPA() throws {
+        let temp = try TempProject(["IPA/Demo.ipa": "uno", "IPA/Altra.ipa": "due"]), folder = temp.root.appendingPathComponent("IPA"), ipa = folder.appendingPathComponent("Demo.ipa")
+        let store = BuiltAppStore(file: temp.root.appendingPathComponent("ipa.json"), folder: folder), now = Date()
+        func add(_ name: String, _ version: String, age: Double) throws {
+            let url = folder.appendingPathComponent("\(name).ipa")
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: url.path)
+            store.add(BuildOutput(ipa: url, bundleIdentifier: "it.\(name)", displayName: name, version: version, app: temp.root), target: name, configuration: "Release")
+        }
+        #expect(store.apps().isEmpty)
+        try add("Demo", "1", age: 100)
+        try add("Altra", "1", age: 50)
+        #expect(store.apps().map(\.target) == ["Altra", "Demo"])
+        try add("Demo", "2", age: 10)
+        #expect(store.apps().map(\.version) == ["2", "1"] && store.apps()[0].bundleIdentifier == "it.Demo" && store.url(of: store.apps()[0]) == ipa)
+        // Sostituito da qualcun altro, poi cancellato.
+        try Data("tre".utf8).write(to: ipa)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(60)], ofItemAtPath: ipa.path)
+        #expect(store.apps().map(\.target) == ["Altra"])
+        try FileManager.default.removeItem(at: folder)
+        #expect(store.apps().isEmpty)
+    }
+
+    /// Chi aveva compilato con una versione precedente ha solo il log.
+    @Test(arguments: [("riuscita", "Demo.ipa", 1.0, true), ("non riuscita", "Demo.ipa", 1, false), ("riuscita", "Manca.ipa", 1, false), ("riuscita", "../Demo.ipa", 1, false), ("riuscita", "Demo.ipa", 4000, false)])
+    func findsTheIPAFromTheLog(outcome: String, name: String, age: Double, isFound: Bool) throws {
+        let temp = try TempProject(["IPA/Demo.ipa": "uno"]), folder = temp.root.appendingPathComponent("IPA"), url = temp.root.appendingPathComponent("log/l.txt")
+        let store = BuiltAppStore(file: temp.root.appendingPathComponent("ipa.json"), folder: folder)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: folder.appendingPathComponent("Demo.ipa").path)
+        let log = try LogFile(url, header: ["ActionsRunner"])
+        log.write(.stage(.package)); log.write("Creato \(name)"); log.finish(outcome)
+        store.recover(from: url)
+        #expect(store.apps().map(\.fileName) == (isFound ? ["Demo.ipa"] : []))
+        #expect(!isFound || store.apps()[0].target == "Demo" && store.apps()[0].bundleIdentifier == nil)
+    }
+
     /// Prima il log si fermava a 5.000 righe: mancava proprio la fine.
     @Test func neverLosesTheEnd() {
         var lines: [Int] = [], omitted = 0

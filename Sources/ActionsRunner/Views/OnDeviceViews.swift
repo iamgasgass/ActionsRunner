@@ -25,6 +25,7 @@ struct LocalBuildView: View {
     /// Aumenta a ogni lettura del progetto, per aggiornare ciò che ne dipende.
     @State private var revision = 0
     @AppStorage("ondevice.configuration") private var configuration = "Debug"
+    @Environment(\.scenePhase) private var phase
 
     private struct Removal { let items: [BuildLeftover]; let thenBuilds: Bool }
 
@@ -49,7 +50,7 @@ struct LocalBuildView: View {
                         .disabled(model.isRunning)
                 }
                 if model.state != .idle { progress(model) }
-                if case .succeeded(let output) = model.state { result(output) }
+                if !model.isRunning, let app = delivery(model) { result(app, model) }
                 if !model.log.isEmpty { log(model) }
                 if !model.isRunning, !model.leftovers.isEmpty { leftovers(model) }
                 if !model.diagnostics.isEmpty { problems(model.diagnostics) }
@@ -67,7 +68,11 @@ struct LocalBuildView: View {
         .task(id: configuration) { await load() }
         // Solo provando si scopre che uno script o un'azione qui non si possono creare.
         .onChange(of: model.isRunning) { _, isRunning in if !isRunning { revision += 1 } }
-        .onAppear { engine.sdk.refresh() }
+        .onAppear {
+            engine.sdk.refresh()
+            model.refreshBuilt()
+        }
+        .onChange(of: phase) { _, phase in if phase == .active { model.refreshBuilt() } }
         .alert("Installa in LiveContainer", isPresented: Binding(get: { installer.paste != nil }, set: { if !$0 { installer.paste = nil } })) {
             Button("Copia e torna a LiveContainer") { installer.copyAndReturn() }
             Button("Annulla", role: .cancel) {}
@@ -206,16 +211,26 @@ struct LocalBuildView: View {
         }
     }
 
-    private func result(_ output: BuildOutput) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            GlassSectionHeading(title: output.displayName, subtitle: "Versione \(output.version)", symbol: "app.badge.checkmark")
-            GlassDetailRow(title: "File", value: "\(output.ipa.lastPathComponent) · \(Format.bytes(AppPaths.fileSize(output.ipa)))", symbol: "doc.zipper")
-            Button { installer.install(output.ipa) } label: { Label("Installa in LiveContainer", systemImage: "square.stack.3d.down.right") }
+    /// L'IPA da consegnare: quello dell'app scelta, anche se è di una compilazione precedente.
+    private func delivery(_ model: LocalBuildModel) -> BuiltApp? {
+        if case .succeeded(let output) = model.state, let app = model.built.first(where: { $0.fileName == output.ipa.lastPathComponent }) { return app }
+        return target.isEmpty ? model.built.first : model.built.first { $0.target == target }
+    }
+
+    private func result(_ app: BuiltApp, _ model: LocalBuildModel) -> some View {
+        let ipa = model.url(of: app)
+        var isNew = false
+        if case .succeeded(let output) = model.state { isNew = output.ipa.lastPathComponent == app.fileName }
+        return VStack(alignment: .leading, spacing: 14) {
+            GlassSectionHeading(title: isNew ? app.displayName : "Ultimo IPA compilato", subtitle: [isNew ? nil : app.displayName, app.version.map { "Versione \($0)" }].compactMap { $0 }.joined(separator: " · "), symbol: "app.badge.checkmark")
+            GlassDetailRow(title: "File", value: "\(app.fileName) · \(Format.bytes(app.size))", symbol: "doc.zipper")
+            GlassDetailRow(title: "Compilato", value: [app.date.formatted(date: .abbreviated, time: .shortened), app.configuration].compactMap { $0 }.joined(separator: " · "), symbol: "clock")
+            Button { installer.install(ipa) } label: { Label("Installa in LiveContainer", systemImage: "square.stack.3d.down.right") }
                 .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-            ShareLink(item: output.ipa) { Label("Condividi l'IPA", systemImage: "square.and.arrow.up") }
+            ShareLink(item: ipa) { Label("Condividi l'IPA", systemImage: "square.and.arrow.up") }
                 .buttonStyle(LiquidGlassButtonStyle())
-            if !engine.host.isLiveContainer {
-                Button { installer.launch(output.bundleIdentifier) } label: { Label("Avvia in LiveContainer", systemImage: "play.fill") }
+            if !engine.host.isLiveContainer, let identifier = app.bundleIdentifier {
+                Button { installer.launch(identifier) } label: { Label("Avvia in LiveContainer", systemImage: "play.fill") }
                     .buttonStyle(LiquidGlassButtonStyle())
             }
             if let message = installer.message {
