@@ -98,7 +98,7 @@ private func packages(macro: String = "struct Raddoppia {}") throws -> [PackageB
         let link = BuildArgs.linkMacro(objects: ["/M.o"], output: "/M.macro", frameworks: ["Foundation"], libraries: ["z"], env: env)
         #expect(link.contains("-dylib") && link.contains("dynamic_lookup") && link.contains("17.0") && link.contains("-lz"))
         // Un iPhone chiude l'app a chi salta in una pagina che ha anche dei dati.
-        #expect(link.joined(separator: " ").contains("-rename_section __TEXT __text __CODE __text -rename_section __TEXT __stubs __CODE __stubs"))
+        #expect(link.joined(separator: " ").contains("-sectalign __TEXT __text 4000") && link.first { $0.hasSuffix(".o") }?.hasSuffix("/odk-separa.o") == true)
     }
 }
 

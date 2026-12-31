@@ -4,6 +4,7 @@
 
 #include <fcntl.h>
 #include <stdarg.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 
 void *odrun_save_globals(void);
@@ -17,6 +18,8 @@ extern char **environ;
 #define ENVIRONMENT environ
 #endif
 
+#include "own.inc"
+
 enum { MAX_STEPS = 64 };
 
 struct Fork {
@@ -25,7 +28,8 @@ struct Fork {
     uint8_t *stack;
     size_t size;
     void *globals;
-    char **environment;
+    /// Quello di chi l'ha chiesta, e dove rimetterlo.
+    char **environment, ***place;
     sigset_t signals;
     int error;
     /// Ciò che la copia ha fatto ai file, in ordine: da -1 significa che lo ha chiuso.
@@ -51,12 +55,12 @@ static void forget_fork(Thread *thread) {
     Fork *fork = thread->fork;
     if (!fork) return;
     thread->fork = NULL;
-    ENVIRONMENT = fork->environment;
+    *fork->place = fork->environment;
     odrun_restore_globals(fork->globals, false);
     free(fork->stack); free(fork->folder); free(fork);
 }
 
-static int run_fork(void) {
+static int start_fork(char ***place) {
     Thread *thread = pthread_getspecific(thread_key);
     CPU *c = thread ? thread->current : NULL;
     if (!c || thread->fork || !atomic_load(&has_starters) || c->floor < c->x[SP] || c->floor - c->x[SP] > 64 << 20) { errno = ENOSYS; return -1; }
@@ -65,7 +69,7 @@ static int run_fork(void) {
     fork->size = c->floor - c->x[SP];
     fork->stack = malloc(fork->size + 1);
     if (!fork->stack) { free(fork); return -1; }
-    fork->cpu = c; fork->saved = *c; fork->error = errno; fork->environment = ENVIRONMENT;
+    fork->cpu = c; fork->saved = *c; fork->error = errno; fork->place = place; fork->environment = *place;
     memcpy(fork->stack, (void *)c->x[SP], fork->size);
     pthread_sigmask(SIG_SETMASK, NULL, &fork->signals);
     // Gli altri thread possono cambiare le variabili nel frattempo: rimetterle com'erano cancellerebbe il loro lavoro.
@@ -73,6 +77,10 @@ static int run_fork(void) {
     thread->fork = fork;
     return 0;
 }
+
+/// Una macro usa ciò che ha il compilatore; un programma ha il suo.
+static int run_fork(void) { return start_fork(&ENVIRONMENT); }
+static int own_fork(void) { return start_fork(own_place_of_environment()); }
 
 /// Dopo ogni funzione vera chiamata dalla copia. Quando ha finito, tutto torna al momento di `fork`: restituisce da dove proseguire.
 static uint64_t rewind_fork(CPU *c) {
@@ -201,7 +209,7 @@ static int run_execve(const char *program, char *const *arguments, char *const *
         }
     // Due scambiati tra loro: si passa da una copia.
     int extra[3] = {-1, -1, -1};
-    for (int i = 0; i < 3 && !code; i++) if (!done[i]) { extra[i] = dup(files[i]); if (extra[i] < 0) code = errno; }
+    for (int i = 0; i < 3 && !code; i++) if (!done[i]) { extra[i] = dup(fork->place == &own_environment ? own_file(files[i]) : files[i]); if (extra[i] < 0) code = errno; }
     for (int i = 0; i < 3 && !code; i++) if (!done[i]) code = starters.actions_dup2(&actions, extra[i], i);
     if (!code && fork->folder) code = starters.actions_chdir(&actions, fork->folder);
     int number = 0;
@@ -213,6 +221,47 @@ static int run_execve(const char *program, char *const *arguments, char *const *
     return 0;
 }
 static int run_execvp(const char *program, char *const *arguments) { return current_fork() ? run_execve(program, arguments, ENVIRONMENT) : starters.execvp(program, arguments); }
+
+// Le stesse, per un programma: ingresso, uscite e variabili sono i suoi anche mentre ne lavora un altro.
+
+static int own_real(int file) { Fork *fork = current_fork(); return own_file(fork ? real_file(fork, file) : file); }
+static ssize_t own_write(int file, const void *bytes, size_t count) { return write(own_real(file), bytes, count); }
+static ssize_t own_writev(int file, const struct iovec *parts, int count) { return writev(own_real(file), parts, count); }
+static ssize_t own_read(int file, void *bytes, size_t count) { return read(own_real(file), bytes, count); }
+static ssize_t own_readv(int file, const struct iovec *parts, int count) { return readv(own_real(file), parts, count); }
+static int own_dup(int file) { return dup(own_real(file)); }
+static int own_dup2(int from, int to) {
+    if (current_fork()) return run_dup2(from, to);
+    if (from == to) return run_dup2(from, to);
+    int result = dup2(own_file(from), to);
+    // Da qui in poi la sua uscita è un'altra. Per chi scrive con le funzioni del sistema vale quella dell'app, appena cambiata.
+    if (result >= 0 && to >= 0 && to < 3 && atomic_load(&own_files[to]) >= 0) dup2(to, atomic_load(&own_files[to]));
+    return result;
+}
+static int own_fcntl(int file, int command, ...) {
+    va_list list;
+    va_start(list, command);
+    void *value = va_arg(list, void *);
+    va_end(list);
+    return current_fork() && command == F_SETFD ? 0 : fcntl(own_real(file), command, value);
+}
+static int own_execvp(const char *program, char *const *arguments) {
+    char **mine = *own_place_of_environment();
+    if (current_fork()) return run_execve(program, arguments, mine);
+    // Chi lo avvia ne fa subito una copia.
+    ENVIRONMENT = mine;
+    return starters.execvp(program, arguments);
+}
+
+void *odrun_own_function(const char *name) {
+    static const struct { const char *name; void *function; } all[] = {
+        {"_getenv", own_getenv}, {"_setenv", own_setenv}, {"_unsetenv", own_unsetenv}, {"_putenv", own_putenv}, {"__NSGetEnviron", own_place_of_environment},
+        {"_write", own_write}, {"_writev", own_writev}, {"_read", own_read}, {"_readv", own_readv}, {"_dup", own_dup}, {"_dup2", own_dup2}, {"_fcntl", own_fcntl}, {"_environ", &own_environment},
+    }, starting[] = {{"_fork", own_fork}, {"_vfork", own_fork}, {"_execvp", own_execvp}, {"_execv", own_execvp}};
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) if (!strcmp(all[i].name, name)) return all[i].function;
+    for (size_t i = 0; atomic_load(&has_starters) && i < sizeof starting / sizeof *starting; i++) if (!strcmp(starting[i].name, name)) return starting[i].function;
+    return NULL;
+}
 
 void *odrun_fork_function(const char *name) {
     static const struct { const char *name; void *function; } all[] = {

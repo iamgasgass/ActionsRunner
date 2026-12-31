@@ -193,13 +193,35 @@ public enum BuildArgs {
     }
 
     /// Il codice non divide le sue pagine con i dati: per eseguirlo l'app le copre con le proprie, che sono firmate (`odrun_cover`).
-    static let ownPagesForCode = ["__text", "__stubs", "__stub_helper", "__objc_stubs"].flatMap { ["-rename_section", "__TEXT", $0, "__CODE", $0] } + ["-segprot", "__CODE", "rx", "rx"]
+    /// Il linker mette i dati nell'ordine in cui li incontra: per primo un oggetto con quattro byte allineati a una pagina. Spostare il codice in un altro
+    /// segmento sembrerebbe più semplice, ma `__unwind_info` resterebbe con zero al posto di ogni funzione: nessuna eccezione e nessun panic risalirebbe.
+    static func ownPagesForCode() -> [String] {
+        ["-sectalign", "__TEXT", "__text", "4000", "-sectalign", "__TEXT", "__init_offsets", "4000", separator()]
+    }
+
+    private static func separator() -> String {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("odk-separa.o")
+        // Quella dei file temporanei è una cartella che il sistema può svuotare.
+        if (try? Data(contentsOf: file)) != separatorObject { try? separatorObject.write(to: file, options: .atomic) }
+        return file.path
+    }
+    /// Questo, tradotto per arm64 senza dire per quale sistema:
+    ///
+    ///     .section __TEXT,__separa,regular,no_dead_strip
+    ///     .p2align 14
+    ///     _odk_separa: .long 0
+    static let separatorObject = Data(base64Encoded:
+            "z/rt/gwAAAEAAAAAAQAAAAMAAABQAQAAACAAAAAAAAAZAAAA6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAcAEAAAAAAAAEAAAAAAAAAAcAAAAHAAAAAgAAAAAAAABfX3RleHQAAA" +
+            "AAAAAAAAAAX19URVhUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwAQAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAF9fc2VwYXJhAAAAAAAAAABfX1RFWFQAAAAAAAAAAAAAAAAAAAAAAAAE" +
+            "AAAAAAAAAHABAAAOAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAgAAABgAAAB4AQAAAwAAAKgBAAAgAAAACwAAAFAAAAAAAAAAAwAAAAMAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABMAAAAOAQAAAAAAAAAAAAANAAAADgIAAAAAAAAAAAAAAQAAAA4CAAAAAAAAAAAAAABfb2RrX3NlcGFyYQBsdG1wMQBsdG1wMAAA" +
+            "AAAAAAAA")!
 
     /// La libreria di una macro. La mette in memoria l'app e non il sistema: i simboli si cercano allora, senza dire dove stanno.
     static func linkMacro(objects: [String], output: String, isProgram: Bool = false, frameworks: [String], libraries: [String], env: BuildEnvironment) -> [String] {
         let env = env.host
         return (isProgram ? [] : ["-dylib", "-install_name", "@rpath/macro.dylib"]) + ["-arch", "arm64", "-platform_version", env.linkPlatform, env.minOS, env.sdkVersion, "-syslibroot", env.sdk, "-L\(env.sdk)/usr/lib/swift",
-                "-undefined", "dynamic_lookup"] + ownPagesForCode
+                "-undefined", "dynamic_lookup"] + ownPagesForCode()
             + objects + frameworks.flatMap { ["-framework", $0] } + libraries.map { "-l\($0)" } + ["-lSystem", env.clangRuntime, "-fixup_chains", "-o", output]
     }
 

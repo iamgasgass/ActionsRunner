@@ -12,9 +12,11 @@ struct RecipeRunner {
     var copy: URL { work.appendingPathComponent("progetto", isDirectory: true) }
 
     static func canRun(_ recipe: BinaryRecipe?) -> Bool { recipe?.usesRust == true && RustRuntime.isAvailable }
-    /// Per ricordare che non è riuscita: se cambiano i sorgenti si riprova.
+    /// Da cambiare quando i programmi intermedi vanno rifatti, o quando il motore sa fare cose nuove: ciò che non era riuscito si riprova.
+    private static let engine = "2"
+    /// Per ricordare che non è riuscita: se cambiano i sorgenti o il motore si riprova.
     static let keyPrefix = "ricetta:"
-    static func key(_ recipe: BinaryRecipe, in root: URL) -> String { "\(keyPrefix)\(recipe.script):\(fingerprint(recipe, in: root))" }
+    static func key(_ recipe: BinaryRecipe, in root: URL) -> String { "\(keyPrefix)\(recipe.script):\(engine):\(fingerprint(recipe, in: root))" }
 
     /// Cambia quando cambiano lo script o i pacchetti in Rust: le cartelle con un `Cargo.toml`, con tutto ciò che contengono.
     static func fingerprint(_ recipe: BinaryRecipe, in root: URL) -> String {
@@ -38,6 +40,9 @@ struct RecipeRunner {
         let copy = copy, temporary = work.appendingPathComponent("tmp", isDirectory: true), fm = FileManager.default
         try? fm.removeItem(at: temporary)
         try fm.createDirectory(at: temporary, withIntermediateDirectories: true)
+        // Ciò che ha collegato una versione diversa del motore cargo lo riuserebbe senza accorgersene.
+        let stamp = work.appendingPathComponent("motore")
+        if (try? String(contentsOf: stamp, encoding: .utf8)) != Self.engine { try? fm.removeItem(at: copy); try Self.engine.write(to: stamp, atomically: true, encoding: .utf8) }
         try sync(to: copy)
         let expected = copy.appendingPathComponent(path)
         // Quello vecchio non deve passare per nuovo.

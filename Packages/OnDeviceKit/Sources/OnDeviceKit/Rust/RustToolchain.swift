@@ -178,7 +178,6 @@ final class RustToolchain: @unchecked Sendable {
             if end.result != 0 {
                 let output = reader.finish(), messages = messages.finish()
                 if Task.isCancelled { throw CancellationError() }
-                if let problem = ProgramRunner.problem { onLine("error: " + problem); ProgramRunner.problem = nil }
                 return Outcome(code: end.status & 0x7F == 0 ? end.status >> 8 & 0xFF : 128 + end.status & 0x7F, output: output, messages: messages)
             }
             if Task.isCancelled { table.stop() }
@@ -233,7 +232,7 @@ final class RustToolchain: @unchecked Sendable {
             if let ready = images[key] { return UnsafeMutableRawPointer(ready) }
             guard odrun_is_available() else { throw OnDeviceError("Le macro procedurali si eseguono solo su un processore arm64.") }
             var message = [CChar](repeating: 0, count: 256)
-            let image = data.withUnsafeBytes { odrun_load($0.baseAddress, data.count, { symbol, _ in symbol.flatMap { ProgramSymbols.address(of: $0) } }, nil, &message) }
+            let image = data.withUnsafeBytes { odrun_load($0.baseAddress, data.count, { symbol, _ in symbol.flatMap { ProgramSymbols.address(of: $0, isMacro: true) } }, nil, &message) }
             guard let image else { throw OnDeviceError(message.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }) }
             if let problem = MacroHost.problem(odrun_initialize(image)) { throw OnDeviceError(problem) }
             images[key] = image
