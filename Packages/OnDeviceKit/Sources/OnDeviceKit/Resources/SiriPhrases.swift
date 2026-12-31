@@ -64,7 +64,7 @@ struct SiriPhrases {
             let value = line.dropFirst().trimmingCharacters(in: .whitespaces)
             guard value.count > 1, let quote = value.first, quote == value.last, quote == "\"" || quote == "'" else { return value }
             let inner = String(value.dropFirst().dropLast())
-            return quote == "'" ? inner.replacingOccurrences(of: "''", with: "'") : inner.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+            return quote == "'" ? inner.replacingOccurrences(of: "''", with: "'") : (try? JSONDecoder().decode(String.self, from: Data(value.utf8))) ?? inner
         }
         return items.isEmpty ? nil : items
     }

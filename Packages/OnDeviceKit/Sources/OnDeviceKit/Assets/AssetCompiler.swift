@@ -89,7 +89,10 @@ struct AssetCompiler {
         let present = Set(icons.map(\.name)).union(layered.keys), main = options.icon.flatMap { name in present.contains(name) ? name : nil }
         var sizes: [String] = []
         if let main {
-            do { sizes = try looseIcons(main, icon: icons.first { $0.name == main }, document: layered[main], into: &output) } catch { output.warnings.append("Icona \(main): \(OnDeviceError.describe(error))") }
+            do { sizes = try looseIcons(main, icon: icons.first { $0.name == main }, document: layered[main], into: &output) } catch {
+                let text = "Icona \(main): \(OnDeviceError.describe(error))"
+                if !output.warnings.contains(text) { output.warnings.append(text) }
+            }
         }
         let locales = images.flatMap(\.variants).compactMap(\.traits.locale)
         output.info = info(main: main, sizes: sizes, alternates: present.subtracting(main.map { [$0] } ?? []))

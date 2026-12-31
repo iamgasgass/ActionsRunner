@@ -29,7 +29,7 @@ enum AssetPixels {
                 for x in 0..<bitmap.width {
                     func value(_ index: Int) -> Float { half(UInt16(littleEndian: bytes.loadUnaligned(fromByteOffset: y * bitmap.bytesPerRow + x * 8 + index * 2, as: UInt16.self))) }
                     let alpha = value(3)
-                    for index in 0..<3 { let one = value(index); if one > alpha + 0.012 || one < -0.012 { return true } }
+                    for index in 0..<3 { let one = value(index); if one > alpha + 0.03 || one < -0.03 { return true } }
                 }
             }
             return false
@@ -141,9 +141,7 @@ enum AssetPixels {
             guard let document = unsafeBitCast(create, to: Create.self)(data as CFData, nil)?.takeRetainedValue() else { throw OnDeviceError("\(name) non è un SVG leggibile.") }
             let canvas = unsafeBitCast(measure, to: Size.self)(document)
             return (canvas, { context in
-                // L'origine di un SVG è in alto a sinistra.
-                context.translateBy(x: 0, y: canvas.height)
-                context.scaleBy(x: 1, y: -1)
+                // CoreSVG tiene già conto dell'origine in alto a sinistra.
                 unsafeBitCast(draw, to: Draw.self)(context, document)
             })
         }

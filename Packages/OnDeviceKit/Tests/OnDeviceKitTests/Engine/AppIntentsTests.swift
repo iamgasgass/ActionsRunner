@@ -87,7 +87,7 @@ import Testing
     /// Le frasi per Siri: ogni variante con i valori dei parametri e i saluti.
     @Test func writesPhrasesForSiri() throws {
         let temp = try TempDir()
-        for (kind, text) in ["prefix": "- hey Siri\n- Siri\n", "standardAppShortcutNegatives": "- '${+applicationName}'\n- open {the }${+applicationName}\n"] {
+        for (kind, text) in ["prefix": "- \"\\u0068ey Siri\"\n- Siri\n", "standardAppShortcutNegatives": "- '${+applicationName}'\n- open {the }${+applicationName}\n"] {
             let folder = temp.url.appendingPathComponent(kind)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try Data(text.utf8).write(to: folder.appendingPathComponent("en.yaml"))

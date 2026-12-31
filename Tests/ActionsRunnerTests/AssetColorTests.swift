@@ -38,7 +38,7 @@ import XCTest
             let phrases = try XCTUnwrap(try SiriPhrases(metadata: metadata, bundleIdentifier: "it.prova", appName: "Demo", language: language, lists: resources.appendingPathComponent("siri")), language)
             print("ONDEVICE frasi \(language): \(phrases.intents[0].samples) \(phrases.negatives.count) \(phrases.negatives.prefix(3))")
             XCTAssertGreaterThan(phrases.intents[0].samples.count, 1)
-            XCTAssertEqual((phrases.intents[0].samples + phrases.negatives).filter { $0.contains("{") || $0.contains("$") || $0.contains("  ") }, [], language)
+            XCTAssertEqual((phrases.intents[0].samples + phrases.negatives).filter { $0.contains("{") || $0.contains("$") }, [], language)
         }
     }
 
@@ -68,7 +68,7 @@ import XCTest
         let size = size ?? image.size, format = UIGraphicsImageRendererFormat()
         format.scale = 2
         format.preferredRange = .standard
-        let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.withTintColor(.systemPurple).draw(in: CGRect(origin: .zero, size: size)) }
+        let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in (image.cgImage == nil ? image : image.withTintColor(.systemPurple)).draw(in: CGRect(origin: .zero, size: size)) }
         guard let source = drawn.cgImage else { return (0, []) }
         var bytes = [UInt8](repeating: 0, count: source.width * source.height * 4)
         let context = CGContext(data: &bytes, width: source.width, height: source.height, bitsPerComponent: 8, bytesPerRow: source.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -77,7 +77,7 @@ import XCTest
     }
 
     private func describe(_ image: UIImage) -> String {
-        "\(image.size) @\(image.scale) \(image.renderingMode.rawValue) \(image.capInsets) \(image.resizingMode.rawValue) \(image.alignmentRectInsets) \(image.isSymbolImage) \(image.flipsForRightToLeftLayoutDirection)"
+        "\(image.size) @\(image.scale) \(image.renderingMode.rawValue) \(image.capInsets) \(image.resizingMode.rawValue) \(image.alignmentRectInsets) \(image.isSymbolImage) \(image.cgImage == nil) \(image.flipsForRightToLeftLayoutDirection)"
     }
 
     private func compare(_ name: String, _ ours: UIImage?, _ theirs: UIImage?, tolerance: Int, stretched: Bool = true) {

@@ -96,7 +96,9 @@ struct CarFile {
             if isBitmap { header = header.replacingOccurrences(of: #" cs\d$"#, with: "", options: .regularExpression) }
             if layout == 1012 || layout == 1004 { continue }
             let metadata = tables.sorted { $0.key < $1.key }.map { "\($0.key):\(text($0.value, type: $0.key, renamed))" }.joined(separator: " ")
-            let body = isBitmap || isLink ? "pixel" : content(item.body, renamed)
+            // actool riscrive PDF, JPEG e HEIF, noi li teniamo com'erano: che si vedano uguali lo controlla AssetColorTests.
+            let isFile = ["PDF ", "JPEG", "HEIF"].contains(item.format)
+            let body = isBitmap || isLink ? "pixel" : isFile ? "file" : content(item.body, renamed)
             if alias[item.name] != nil { header = "" }
             out.append("\(renamed(item.name)) \(item.key.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")) \(header) \(isBitmap ? "pixel" : item.format) \(item.width)x\(item.height) l\(layout) \(metadata) | \(body)")
         }
