@@ -68,7 +68,7 @@ import XCTest
         let size = size ?? image.size, format = UIGraphicsImageRendererFormat()
         format.scale = 2
         format.preferredRange = .standard
-        let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in (image.cgImage == nil ? image : image.withTintColor(.systemPurple)).draw(in: CGRect(origin: .zero, size: size)) }
+        let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
         guard let source = drawn.cgImage else { return (0, []) }
         var bytes = [UInt8](repeating: 0, count: source.width * source.height * 4)
         let context = CGContext(data: &bytes, width: source.width, height: source.height, bitsPerComponent: 8, bytesPerRow: source.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -83,6 +83,7 @@ import XCTest
     private func compare(_ name: String, _ ours: UIImage?, _ theirs: UIImage?, tolerance: Int, stretched: Bool = true) {
         guard let ours, let theirs else { XCTAssertTrue(ours == nil && theirs == nil, "\(name): nostra \(ours == nil ? "assente" : "presente")"); return }
         XCTAssertEqual(describe(ours), describe(theirs), name)
+        print("ONDEVICE confronto \(name) \(describe(ours))")
         for size in stretched ? [nil, CGSize(width: 150, height: 130)] : [nil] {
             let a = pixels(ours, size), b = pixels(theirs, size)
             guard a.bytes.count == b.bytes.count, a.width == b.width else { XCTFail("\(name): \(a.width) e \(b.width) pixel"); continue }
@@ -102,6 +103,7 @@ import XCTest
             try compareColors(catalog, ours: ours, theirs: theirs)
             for image in catalog.images {
                 for style in [UIUserInterfaceStyle.light, .dark] {
+                    print("ONDEVICE immagine \(name)/\(image.name) \(style.rawValue)")
                     for scale in [1.0, 2, 3] {
                         for direction in [UITraitEnvironmentLayoutDirection.leftToRight, .rightToLeft] {
                             let traits = UITraitCollection { $0.userInterfaceStyle = style; $0.displayScale = scale; $0.layoutDirection = direction; $0.userInterfaceIdiom = .phone }
@@ -113,6 +115,7 @@ import XCTest
                     }
                 }
                 // SwiftUI cerca le immagini solo nei cataloghi compilati.
+                print("ONDEVICE SwiftUI \(name)/\(image.name)")
                 let own = ImageRenderer(content: SwiftUI.Image(image.name, bundle: ours)).uiImage, xcode = ImageRenderer(content: SwiftUI.Image(image.name, bundle: theirs)).uiImage
                 compare("SwiftUI \(name)/\(image.name)", own, xcode, tolerance: 6, stretched: false)
             }
