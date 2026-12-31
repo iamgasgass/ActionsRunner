@@ -132,7 +132,8 @@ final class StoryboardCompiler {
         builder.connections.append(builder.outlet("view", builder.objects["-1"]!, made))
         if let rows = builder.rows {
             builder.add(top: rows)
-            builder.connections.append(builder.outlet("staticDataSource", builder.objects["-1"]!, rows))
+            // Per primo, come Xcode: appena la tabella riceve la sua origine dei dati ne chiede sezioni e titoli.
+            builder.connections.insert(builder.outlet("staticDataSource", builder.objects["-1"]!, rows), at: 0)
         }
         scene.externals = builder.externals.map { ($0.name, $0.id) }
         return try builder.write()

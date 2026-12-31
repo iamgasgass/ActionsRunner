@@ -15,7 +15,7 @@ on:
         options: [Release, Debug]
         default: Release
       prova:
-        description: "Una prova sola del simulatore, senza creare l'IPA (OnDeviceBuildTests/…)"
+        description: "Solo queste prove del simulatore, separate da spazi, senza creare l'IPA (OnDeviceBuildTests/…)"
         type: string
         default: ""
 

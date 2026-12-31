@@ -101,6 +101,12 @@ struct NibReader {
     }
 
     /// Per ogni `.nib` di una schermata, gli oggetti che riceve dallo storyboard.
+    /// I collegamenti tra oggetti, nell'ordine in cui UIKit li fa.
+    func outlets() -> [String] {
+        guard let root = object(0, "UINibConnectionsKey") else { return [] }
+        return items(root).compactMap { object($0, "UILabel").flatMap(text) }
+    }
+
     func externals() -> [String: [String: String]] {
         Dictionary(classes.indices.compactMap { index in
             guard let name = object(index, "UINibName").flatMap(text), let table = object(index, "UIExternalObjectsTableForViewLoading") else { return nil }
@@ -213,6 +219,15 @@ struct InterfaceSamples {
             }
         }
         #expect(compared > (version.isEmpty ? 50 : 0))
+    }
+
+    /// Collegata dopo la tabella, l'origine delle sezioni fisse ne perde i titoli.
+    @Test func fixedSectionsAreConnectedFirst() throws {
+        let samples = try InterfaceSamples.shared.get(), source = "in/CelleFisse.storyboard", file = "aa1-vc-aaa-view-aa1-tv-aaa.nib"
+        let mine = try InterfaceCompiler(try #require(samples.files[source]), module: "App", isLocalized: false, minOS: "17.0").storyboard().first { $0.name == file }
+        let theirs = try NibReader(try #require(samples.compiled(source, "")[file])).outlets()
+        #expect(theirs.first == "staticDataSource")
+        #expect(try NibReader(try #require(mine).data).outlets().first == theirs.first)
     }
 
     @Test func filesGoWhereXcodePutsThem() throws {

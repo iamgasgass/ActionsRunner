@@ -93,8 +93,20 @@ jobs:
           found = [(r, d["udid"]) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone")]
           print(max(found)[1])')
           xcrun simctl boot "$device" || true
-          xcodebuild test -project "$PROJECT" -scheme "$SCHEME" -destination "id=$device" ${PROVA:+"-only-testing:ActionsRunnerTests/$PROVA"} \
-            -resultBundlePath build/test.xcresult -test-timeouts-enabled YES -default-test-execution-time-allowance 1200 CODE_SIGN_IDENTITY=- | tee build/test.log | grep --line-buffered -E "error:|warning: |ONDEVICE|Test Case|Executed|\*\*"
+          allowance=1200; if [ -n "$PROVA" ]; then allowance=600; fi
+          only=(); for name in $PROVA; do only+=("-only-testing:ActionsRunnerTests/$name"); done
+          touch build/test.log
+          # Se per quattro minuti non arriva niente, dice dove sono fermi i thread dell'app.
+          (for shot in 1 2 3; do
+            while [ $(( $(date +%s) - $(stat -f %m build/test.log) )) -lt 240 ]; do sleep 20; done
+            echo "== ferma, fotografia $shot"
+            pid=$(pgrep -n -x ActionsRunner) && sample "$pid" 2 -mayDie -file "build/fermo-$shot.txt" > /dev/null 2>&1 && head -c 60000 "build/fermo-$shot.txt" | cut -c1-220
+            sleep 240
+          done) &
+          watcher=$!
+          trap 'kill $watcher 2> /dev/null || true' EXIT
+          xcodebuild test -project "$PROJECT" -scheme "$SCHEME" -destination "id=$device" ${only[@]+"${only[@]}"} \
+            -resultBundlePath build/test.xcresult -test-timeouts-enabled YES -default-test-execution-time-allowance "$allowance" CODE_SIGN_IDENTITY=- | tee build/test.log | grep --line-buffered -E "error:|warning: |ONDEVICE|Test Case|Executed|\*\*"
 
       - if: ${{ !inputs.prova }}
         name: L'IPA per dispositivo si può firmare e aprire in LiveContainer
@@ -125,6 +137,8 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: log-test
-          path: build/test.log
+          path: |
+            build/test.log
+            build/fermo-*.txt
           if-no-files-found: ignore
           retention-days: 7

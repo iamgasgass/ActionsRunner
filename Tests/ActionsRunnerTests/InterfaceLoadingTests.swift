@@ -54,9 +54,18 @@ import XCTest
     private func compare(_ name: String, _ mine: [String], _ theirs: [String]) {
         XCTAssertFalse(theirs.isEmpty, name)
         // La descrizione di un colore può contenere il suo indirizzo in memoria, che cambia ogni volta.
-        func plain(_ text: String) -> String { text.replacingOccurrences(of: "0x[0-9a-f]+", with: "0x", options: .regularExpression) }
+        func plain(_ text: String) -> String { Self.rounded(text.replacingOccurrences(of: "0x[0-9a-f]+", with: "0x", options: .regularExpression)) }
         for (a, b) in zip(mine, theirs) where plain(a) != plain(b) { XCTFail("\(name) · nostra: \(a) · Xcode: \(b)") }
         XCTAssertEqual(mine.count, theirs.count, name)
+    }
+
+    /// Le conversioni di ColorSync da altri spazi di colore, ricalcolate qui, differiscono dalla quarta cifra: molto meno di quanto si veda.
+    private static func rounded(_ text: String) -> String {
+        guard text.contains("ColorSpace") else { return text }
+        return text.split(separator: " ", omittingEmptySubsequences: false).map { word in
+            guard let point = word.firstIndex(of: "."), word.distance(from: point, to: word.endIndex) > 4, let number = Double(word) else { return String(word) }
+            return String(format: "%.3f", number)
+        }.joined(separator: " ")
     }
 
     func testUIKitReadsOurInterfaces() throws {
@@ -97,7 +106,7 @@ import XCTest
         XCTAssertGreaterThan(sources.count, 20)
         var refused: [String] = []
         for source in sources {
-            let name = String(source.dropFirst(3).dropLast(11)), folder = "\(name)/\(name).storyboardc/"
+            let name = (String(source.dropLast(11)) as NSString).lastPathComponent, folder = "\(name)/\(name).storyboardc/"
             print("ONDEVICE storyboard \(name)")
             let theirs = Dictionary(uniqueKeysWithValues: files.filter { $0.key.hasPrefix(folder) }.map { (String($0.key.dropFirst(folder.count)), $0.value) })
             let mine = Dictionary(uniqueKeysWithValues: try InterfaceCompiler(try XCTUnwrap(files[source]), module: "App", isLocalized: false, minOS: "17.0").storyboard().map { ($0.name, $0.data) })
@@ -105,7 +114,9 @@ import XCTest
             func reason(_ body: () throws -> Void) -> String? { odk_catch { do { try body() } catch { failure = error } } }
             let theirProblem = reason { wanted = try screens(name, theirs) }, myProblem = reason { ours = try screens(name, mine) }
             if let failure { throw failure }
-            XCTAssertEqual(myProblem, theirProblem, name)
+            // Il messaggio contiene la cartella, che ha un nome a caso.
+            func plain(_ text: String?) -> String? { text?.replacingOccurrences(of: "[0-9A-F-]{36}", with: "", options: .regularExpression) }
+            XCTAssertEqual(plain(myProblem), plain(theirProblem), name)
             if let theirProblem {
                 // Alcuni esempi servono solo a confrontare i file: UIKit non apre nemmeno quelli creati da Xcode.
                 print("ONDEVICE storyboard \(name): UIKit rifiuta anche quello di Xcode (\(theirProblem))")
