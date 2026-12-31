@@ -212,9 +212,20 @@ static void mark_distances(odrun_image *image) {
                 // Né codice, né memoria che parte vuota, né testo.
                 bool skips = list[i].flags & 0x80000400 || kind == 1 || kind == 2 || kind == 0xC || kind == 0x12;
                 for (int e = 0; e < 4; e++) skips |= !strncmp(list[i].name, exact[e], 16);
-                if (skips || list[i].address & 3) continue;
+                if (skips) continue;
                 uint8_t *place = at(image, list[i].address, list[i].size);
                 if (!place) return;
+                // Nei nomi dei tipi una distanza può cominciare a qualunque byte: la annuncia un 7 o un 9 quando porta a una funzione.
+                for (uint64_t b = 1; b + 4 <= list[i].size; b++) {
+                    if (place[b - 1] != 7 && place[b - 1] != 9) continue;
+                    int32_t distance;
+                    memcpy(&distance, place + b, 4);
+                    uint64_t offset = (uint64_t)(place + b + distance - zone->start);
+                    if (offset >= zone->size || offset & 3 || !(zone->starts[offset / 32] >> offset / 4 % 8 & 1)) continue;
+                    distance += 2;
+                    memcpy(place + b, &distance, 4);
+                }
+                if (list[i].address & 3) continue;
                 for (uint8_t *end = place + (list[i].size & ~(uint64_t)3); place < end; place += 4) {
                     int32_t distance = *(int32_t *)place;
                     uint64_t offset = (uint64_t)(place + distance - zone->start);

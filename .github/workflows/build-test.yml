@@ -56,15 +56,19 @@ jobs:
           ONDEVICE_ALONE=1 swift test --package-path Packages/OnDeviceKit --skip-build --filter ProcessTableTests || code=$?
           exit "${code:-0}"
 
+      # Anche se quelle prima hanno trovato un problema: sono indipendenti.
       - name: Prepara il motore sul dispositivo
+        if: ${{ !cancelled() }}
         run: |
           command -v zstd > /dev/null || brew install zstd
           OnDevice/prepare.sh ios iossim
 
       - name: Genera il progetto Xcode
+        if: ${{ !cancelled() }}
         run: xcodegen generate --spec project.yml
 
       - name: Prepara gli SDK per le prove
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/sdks/SDK"
           ln -s "$(xcrun --sdk iphonesimulator --show-sdk-path)" "$RUNNER_TEMP/sdks/SDK/iphonesimulator"
@@ -75,6 +79,7 @@ jobs:
           OnDevice/make-test-framework.sh "$RUNNER_TEMP"
 
       - name: Test dell'app nel simulatore, con il compilatore vero
+        if: ${{ !cancelled() }}
         env:
           TEST_RUNNER_ONDEVICE_SDKS: ${{ runner.temp }}/sdks
           TEST_RUNNER_ONDEVICE_SDK_ZIP: ${{ runner.temp }}/sdk.zip
