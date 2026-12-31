@@ -1,3 +1,6 @@
+#ifndef __APPLE__
+#define _GNU_SOURCE
+#endif
 #include "OnDeviceRun.h"
 #include <string.h>
 
@@ -87,6 +90,7 @@ struct Thread {
     Root *root;
     uint64_t count;
     int generation;       // Il programma per cui lavora.
+    uint64_t fault;       // Dove è successo l'ultimo errore.
     Fork *fork;           // Il programma crede di essere la copia che ha chiesto con `fork`.
 };
 
@@ -614,19 +618,29 @@ OP(v_rax1) { V(d) = (u128)(half(V(n), true) ^ shifted(half(V(m), true), 3, 63, t
 
 // MARK: Fine
 
+/// Aggiunge il nome della funzione, se si conosce: è ciò che serve per capire un errore visto da lontano.
+static void add_place(char *text, size_t size, uint64_t address, const char *word) {
+    char name[100];
+    size_t length = strlen(text);
+    if (address && odrun_name((const void *)address, name, sizeof name)) snprintf(text + length, size - length, "%s%s", word, name);
+}
+
 static void check_stop(void) { stop(ODRUN_CANCELLED, 0, ""); }
 OP(first) { Handler next = decode(c, op); __attribute__((musttail)) return next(c, op); }
 
 OP(breakpoint) {
-    char text[64];
-    snprintf(text, sizeof text, "il programma si è fermato con un errore (brk %d)", op->i);
+    char text[256];
+    snprintf(text, sizeof text, "il programma si è fermato con un errore (brk %d", op->i);
     c->pc = here(c, op);
+    add_place(text, sizeof text, c->pc, ", in ");
+    strncat(text, ")", sizeof text - strlen(text) - 1);
     stop(ODRUN_TRAPPED, 0, text);
 }
 OP(unknown) {
-    char text[96];
+    char text[256];
     snprintf(text, sizeof text, "un'istruzione che l'app non sa eseguire (%08x)", (unsigned)op->i);
     c->pc = here(c, op);
+    add_place(text, sizeof text, c->pc, ", in ");
     stop(ODRUN_TRAPPED, 0, text);
 }
 
@@ -635,6 +649,7 @@ OP(unknown) {
 #include "fork.inc"
 
 #else
+#include <unistd.h>
 
 bool odrun_is_available(void) { return false; }
 bool odrun_has_exceptions(void) { return false; }
@@ -661,4 +676,8 @@ bool odrun_finish(void) { return true; }
 void *odrun_missing(const char *name) { (void)name; return NULL; }
 void odrun_set_starters(const odrun_starters *starters) { (void)starters; }
 void *odrun_fork_function(const char *name) { (void)name; return NULL; }
+void *odrun_own_function(const char *name) { (void)name; return NULL; }
+void odrun_begin_own(void) {}
+void odrun_end_own(void) {}
+void odrun_say(const char *text) { if (write(2, text, strlen(text)) < 0) return; }
 #endif

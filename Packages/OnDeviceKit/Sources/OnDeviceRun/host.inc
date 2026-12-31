@@ -30,7 +30,7 @@ static Thread *this_thread(void) {
         thread->next = atomic_load(&odrun_threads);
         while (!atomic_compare_exchange_weak(&odrun_threads, &thread->next, thread)) {}
     }
-    thread->current = NULL; thread->root = NULL; thread->count = 0; thread->landing = 0; thread->fork = NULL;
+    thread->current = NULL; thread->root = NULL; thread->count = 0; thread->landing = 0; thread->fault = 0; thread->fork = NULL;
 #ifdef __APPLE__
     thread->high = (uint64_t)pthread_get_stackaddr_np(pthread_self());
     thread->low = thread->high - pthread_get_stacksize_np(pthread_self());
@@ -79,7 +79,22 @@ static void enter(CPU *c, ucontext_t *u) {
     REGISTER_PC(u) = (uint64_t)odrun_enter;
 }
 
-static _Noreturn void bad_access(void) { stop(ODRUN_TRAPPED, 0, "il programma ha letto o scritto dove non poteva"); }
+/// Dove si è fermato: la funzione del sistema, se era lì, e quella del programma che l'ha chiamata.
+static _Noreturn void stop_here(const char *why) {
+    char text[256];
+    Thread *thread = pthread_getspecific(thread_key);
+    CPU *c = thread ? thread->current : NULL;
+    snprintf(text, sizeof text, "%s", why);
+    if (c) {
+        Dl_info place, own;
+        bool is_system = thread->fault && dladdr((void *)thread->fault, &place) && dladdr((void *)odrun_enter, &own) && place.dli_fbase != own.dli_fbase;
+        if (is_system && place.dli_sname) snprintf(text + strlen(text), sizeof text - strlen(text), ", in %.80s", place.dli_sname);
+        add_place(text, sizeof text, c->x[30] - 4, is_system ? ", chiamata da " : ", dopo ");
+        thread->fault = 0;
+    }
+    stop(ODRUN_TRAPPED, 0, text);
+}
+static _Noreturn void bad_access(void) { stop_here("il programma ha letto o scritto dove non poteva"); }
 static _Noreturn void unavailable(uint64_t address) {
     char text[256];
     snprintf(text, sizeof text, "usa %s, che su questo dispositivo non c'è", missing_names[(address - (uint64_t)missing) / MISSING_STEP]);
@@ -103,7 +118,7 @@ void *odrun_missing(const char *name) {
     return result;
 }
 
-static _Noreturn void trapped(void) { stop(ODRUN_TRAPPED, 0, "il programma si è fermato con un errore"); }
+static _Noreturn void trapped(void) { stop_here("il programma si è fermato con un errore"); }
 static _Atomic uint64_t risky;
 static volatile uint64_t risky_from;
 uint64_t odrun_risky(void) { return atomic_load(&risky); }
@@ -173,7 +188,7 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         REGISTER_SP(u) &= ~(uint64_t)15;
         if (address) { REGISTER(u, 0) = address; REGISTER_PC(u) = (uint64_t)unavailable; errno = saved; return; }
     }
-    if (thread && thread->current) { REGISTER_PC(u) = (uint64_t)(number == SIGSEGV || number == SIGBUS ? bad_access : trapped); errno = saved; return; }
+    if (thread && thread->current) { thread->fault = pc; REGISTER_PC(u) = (uint64_t)(number == SIGSEGV || number == SIGBUS ? bad_access : trapped); errno = saved; return; }
     odrun_record(number, info, context);
     struct sigaction *next = &old[number];
     if (next->sa_flags & SA_SIGINFO) { next->sa_sigaction(number, info, context); return; }
@@ -207,14 +222,14 @@ void odrun_remove_unwinding(const void *start) {
 
 #ifdef __APPLE__
 /// Il sistema chiede a chi appartiene un indirizzo che non conosce. Quando è il punto da cui ripartire, e non quello di una chiamata
-/// (che si cerca un byte prima), si ricorda.
+/// (che si cerca un byte prima), si ricorda. Può essere disallineato: vedi `mark_landings`.
 static int find_unwinding(uintptr_t address, odrun_unwinding *tables) {
     for (int i = 0; i < MAX_CODES; i++) {
         uintptr_t start = atomic_load(&unwindings[i].start);
         if (!start || address < start || address >= unwindings[i].end) continue;
         *tables = unwindings[i].tables;
         Thread *thread = pthread_getspecific(thread_key);
-        if (thread && !(address & 3)) thread->landing = address;
+        if (thread && !(address & 1)) thread->landing = address & ~(uintptr_t)3;
         return 1;
     }
     return 0;

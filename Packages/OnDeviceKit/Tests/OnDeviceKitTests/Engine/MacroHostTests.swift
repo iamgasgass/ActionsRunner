@@ -53,7 +53,7 @@ extension InsideTheApp { @Suite(.serialized) struct MacroHostTests {
     /// Collegata come fa l'app, con il codice in pagine sue, e come fa Xcode, con il codice accanto ai dati.
     @Test(arguments: [true, false]) func runsMacrosTheSystemWouldRefuse(ownPages: Bool) throws {
         let work = try makeScratchDirectory(), developer = try run("xcode-select", "-p"), root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let host = "\(developer)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host", key = "0123456789abcdef012\(ownPages ? 3 : 4)", folder = work.appendingPathComponent(key)
+        let host = "\(developer)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host", key = "\(ownPages ? 1 : 2)123456789abcdef0123", folder = work.appendingPathComponent(key)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let gate = work.appendingPathComponent("gate.dylib").path, library = folder.appendingPathComponent("Prove.macro").path, plugin = work.appendingPathComponent("SwiftCompilerPlugin.swift")
         try SwiftSyntaxPackage.compilerPlugin.write(to: plugin, atomically: true, encoding: .utf8)
