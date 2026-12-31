@@ -212,66 +212,15 @@ static void mark_distances(odrun_image *image) {
                 // Né codice, né memoria che parte vuota, né testo.
                 bool skips = list[i].flags & 0x80000400 || kind == 1 || kind == 2 || kind == 0xC || kind == 0x12;
                 for (int e = 0; e < 4; e++) skips |= !strncmp(list[i].name, exact[e], 16);
-                if (skips) continue;
+                if (skips || list[i].address & 3) continue;
                 uint8_t *place = at(image, list[i].address, list[i].size);
                 if (!place) return;
-                // Nei nomi dei tipi una distanza può cominciare a qualunque byte: la annuncia un 7 o un 9 quando porta a una funzione.
-                for (uint64_t b = 1; b + 4 <= list[i].size; b++) {
-                    if (place[b - 1] != 7 && place[b - 1] != 9) continue;
-                    int32_t distance;
-                    memcpy(&distance, place + b, 4);
-                    uint64_t offset = (uint64_t)(place + b + distance - zone->start);
-                    if (offset >= zone->size || offset & 3 || !(zone->starts[offset / 32] >> offset / 4 % 8 & 1)) continue;
-                    distance += 2;
-                    memcpy(place + b, &distance, 4);
-                }
-                if (list[i].address & 3) continue;
                 for (uint8_t *end = place + (list[i].size & ~(uint64_t)3); place < end; place += 4) {
                     int32_t distance = *(int32_t *)place;
                     uint64_t offset = (uint64_t)(place + distance - zone->start);
                     if (offset < zone->size && !(offset & 3) && zone->starts[offset / 32] >> offset / 4 % 8 & 1) *(int32_t *)place = distance + 2;
                 }
             }
-        }
-    }
-}
-
-/// Un'eccezione riparte da un punto in mezzo a una funzione, e a saltarci è il sistema: se la pagina non si può coprire anche quel punto va
-/// disallineato. Sta scritto, come distanza dall'inizio della funzione, in una tabella che `__unwind_info` associa a ogni funzione. È un multiplo
-/// di quattro, quindi i due bit più bassi sono liberi, e nel primo byte del numero: la sua lunghezza non cambia.
-static void mark_landings(odrun_image *image) {
-    size_t size, tablesSize;
-    const uint8_t *info = odrun_section(image, "__unwind_info", &size);
-    uint8_t *tables = odrun_section(image, "__gcc_except_tab", &tablesSize);
-    if (!info || !tables || size < 28 || image->failed) return;
-    uint32_t head[7];
-    memcpy(head, info, sizeof head);
-    uint64_t index = head[5], count = head[6];
-    if (count < 2 || index > size || count > (size - index) / 12) return;
-    // Il primo e l'ultimo indice dicono dove comincia e dove finisce l'elenco: funzione e tabella, a partire dall'inizio del file.
-    uint32_t low, high;
-    memcpy(&low, info + index + 8, 4);
-    memcpy(&high, info + index + (count - 1) * 12 + 8, 4);
-    if (low > high || high > size) return;
-    for (; low + 8 <= high; low += 8) {
-        uint32_t pair[2];
-        memcpy(pair, info + low, 8);
-        if (pair[0] >= image->length || pair[1] >= image->length) continue;
-        uint8_t *function = image->memory + pair[0], *next = image->memory + pair[1], *end = tables + tablesSize;
-        if (next < tables || next + 4 > end || *next++ != 0xFF) continue;
-        if (*next++ != 0xFF) unsignedNumber((const uint8_t **)&next, end);
-        if (next >= end) continue;
-        uint8_t format = *next++;
-        uint64_t length = unsignedNumber((const uint8_t **)&next, end);
-        if ((format != 1 && format != 3) || length > (uint64_t)(end - next)) continue;
-        for (end = next + length; next < end;) {
-            if (format == 1) { unsignedNumber((const uint8_t **)&next, end); unsignedNumber((const uint8_t **)&next, end); } else { if (end - next < 13) break; next += 8; }
-            uint8_t *place = next;
-            uint32_t fixed = 0;
-            if (format == 3) { memcpy(&fixed, next, 4); next += 4; }
-            uint64_t landing = format == 1 ? unsignedNumber((const uint8_t **)&next, end) : fixed;
-            if (landing && !(landing & 3) && landing < (uint64_t)(image->memory + image->length - function) && callable(image, function + landing) != function + landing) *place |= 2;
-            unsignedNumber((const uint8_t **)&next, end);
         }
     }
 }
@@ -611,7 +560,7 @@ odrun_image *odrun_load(const void *data, size_t size, odrun_resolver resolver, 
     }
     if (!image->failed) variables(image);
     // Prima si può eseguire, poi si dichiara: il sistema può chiamarne subito delle funzioni.
-    if (!image->failed) { mark_distances(image); mark_landings(image); }
+    if (!image->failed) mark_distances(image);
     if (!image->failed) add_code(image);
     if (!image->failed) {
         size_t dwarf, compact;
@@ -797,28 +746,6 @@ bool odrun_contains(const odrun_image *image, const void *address, void **base) 
     return true;
 }
 
-/// Il simbolo più vicino, tra quelli del programma in corso.
-bool odrun_name(const void *address, char *name, size_t size) {
-    odrun_image *image = atomic_load(&active);
-    for (int l = 0; image && l <= image->libraryCount; l++) {
-        odrun_image *each = l < image->libraryCount ? image->libraries[l] : image;
-        void *base;
-        if (!odrun_contains(each, address, &base)) continue;
-        uint64_t place = (uint64_t)((int64_t)(uintptr_t)address - each->slide), best = 0;
-        const char *found = NULL;
-        for (uint32_t i = 0; i < each->symbolCount; i++) {
-            const Symbol *symbol = &each->symbols[i];
-            if (symbol->type & 0xE0 || (symbol->type & 0x0E) != 0x0E || symbol->name >= each->namesSize || symbol->value > place || symbol->value < best) continue;
-            const char *text = each->names + symbol->name;
-            if (*text) { best = symbol->value; found = text; }
-        }
-        // Senza nomi resta la posizione nel file.
-        if (found) snprintf(name, size, "%s", found); else snprintf(name, size, "0x%llx", (unsigned long long)place);
-        return true;
-    }
-    return false;
-}
-
 static void release(odrun_image *image) {
     release_code(image);
     odrun_remove_unwinding(image->memory);
@@ -868,7 +795,6 @@ odrun_result odrun_initialize(odrun_image *image) { (void)image; return odrun_ca
 bool odrun_is_permanent(const odrun_image *image) { (void)image; return false; }
 bool odrun_attach(odrun_image *image, odrun_image *library) { (void)image; (void)library; return false; }
 bool odrun_contains(const odrun_image *image, const void *address, void **base) { (void)image; (void)address; (void)base; return false; }
-bool odrun_name(const void *address, char *name, size_t size) { (void)address; (void)name; (void)size; return false; }
 odrun_result odrun_run(odrun_image *image, int argc, char **argv, char **environment, bool (*is_cancelled)(void *), void *context) {
     (void)image; (void)argc; (void)argv; (void)environment; (void)is_cancelled; (void)context;
     return odrun_call(NULL, NULL, 0);

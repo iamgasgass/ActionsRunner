@@ -17,8 +17,7 @@ final class ProcessTable: @unchecked Sendable {
 
     /// Come si esegue un programma.
     struct Program: Sendable {
-        /// Vero se può avviarne altri. Il compilatore C e il linker non lo fanno, e non leggono nemmeno l'ambiente: quello dell'app resta com'è, perché
-        /// chi li ha avviati intanto prosegue e lo legge.
+        /// Vero se può avviarne altri. Il compilatore C e il linker non lo fanno.
         var startsOthers: Bool
         /// Restituisce il codice di uscita. `isCancelled` va chiesto ogni tanto.
         var run: @Sendable (Launch, _ isCancelled: @escaping @Sendable () -> Bool) -> Int32
@@ -40,7 +39,7 @@ final class ProcessTable: @unchecked Sendable {
     }
 
     /// Ciò che un programma cambia per tutta l'app.
-    private struct Context { let files: [Int32], folder: String, environment: [String: String]? }
+    private struct Context { let files: [Int32], folder: String, environment: [String: String] }
 
     private let condition = NSCondition()
     private var entries: [Int32: Entry] = [:], stack: [Entry] = [], last: Int32 = 1_000_000, isStopped = false
@@ -56,18 +55,15 @@ final class ProcessTable: @unchecked Sendable {
     func spawn(_ launch: Launch, files: [Int32]) -> Int32 {
         guard let program = find(launch) else { return -ENOENT }
         if let folder = launch.folder, !ProjectPaths.isDirectory(URL(fileURLWithPath: folder)) { return -ENOENT }
+        // Un programma vero non eredita le altre: qui se le trova aperte, ma nessuno gliene dice il numero.
+        let copies = files.map { $0 < 0 ? -1 : fcntl($0, F_DUPFD_CLOEXEC, 3) }
+        guard zip(files, copies).allSatisfy({ $0 < 0 || $1 >= 0 }) else { copies.filter { $0 >= 0 }.forEach { close($0) }; return -EMFILE }
         condition.lock()
         defer { condition.unlock() }
-        // Tra quelli in corso, solo il più recente che può avviarne altri sta davvero lavorando.
-        let parent = stack.lastIndex { $0.program.startsOthers }
-        // Se ne ha già avviato uno, i numeri da 0 a 2 adesso sono dell'altro: i suoi sono stati messi da parte.
-        let own = parent.flatMap { $0 + 1 < stack.count ? stack[$0 + 1].saved?.files : nil }
-        // Un programma vero non eredita le altre: qui se le trova aperte, ma nessuno gliene dice il numero.
-        let copies = files.map { file in file < 0 ? -1 : fcntl(file < 3 ? own?[Int(file)] ?? file : file, F_DUPFD_CLOEXEC, 3) }
-        guard zip(files, copies).allSatisfy({ $0 < 0 || $1 >= 0 }) else { copies.filter { $0 >= 0 }.forEach { close($0) }; return -EMFILE }
         guard !isStopped else { copies.filter { $0 >= 0 }.forEach { close($0) }; return -EAGAIN }
         last += 1
-        let entry = Entry(last, launch, program, parent: parent.map { stack[$0] }, files: copies)
+        // Tra quelli in corso, solo il più recente che può avviarne altri sta davvero lavorando.
+        let entry = Entry(last, launch, program, parent: stack.last { $0.program.startsOthers }, files: copies)
         entries[last] = entry
         let thread = Thread { [self] in
             Self.listenToSignals()
@@ -180,7 +176,7 @@ final class ProcessTable: @unchecked Sendable {
     private func enter(_ entry: Entry) {
         fflush(nil)
         let fm = FileManager.default
-        entry.saved = Context(files: (0...2).map { fcntl(Int32($0), F_DUPFD_CLOEXEC, 3) }, folder: fm.currentDirectoryPath, environment: entry.program.startsOthers ? ProcessInfo.processInfo.environment : nil)
+        entry.saved = Context(files: (0...2).map { fcntl(Int32($0), F_DUPFD_CLOEXEC, 3) }, folder: fm.currentDirectoryPath, environment: ProcessInfo.processInfo.environment)
         BuildLog.note("uscite dell'app \(entry.saved!.files)")
         for (index, file) in entry.files.enumerated() {
             if file >= 0 { dup2(file, Int32(index)); close(file) } else {
@@ -192,7 +188,7 @@ final class ProcessTable: @unchecked Sendable {
         entry.files = []
         BuildLog.note("uscite del programma")
         if let folder = entry.launch.folder { _ = fm.changeCurrentDirectoryPath(folder) }
-        if entry.saved!.environment != nil { Self.set(entry.launch.environment) }
+        Self.set(entry.launch.environment)
     }
 
     private func restore(_ entry: Entry) {
@@ -202,7 +198,7 @@ final class ProcessTable: @unchecked Sendable {
         fflush(nil)
         for (index, file) in saved.files.enumerated() where file >= 0 { dup2(file, Int32(index)); close(file) }
         _ = FileManager.default.changeCurrentDirectoryPath(saved.folder)
-        if let environment = saved.environment { Self.set(environment) }
+        Self.set(saved.environment)
     }
 
     /// Le variabili con cui è partita l'app.

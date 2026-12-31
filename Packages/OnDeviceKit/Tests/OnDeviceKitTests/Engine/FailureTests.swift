@@ -48,21 +48,6 @@ struct FailureTests {
         let panic = CargoLog()
         _ = shown("  --- stderr\n  thread 'main' panicked at build.rs:3:5:\n  manca il file dei dati\n  note: run with `RUST_BACKTRACE=1`", panic)
         #expect(panic.reason == "thread 'main' panicked at build.rs:3:5:\nmanca il file dei dati", "\(panic.reason ?? "-")")
-        // Fermato a metà, senza un messaggio: mai una riga qualunque di ciò che stava scrivendo.
-        let silent = CargoLog(), seen = shown("""
-        warning: aws-lc-sys@0.43.0: Compilation of 'c11.c' succeeded - Ok(["/private/x"]).
-        error: failed to run custom build command for `aws-lc-sys v0.43.0`
-
-        Caused by:
-          process didn't exit successfully: `/a/build-script-main` (exit status: 134)
-          --- stdout
-          cargo:rerun-if-env-changed=CC
-          CC = None
-        """, silent)
-        #expect(silent.reason == "il build script si è fermato all'improvviso senza dire perché" && !seen.contains { $0.contains("succeeded") || $0.contains("CC = None") }, "\(seen)")
-        let stopped = CargoLog()
-        _ = shown("  process didn't exit successfully: `/a/b` (exit status: 134)\n  --- stderr\n  error: build_script_main: il programma ha letto o scritto dove non poteva, in getenv", stopped)
-        #expect(stopped.reason == "error: build_script_main: il programma ha letto o scritto dove non poteva, in getenv")
         let broken = CargoLog()
         _ = shown("error[E0463]: can't find crate for `std`", broken)
         #expect(broken.isStandardDamaged && CargoLog().reason == nil)

@@ -30,9 +30,7 @@ import Testing
         box.table = ProcessTable { launch in
             switch launch.program {
             case "cc": return .init(startsOthers: false) { launch, _ in
-                Self.say("cc \(launch.arguments.dropFirst().joined(separator: ",")) in \(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).lastPathComponent) \(launch.environment["K"] ?? "-");")
-                // Chi lo ha avviato può leggere il suo ambiente anche adesso.
-                box.note(ProcessInfo.processInfo.environment["K"] ?? "-")
+                Self.say("cc \(launch.arguments.dropFirst().joined(separator: ",")) in \(URL(fileURLWithPath: FileManager.default.currentDirectoryPath).lastPathComponent) \(ProcessInfo.processInfo.environment["K"] ?? "-");")
                 return 3
             }
             case "script": return .init(startsOthers: true) { _, _ in
@@ -49,7 +47,7 @@ import Testing
         }
         let result = Self.output(box.table, ["script"], folder: one, environment: ["K": "v"])
         #expect(result.code == 0 && result.text == "prima uno v;dopo uno v;")
-        #expect(box.notes == ["v", "3 cc a,b in due -;"])
+        #expect(box.notes == ["3 cc a,b in due -;"])
         #expect(FileManager.default.currentDirectoryPath == place && ProcessInfo.processInfo.environment["K"] == nil && !box.table.isBusy)
         #expect(Self.output(box.table, ["manca"]).code == -ENOENT && Self.output(box.table, ["cc"], folder: "/non/esiste").code == -ENOENT)
         #expect(box.table.wait(5, options: 0).result == -ECHILD)
@@ -78,28 +76,6 @@ import Testing
         #expect(Self.output(box.table, ["script"]).code == 0)
         let notes = box.notes
         #expect(notes.count == 10 && stride(from: 0, to: 10, by: 2).allSatisfy { notes[$0].dropFirst() == notes[$0 + 1].dropFirst() })
-    }
-
-    /// Chi ne avvia un secondo mentre lavora il primo gli dà le proprie uscite, non quelle del primo.
-    @Test func laterChildrenInheritFromTheirParent() throws {
-        let box = Box()
-        box.table = ProcessTable { launch in
-            switch launch.program {
-            case "lento": .init(startsOthers: false) { _, _ in box.note("lento"); while !box.notes.contains("avanti") { usleep(1_000) }; Self.say("lento;"); return 0 }
-            case "eco": .init(startsOthers: false) { _, _ in Self.say("eco;"); Self.say("errore;", to: 2); return 0 }
-            default: .init(startsOthers: true) { _, _ in
-                let (read, write) = Self.pipes(), first = box.table.spawn(Launch(program: "lento", arguments: [], environment: [:]), files: [-1, write, write])
-                close(write)
-                while !box.notes.contains("lento") { usleep(1_000) }
-                let second = box.table.spawn(Launch(program: "eco", arguments: [], environment: [:]), files: [0, 1, 2])
-                box.note("avanti")
-                let text = Self.readAll(read)
-                return box.table.wait(first, options: 0).status == 0 && box.table.wait(second, options: 0).status == 0 && text == "lento;" ? 0 : 1
-            }
-            }
-        }
-        let result = Self.output(box.table, ["script"])
-        #expect(result.code == 0 && result.text == "eco;errore;", "\(result)")
     }
 
     @Test func stopsWhatIsRunning() throws {
@@ -156,7 +132,7 @@ import Testing
         let rust = try RustLibrary(library, entry: "prova"), box = Box()
         box.table = ProcessTable { launch in
             switch launch.program {
-            case "cc": .init(startsOthers: false) { launch, _ in Self.say("\(launch.arguments.dropFirst().joined(separator: ",")) \(launch.environment["K"] ?? "-") \(FileManager.default.currentDirectoryPath)"); return 4 }
+            case "cc": .init(startsOthers: false) { launch, _ in Self.say("\(launch.arguments.dropFirst().joined(separator: ",")) \(ProcessInfo.processInfo.environment["K"] ?? "-") \(FileManager.default.currentDirectoryPath)"); return 4 }
             case "rust": rust.program
             default: nil
             }

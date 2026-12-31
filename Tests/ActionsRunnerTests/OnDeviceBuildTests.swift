@@ -801,7 +801,7 @@ final class OnDeviceBuildTests: XCTestCase {
         [build-dependencies]
         cc = "1"
         """)
-        try write("core/build.rs", "fn main() { cc::Build::new().file(\"src/due.c\").file(\"src/uno.S\").compile(\"due\"); println!(\"cargo:rustc-env=NOME=da {}\", std::env::var(\"TARGET\").unwrap()); }")
+        try write("core/build.rs", "fn main() { assert!(std::panic::catch_unwind(|| if std::env::args().count() < 9 { panic!(\"apposta\") }).is_err()); cc::Build::new().file(\"src/due.c\").file(\"src/uno.S\").compile(\"due\"); println!(\"cargo:rustc-env=NOME=da {}\", std::env::var(\"TARGET\").unwrap()); }")
         try write("core/src/due.c", "int uno(int n);\nint due(int n) { return uno(n) * 2; }\n")
         // In assembly, come le librerie di crittografia: qui dentro non c'è l'assemblatore di clang. Con un salto da una funzione all'altra e un header.
         try write("core/src/nomi.h", "#define NOME(x) _##x\n")
@@ -879,7 +879,7 @@ final class OnDeviceBuildTests: XCTestCase {
         crate-type = ["staticlib"]
         [dependencies]
         aws-lc-rs = "=1.17.3"
-        aws-lc-sys = "=0.43.0"
+        aws-lc-sys = { version = "=0.43.0", default-features = false }
         ring = "=0.17.14"
         """)
         try write("core/src/lib.rs", """

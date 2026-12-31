@@ -93,9 +93,6 @@ bool odrun_attach(odrun_image *image, odrun_image *library);
 /// Vero se l'indirizzo sta dentro all'immagine; `base` riceve il suo inizio.
 bool odrun_contains(const odrun_image *image, const void *address, void **base);
 
-/// Come si chiama la funzione del programma in corso che sta a quell'indirizzo. Falso se non è sua.
-bool odrun_name(const void *address, char *name, size_t size);
-
 /// Ferma appena possibile i programmi in corso, se il valore non è zero.
 extern volatile int odrun_stop;
 /// Se c'è, si chiama quando del codice si ferma su un thread che nessuno ha protetto con `odrun_protect`. Con vero, quel thread resta fermo per sempre.
@@ -127,16 +124,6 @@ void odrun_set_starters(const odrun_starters *starters);
 /// `fork` e ciò che un programma chiama tra quella e `exec`, scritto come nel file (`_fork`), oppure NULL. La copia non esiste davvero:
 /// lo stesso thread fa prima la sua parte, e quando avvia l'altro programma torna a `fork` con il suo numero e la memoria di allora.
 void *odrun_fork_function(const char *name);
-
-/// Da qui in poi il programma in corso ha ingresso, uscite e variabili d'ambiente suoi, uguali a quelli di adesso: restano gli stessi anche mentre
-/// ne lavora un altro, avviato da lui, che per il resto dell'app li cambia.
-void odrun_begin_own(void);
-/// Da chiamare appena finisce: chi legge la sua uscita aspetta che si chiuda anche questa copia.
-void odrun_end_own(void);
-/// Scrive tra i suoi errori.
-void odrun_say(const char *text);
-/// Le funzioni del sistema che usano ciò che è suo, scritte come nel file (`_getenv`), oppure NULL. Non per le macro, che lavorano per un compilatore.
-void *odrun_own_function(const char *name);
 
 /// Come `dlsym`, ma per le funzioni del sistema dà sempre le sue, anche a una libreria che ne ha con lo stesso nome.
 void *odrun_system_symbol(void *library, const char *name);

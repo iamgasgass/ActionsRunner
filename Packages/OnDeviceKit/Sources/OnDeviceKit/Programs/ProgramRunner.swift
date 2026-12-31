@@ -20,6 +20,8 @@ enum ProgramRunner {
     nonisolated(unsafe) private static var current: ProgramImages?
     /// Il percorso del programma in corso, per chi se lo chiede.
     nonisolated(unsafe) private static var path = ""
+    /// Perché si è fermato l'ultimo: ciò che scrive tra i suoi errori può finire a un compilatore che lavora in quel momento.
+    nonisolated(unsafe) static var problem: String?
 
     /// Vero per un file Mach-O, anche con più processori.
     static func isProgram(_ head: Data) -> Bool {
@@ -83,10 +85,9 @@ enum ProgramRunner {
 
     /// Per la tabella dei processi, che ha già preparato uscite, cartella e ambiente: restituisce il codice di uscita.
     static func run(_ file: URL, arguments: [String], isCancelled: @escaping @Sendable () -> Bool) -> Int32 {
-        // Come lo scriverebbe un compilatore: chi legge i messaggi riconosce il motivo.
         func refuse(_ why: String, code: Int32 = 126) -> Int32 {
-            BuildLog.note("\(file.lastPathComponent): \(why)")
-            odrun_say("error: \(file.lastPathComponent): \(why)\n")
+            FileHandle.standardError.write(Data("\(file.lastPathComponent): \(why)\n".utf8))
+            problem = "\(file.lastPathComponent): \(why)"
             return code
         }
         guard isAvailable else { return refuse("serve un processore arm64") }
@@ -100,18 +101,14 @@ enum ProgramRunner {
             defer { current = nil; if !program.isPermanent { program.close() } }
             let context = Unmanaged.passRetained(Cancelled(ask: isCancelled))
             defer { context.release() }
-            var code: Int32 = 130
-            _ = withArguments(arguments) { count, words in
-                let result = odrun_run(program.main, count, words, words + Int(count) + 1, { Unmanaged<Cancelled>.fromOpaque($0!).takeUnretainedValue().ask() }, context.toOpaque())
-                switch Int(result.status) {
-                case ODRUN_EXITED: code = result.code
-                case ODRUN_CANCELLED: break
-                // Qui, dove i suoi errori sono ancora i suoi: può essersi fermato mentre lavorava un compilatore.
-                default: code = refuse(MacroHost.problem(result) ?? "si è fermato", code: 134)
-                }
-                return result
+            let result = withArguments(arguments) { count, words in
+                odrun_run(program.main, count, words, words + Int(count) + 1, { Unmanaged<Cancelled>.fromOpaque($0!).takeUnretainedValue().ask() }, context.toOpaque())
             }
-            return code
+            switch Int(result.status) {
+            case ODRUN_EXITED: return result.code
+            case ODRUN_CANCELLED: return 130
+            default: return refuse(MacroHost.problem(result) ?? "si è fermato", code: 134)
+            }
         } catch let error as ProgramImages.Failure { return refuse(error.why) } catch { return refuse(OnDeviceError.describe(error)) }
     }
 
@@ -156,8 +153,6 @@ enum ProgramRunner {
         defer { CommandLine.arguments = mine }
         let before = odrun_set_arguments(odrun_words(words: words, count: Int32(arguments.count)))
         defer { _ = odrun_set_arguments(before) }
-        odrun_begin_own()
-        defer { odrun_end_own() }
         return body(Int32(arguments.count), words)
     }
 
@@ -252,9 +247,7 @@ enum ProgramSymbols {
     /// Vero se i programmi possono chiedere una copia di sé con cui avviarne un altro.
     nonisolated(unsafe) private static var canFork = false
 
-    /// - isMacro: una macro lavora per il compilatore che la usa, e ha le sue uscite e il suo ambiente.
-    static func address(of symbol: UnsafePointer<CChar>, isMacro: Bool = false) -> UnsafeMutableRawPointer? {
-        if !isMacro, let found = odrun_own_function(symbol) { return found }
+    static func address(of symbol: UnsafePointer<CChar>) -> UnsafeMutableRawPointer? {
         if let found = startedLock.withLock({ canFork ? odrun_fork_function(symbol) ?? started[String(cString: symbol)] : started[String(cString: symbol)] }) { return found }
         if let found = replaced[String(cString: symbol)] { return found }
         // Nei file i nomi hanno un trattino basso in più. Tra le librerie già caricate può esserci swift-syntax.
