@@ -23,5 +23,10 @@ for g in iconaUnica iconaScura; do
 done
 esegui iconaVecchia 15.0 iconaUnica.xcassets --app-icon AppIcon
 esegui composta 17.0 Composta.icon --app-icon Composta; esegui composta26 26.0 Composta.icon --app-icon Composta
-echo; (cd "$out" && tar cf - in/sorgente.png in/base.xcassets/da_* car) | xz -9e > "$out/tutto.xz"; ls -l "$out/tutto.xz"
+# Le frasi con cui Xcode addestra Siri a riconoscere le azioni.
+echo "== frasi"; dev="$(xcode-select -p)"
+find "$dev" -name "*standardAppShortcutNegatives*" -not -path "*/Platforms/*Simulator*" 2> /dev/null | head; find "$dev" -name "appintents*" -perm +111 -type f 2> /dev/null | head
+folder="$(find "$dev" -type d -name standardAppShortcutNegatives 2> /dev/null | head -1)"; [ -z "$folder" ] || cp -R "$(dirname "$folder")" "$out/frasi"
+tool="$(find "$dev" -name "appintentsnltrainingprocessor" -type f 2> /dev/null | head -1)"; [ -z "$tool" ] || "$tool" --help 2>&1 | head -60
+echo; (cd "$out" && mkdir -p frasi && tar cf - frasi in/sorgente.png in/base.xcassets/da_* car) | xz -9e > "$out/tutto.xz"; ls -l "$out/tutto.xz"
 echo "INIZIO-RIFERIMENTO"; base64 -b 2000 -i "$out/tutto.xz" | sed 's/^/R:/'; echo "FINE-RIFERIMENTO"
