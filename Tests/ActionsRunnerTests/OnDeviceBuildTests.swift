@@ -92,7 +92,7 @@ final class OnDeviceBuildTests: XCTestCase {
               OTHER_LDFLAGS: -lc++
               SWIFT_OBJC_BRIDGING_HEADER: App/Nativo/Ponte.h
               CLANG_CXX_LANGUAGE_STANDARD: gnu++20
-              GCC_PREPROCESSOR_DEFINITIONS: [$(inherited), 'NOME=@"due parole"']
+              GCC_PREPROCESSOR_DEFINITIONS: [$(inherited), 'NOME=@\\"due\\ parole\\"']
               DEAD_CODE_STRIPPING: YES
               ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: Tinta
               ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Retro

@@ -41,6 +41,8 @@ import Testing
 
         let c = try arguments("calcolo.c"), root = setup.temp.root.path
         #expect(c.contains("-DDEBUG=1") && c.contains("-DNOME=due parole") && c.contains("-O0") && c.contains("-fmodules") && c.contains("-Wno-unused") && c.contains("-std=gnu11"))
+        // Le virgolette restano nel valore solo se protette, come in Xcode.
+        #expect(BuildSettings.split(#"DEBUG=1 NOME=@\"due\ parole\""#) == ["DEBUG=1", #"NOME=@"due parole""#])
         #expect(!c.contains { $0.contains("plugin") || $0 == "-mllvm" || $0 == "-y" || $0.hasPrefix("-fobjc") })
         #expect(c.contains("\(root)/Esterni/lib") && c.contains { $0.hasSuffix("SDK/iphoneos/usr/include") } == false)
         #expect(c.value(after: "-target") == "arm64-apple-ios17.0" && c.contains("-fmodule-name=App"))
