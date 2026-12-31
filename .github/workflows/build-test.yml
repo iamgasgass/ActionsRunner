@@ -94,7 +94,7 @@ jobs:
           print(max(found)[1])')
           xcrun simctl boot "$device" || true
           xcodebuild test -project "$PROJECT" -scheme "$SCHEME" -destination "id=$device" ${PROVA:+"-only-testing:ActionsRunnerTests/$PROVA"} \
-            -resultBundlePath build/test.xcresult -test-timeouts-enabled YES -default-test-execution-time-allowance 1200 CODE_SIGN_IDENTITY=- | tee build/test.log | grep -E "error:|warning: |ONDEVICE|Test Case|Executed|\*\*"
+            -resultBundlePath build/test.xcresult -test-timeouts-enabled YES -default-test-execution-time-allowance 1200 CODE_SIGN_IDENTITY=- | tee build/test.log | grep --line-buffered -E "error:|warning: |ONDEVICE|Test Case|Executed|\*\*"
 
       - if: ${{ !inputs.prova }}
         name: L'IPA per dispositivo si può firmare e aprire in LiveContainer
@@ -121,7 +121,7 @@ jobs:
         run: ONDEVICE_PYTHON="$RUNNER_TEMP/python" swift test --package-path Packages/OnDeviceKit --skip-build --filter PythonTests
 
       - name: Log dei test
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v6
         with:
           name: log-test
