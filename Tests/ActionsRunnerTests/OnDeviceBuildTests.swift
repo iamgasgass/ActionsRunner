@@ -929,6 +929,33 @@ final class OnDeviceBuildTests: XCTestCase {
         _ = try await build(.simulator, "Debug")
     }
 
+    /// Dopo un aggiornamento dell'app gli header inclusi cambiano data, e il compilatore rifiuta i moduli di sistema tradotti prima.
+    func testCompilesWithSystemModulesOfAnOlderVersion() async throws {
+        let layout = try OnDeviceTestSupport.layout(), fm = FileManager.default
+        func app(_ text: String) throws { try write("App/Main.swift", "import SwiftUI\n@main struct A: App { var body: some Scene { WindowGroup { Text(\"\(text)\") } } }") }
+        try write("project.yml", "name: X\ntargets:\n  Demo:\n    type: application\n    platform: iOS\n    sources: [App]\n    settings: {PRODUCT_BUNDLE_IDENTIFIER: it.x}")
+        try app("uno")
+        _ = try await build(.simulator, "Debug")
+
+        let caches = work.appendingPathComponent("cache/ModuleCaches"), cache = caches.appendingPathComponent(try XCTUnwrap(fm.contentsOfDirectory(atPath: caches.path).first { $0.hasPrefix("ModuleCache-iossim") }))
+        let old = work.appendingPathComponent("vecchi"), header = layout.resources.appendingPathComponent("ResourceDir/clang/include/module.modulemap")
+        try fm.copyItem(at: cache, to: old)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: header.path)
+
+        // La cartella si riconosce superata prima di compilare.
+        try app("due")
+        _ = try await build(.simulator, "Debug")
+
+        // E se i moduli vecchi ci sono lo stesso, il compilatore si ferma: si rifanno e si riprova.
+        for name in try fm.contentsOfDirectory(atPath: cache.path) where !["origine", "cxx.yaml"].contains(name) { try fm.removeItem(at: cache.appendingPathComponent(name)) }
+        for name in try fm.contentsOfDirectory(atPath: old.path) where !["origine", "cxx.yaml"].contains(name) { try fm.moveItem(at: old.appendingPathComponent(name), to: cache.appendingPathComponent(name)) }
+        let mark = cache.appendingPathComponent("vecchio")
+        try Data().write(to: mark)
+        try app("tre")
+        _ = try await build(.simulator, "Debug")
+        XCTAssertFalse(fm.fileExists(atPath: mark.path), "il compilatore ha accettato i moduli vecchi: questa prova non prova più niente")
+    }
+
     func testImportsTheSDKFromAZip() async throws {
         guard let zip = ProcessInfo.processInfo.environment["ONDEVICE_SDK_ZIP"] else { throw XCTSkip("ONDEVICE_SDK_ZIP non impostata") }
         let resources = try XCTUnwrap(Bundle.main.resourceURL), root = work.appendingPathComponent("SDK")

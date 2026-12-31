@@ -71,6 +71,52 @@ import FoundationNetworking
         }
     }
 
+    /// Dopo un aggiornamento dell'app gli header inclusi hanno un'altra data, e il compilatore rifiuterebbe i moduli tradotti prima.
+    @Test func forgetsSystemModulesWhenTheirHeadersChange() async throws {
+        let setup = try Setup(try project()), fm = FileManager.default
+        let cache = setup.engine.root.appendingPathComponent("cache/ModuleCaches/ModuleCache-ios-27.2"), module = cache.appendingPathComponent("ABC/Darwin.pcm")
+        func fill() throws { try fm.createDirectory(at: module.deletingLastPathComponent(), withIntermediateDirectories: true); try Data("pcm".utf8).write(to: module) }
+        func touch(_ path: String, _ seconds: Double) throws { try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: seconds)], ofItemAtPath: setup.engine.root.appendingPathComponent(path).path) }
+        // Una cartella lasciata da una versione che non segnava da dove viene.
+        try fill()
+        _ = try await setup.build()
+        #expect(!fm.fileExists(atPath: module.path))
+        try fill()
+        _ = try await setup.build()
+        #expect(fm.fileExists(atPath: module.path), "senza cambiamenti si tiene: rifarla richiede minuti")
+        try touch("app/ResourceDir/clang/include/stddef.h", 1_798_702_653)
+        _ = try await setup.build()
+        #expect(!fm.fileExists(atPath: module.path))
+        try fill()
+        try touch("app/SDK/iphoneos/SDKSettings.json", 1_798_702_653)
+        _ = try await setup.build()
+        #expect(!fm.fileExists(atPath: module.path) && fm.fileExists(atPath: cache.appendingPathComponent("cxx.yaml").path))
+    }
+
+    /// Se il compilatore trova comunque un modulo superato, si rifà e si riprova, una volta sola.
+    @Test func retriesWithNewSystemModules() throws {
+        let temp = try TempProject(["ModuleCache-ios-27.3/A/Darwin.pcm": "x", "ModuleCache-ios-27.3/cxx.yaml": "{}"]), cache = temp.root.appendingPathComponent("ModuleCache-ios-27.3")
+        let module = cache.appendingPathComponent("A/Darwin.pcm"), calls = Counter()
+        let stale = "<unknown>:0: error: file '/app/module.modulemap' has been modified since the module file '\(module.path)' was built\n"
+        func compile(_ log: String, always: Bool = false) -> Int32 {
+            calls.add()
+            guard always || FileManager.default.fileExists(atPath: module.path) else { try? Data().write(to: URL(fileURLWithPath: log)); return 0 }
+            try? Data(stale.utf8).write(to: URL(fileURLWithPath: log))
+            return 1
+        }
+        let toolchain = Toolchain(frontend: { arguments, log in compile(log, always: arguments.contains("-sempre")) }, link: { _, _ in 0 },
+                                  clang: { commands, logs, _ in zip(commands, logs).map { $0.contains("-altro") ? 0 : compile($1) } }, linkerCanRunAgain: { true })
+        let tools = try ToolRunner(toolchain: toolchain, logs: temp.root.appendingPathComponent("logs"))
+        #expect(tools.frontend(["-module-cache-path", cache.path], label: "a").succeeded && calls.count == 2)
+        #expect(FileManager.default.fileExists(atPath: cache.appendingPathComponent("cxx.yaml").path))
+        #expect(!tools.frontend(["-sempre", "-module-cache-path", cache.path], label: "b").succeeded && calls.count == 4)
+        try FileManager.default.createDirectory(at: module.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: module)
+        #expect(tools.clang([["-altro"], ["-fmodules-cache-path=\(cache.path)"]], label: "c").allSatisfy(\.succeeded) && calls.count == 6)
+    }
+
+    private final class Counter: @unchecked Sendable { private let lock = NSLock(); private var value = 0; func add() { lock.withLock { value += 1 } }; var count: Int { lock.withLock { value } } }
+
     @Test func buildsModulesInOrderAndPackagesTheApp() async throws {
         let setup = try Setup(try project())
         let output = try await setup.build()

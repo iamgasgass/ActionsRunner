@@ -69,8 +69,19 @@ final class ToolRunner: @unchecked Sendable {
     func clang(_ commands: [[String]], label: String) -> [ToolResult] {
         Self.gate.lock()
         defer { Self.gate.unlock() }
-        let logs = commands.map { _ in newLog(label) }
-        return zip(toolchain.clang(commands, logs.map(\.path), threads), logs).map { ToolResult(exitCode: $0, log: Self.read($1)) }
+        func run(_ commands: [[String]]) -> [ToolResult] {
+            let logs = commands.map { _ in newLog(label) }
+            return zip(toolchain.clang(commands, logs.map(\.path), threads), logs).map { ToolResult(exitCode: $0, log: Self.read($1)) }
+        }
+        var results = run(commands)
+        // I moduli di sistema superati si rifanno, una volta sola.
+        let again = zip(commands, results).enumerated().compactMap { index, pair in
+            pair.1.succeeded ? nil : ModuleCachePath.outdated(pair.0, log: pair.1.log).map { (index: index, cache: $0) }
+        }
+        guard !again.isEmpty else { return results }
+        Set(again.map(\.cache)).forEach(ModuleCachePath.empty)
+        for (item, result) in zip(again, run(again.map { commands[$0.index] })) { results[item.index] = result }
+        return results
     }
 
     func link(_ arguments: [String], label: String) -> ToolResult {
@@ -83,9 +94,14 @@ final class ToolRunner: @unchecked Sendable {
     private func run(_ tool: Toolchain.Tool, _ arguments: [String], label: String) -> ToolResult {
         Self.gate.lock()
         defer { Self.gate.unlock() }
-        let log = newLog(label)
-        let code = tool(arguments, log.path)
-        return ToolResult(exitCode: code, log: Self.read(log))
+        func once() -> ToolResult {
+            let log = newLog(label), code = tool(arguments, log.path)
+            return ToolResult(exitCode: code, log: Self.read(log))
+        }
+        let result = once()
+        guard !result.succeeded, let cache = ModuleCachePath.outdated(arguments, log: result.log) else { return result }
+        ModuleCachePath.empty(cache)
+        return once()
     }
 
     private func newLog(_ label: String) -> URL {

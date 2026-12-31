@@ -63,7 +63,8 @@ public struct ToolchainLayout: Sendable {
         }
         let target = DeploymentTarget.clamp(minOS, sdk: installed)
         let cache = ModuleCachePath.url(caches: moduleCaches, target: device ? "ios" : "iossim", sdkVersion: installed)
-        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        let resource = resources.appendingPathComponent(Self.resourceDirName)
+        try ModuleCachePath.prepare(cache, headers: ["clang/include", "c++/v1", "sdk-headers"].map(resource.appendingPathComponent), sdk: URL(fileURLWithPath: sdk))
         var environment = BuildEnvironment(
             triple: "arm64-apple-ios\(target)" + (device ? "" : "-simulator"), sdk: sdk,
             resourceDir: resources.appendingPathComponent(Self.resourceDirName).path, moduleCachePath: cache.path,
@@ -121,5 +122,39 @@ public enum ModuleCachePath {
     public static func url(caches: URL, target: String, sdkVersion: String) -> URL {
         let safe = String(sdkVersion.map { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) ? $0 : "_" })
         return caches.appendingPathComponent("\(prefix)\(target)-\(safe)", isDirectory: true)
+    }
+
+    private static let note = "origine"
+    /// Ciò che nella cartella non viene dal compilatore.
+    private static let kept: Set<String> = [note, "cxx.yaml"]
+
+    /// Un modulo già tradotto vale solo finché gli header da cui viene restano gli stessi, data compresa. Per quelli di sistema il compilatore se
+    /// ne accorge tardi e si ferma, invece di rifarlo: dopo un aggiornamento dell'app, o un SDK scaricato di nuovo, si riparte da zero.
+    static func prepare(_ cache: URL, headers: [URL], sdk: URL) throws {
+        let files = ["SDKSettings.json", "SDKSettings.plist", "usr/include/module.modulemap", "usr/include/DarwinFoundation1.modulemap", "usr/lib/swift/Swift.swiftmodule"].map(sdk.appendingPathComponent)
+        var origin = [ToolchainInfo.swiftVersion, sdk.path] + files.map(ToolchainInfo.fileStamp)
+        for folder in headers {
+            origin.append(folder.path)
+            let names = (FileManager.default.enumerator(atPath: folder.path)?.allObjects as? [String] ?? []).sorted()
+            origin += names.map { "\($0) \(ToolchainInfo.fileStamp(folder.appendingPathComponent($0)))" }
+        }
+        let key = SourceDigest.compute(files: [], salt: origin), file = cache.appendingPathComponent(note)
+        guard (try? String(contentsOf: file, encoding: .utf8)) != key else { return }
+        try? FileManager.default.removeItem(at: cache)
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try key.write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    /// La cartella usata da un comando che si è fermato perché un modulo già tradotto è più vecchio dei suoi header. nil se il motivo è un altro.
+    static func outdated(_ arguments: [String], log: String) -> URL? {
+        guard log.contains("has been modified since the module file") else { return nil }
+        let option = "-fmodules-cache-path="
+        let path = arguments.first { $0.hasPrefix(option) }.map { String($0.dropFirst(option.count)) } ?? arguments.firstIndex(of: "-module-cache-path").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+        guard let path, !path.isEmpty, log.contains(URL(fileURLWithPath: path).lastPathComponent + "/") else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    static func empty(_ cache: URL) {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? [] where !kept.contains(name) { try? FileManager.default.removeItem(at: cache.appendingPathComponent(name)) }
     }
 }
