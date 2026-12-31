@@ -1,0 +1,13 @@
+name: Accento
+options: {deploymentTarget: {iOS: "17.0"}}
+targets:
+  Accento:
+    type: application
+    platform: iOS
+    sources: [App.swift, Schermo.swift, Assets.xcassets]
+    info: {path: Info.plist, properties: {UILaunchScreen: {}}}
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: it.prova.accento
+      ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: Tinta
+      ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: Retro
+      SWIFT_VERSION: "5.0"

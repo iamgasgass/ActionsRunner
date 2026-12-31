@@ -139,23 +139,31 @@ jobs:
             if [ -n "$PROVA" ] && [ ! -e "$RUNNER_TEMP/ondevice-output/${app%%:*}.ipa" ]; then echo "$id: non compilata in questa prova"; continue; fi
             unzip -q "$RUNNER_TEMP/ondevice-output/${app%%:*}.ipa" -d "$folder"
             xcrun simctl install "$device" "$folder"/Payload/*.app
-            pid=$(xcrun simctl launch "$device" "$id" | awk '{print $NF}')
+            xcrun simctl launch "$device" "$id"
             result="$(xcrun simctl get_app_container "$device" "$id" data)/Documents/esito.txt"
             for _ in $(seq 20); do [ -s "$result" ] && break; sleep 1; done
             echo "$id: $(cat "$result" 2> /dev/null || echo "nessun esito")"
-            screen="$result"
             if [ "$id" = it.prova.demo ]; then
-              screen="${result%/*}/schermo.txt"
-              for _ in $(seq 40); do [ -s "$screen" ] && break; sleep 1; done
-              echo "$id sullo schermo: $(cat "$screen" 2> /dev/null || echo "nessun esito")"
-              sleep 8
-              echo "icona alternativa: $(cat "${result%/*}/icona.txt" 2> /dev/null || echo "nessuna risposta")"
-              if kill -0 "$pid" 2> /dev/null; then echo "$id: ancora aperta"; else echo "$id: si è chiusa"; fi
-              plutil -p "$folder"/Payload/*.app/Info.plist | grep -A 12 -i "accent\|CFBundleIcons" || true
+              reference=$(OnDevice/riferimento/accento.sh "$RUNNER_TEMP/accento")
+              xcrun simctl install "$device" "$reference"
+              # Si misurano uno alla volta: solo un'app sta davanti.
+              measure() { # identificativo
+                xcrun simctl terminate "$device" "$1" 2> /dev/null || true
+                local documents; documents="$(xcrun simctl get_app_container "$device" "$1" data)/Documents"
+                rm -f "$documents/schermo.txt" "$documents/icona.txt"
+                xcrun simctl launch "$device" "$1" > /dev/null
+                for _ in $(seq 45); do grep -qs "^8s" "$documents/schermo.txt" && break; sleep 1; done
+                cat "$documents/schermo.txt" 2> /dev/null || echo "nessuna misura"
+                echo "icona: $(cat "$documents/icona.txt" 2> /dev/null || echo "nessuna richiesta")"
+              }
+              expected=$(measure it.prova.accento) found=$(measure it.prova.demo)
+              printf 'Xcode:  %s\nmotore: %s\n' "$expected" "$found"
+              if [ "$expected" != "$found" ]; then echo "$id: con l'app aperta il risultato non è quello di Xcode"; failed=1; fi
+              plutil -p "$folder"/Payload/*.app/Info.plist > "$RUNNER_TEMP/a.txt"; plutil -p "$reference/Info.plist" > "$RUNNER_TEMP/b.txt"
+              diff "$RUNNER_TEMP/b.txt" "$RUNNER_TEMP/a.txt" || true
             fi
-            if ! grep -qs "TUTTO OK" "$result" || ! grep -qs "TUTTO OK" "$screen"; then
+            if ! grep -qs "TUTTO OK" "$result"; then
               failed=1
-              kill -0 "$pid" 2> /dev/null && sample "$pid" 1 -mayDie 2> /dev/null | head -c 12000 || true
               # Se si è chiusa, il rapporto dice dove.
               report=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2> /dev/null | head -1)
               if [ -n "$report" ]; then echo "$report"; head -c 12000 "$report"; echo; fi

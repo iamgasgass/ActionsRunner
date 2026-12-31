@@ -147,6 +147,8 @@ final class OnDeviceBuildTests: XCTestCase {
         }
         @main struct Gruppo: WidgetBundle { var body: some Widget { Saluto() } }
         """)
+        // Ciò che si misura con l'app aperta: la stessa vista la compila anche Xcode, per il confronto.
+        try write("App/Schermo.swift", String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../OnDevice/riferimento/accento/Schermo.swift").standardized, encoding: .utf8))
         // All'avvio l'app verifica le proprie risorse e scrive l'esito, che la CI legge.
         try write("App/App.swift", """
         import Algorithms
@@ -188,34 +190,7 @@ final class OnDeviceBuildTests: XCTestCase {
 
         @Nomi struct Scheda { var titolo = ""; var pagine = 0 }
 
-        /// Il colore d'accento c'è solo quando l'app è sullo schermo: iOS lo legge creando `UIApplication`, dopo l'`init` dell'app.
-        struct Schermo: View {
-            @Environment(\\.self) private var ambiente
-            var body: some View {
-                Color.clear.frame(width: 1, height: 1).task {
-                    try? await Task.sleep(for: .seconds(1))
-                    let accento = Color.accentColor.resolve(in: ambiente)
-                    let finestra = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first
-                    let tinta = (finestra?.tintColor).map { Color($0).resolve(in: ambiente) }
-                    func giusto(_ colore: Color.Resolved?) -> Bool { colore.map { $0.red > 0.95 && $0.green < 0.05 && $0.blue > 0.95 } == true }
-                    let esito = giusto(accento) && giusto(tinta) ? "TUTTO OK" : "ERRORI: accento \\(accento), finestra \\(tinta.map { "\\($0)" } ?? "assente")"
-                    try? esito.write(to: URL.documentsDirectory.appending(path: "schermo.txt"), atomically: true, encoding: .utf8)
-                    Controllo.icona()
-                }
-            }
-        }
-
         @MainActor enum Controllo {
-            /// iOS mostra un avviso, quindi la risposta può arrivare tardi o mai: la CI la riporta soltanto.
-            static func icona() {
-                func scrivi(_ testo: String) { try? testo.write(to: URL.documentsDirectory.appending(path: "icona.txt"), atomically: true, encoding: .utf8) }
-                scrivi("richiesta, consentita: \\(UIApplication.shared.supportsAlternateIcons)")
-                UIApplication.shared.setAlternateIconName("Retro") { errore in
-                    let testo = errore.map { "\\($0)" } ?? "cambiata"
-                    DispatchQueue.main.async { MainActor.assumeIsolated { scrivi("\\(testo), ora: \\(UIApplication.shared.alternateIconName ?? "principale")") } }
-                }
-            }
-
             /// Salva e rilegge un oggetto con le classi generate dal modello.
             static func dati() -> String {
                 let archivio = NSPersistentContainer(name: "Archivio")
