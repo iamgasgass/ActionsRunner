@@ -83,7 +83,6 @@ import XCTest
     private func compare(_ name: String, _ ours: UIImage?, _ theirs: UIImage?, tolerance: Int, stretched: Bool = true) {
         guard let ours, let theirs else { XCTAssertTrue(ours == nil && theirs == nil, "\(name): nostra \(ours == nil ? "assente" : "presente")"); return }
         XCTAssertEqual(describe(ours), describe(theirs), name)
-        print("ONDEVICE confronto \(name) \(describe(ours))")
         for size in stretched ? [nil, CGSize(width: 150, height: 130)] : [nil] {
             let a = pixels(ours, size), b = pixels(theirs, size)
             guard a.bytes.count == b.bytes.count, a.width == b.width else { XCTFail("\(name): \(a.width) e \(b.width) pixel"); continue }
@@ -105,7 +104,6 @@ import XCTest
                 // Xcode comprime questa con perdita, il motore no.
                 let tolerance = image.name == "compressa" ? 12 : 6
                 for style in [UIUserInterfaceStyle.light, .dark] {
-                    print("ONDEVICE immagine \(name)/\(image.name) \(style.rawValue)")
                     for scale in [1.0, 2, 3] {
                         for direction in [UITraitEnvironmentLayoutDirection.leftToRight, .rightToLeft] {
                             let traits = UITraitCollection { $0.userInterfaceStyle = style; $0.displayScale = scale; $0.layoutDirection = direction; $0.userInterfaceIdiom = .phone }
@@ -116,7 +114,6 @@ import XCTest
                     }
                 }
                 // SwiftUI cerca le immagini solo nei cataloghi compilati.
-                print("ONDEVICE SwiftUI \(name)/\(image.name)")
                 let own = ImageRenderer(content: SwiftUI.Image(image.name, bundle: ours)).uiImage, xcode = ImageRenderer(content: SwiftUI.Image(image.name, bundle: theirs)).uiImage
                 compare("SwiftUI \(name)/\(image.name)", own, xcode, tolerance: tolerance, stretched: false)
             }
