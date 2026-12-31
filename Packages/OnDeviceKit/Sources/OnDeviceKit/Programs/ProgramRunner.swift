@@ -20,6 +20,8 @@ enum ProgramRunner {
     nonisolated(unsafe) private static var current: ProgramImages?
     /// Il percorso del programma in corso, per chi se lo chiede.
     nonisolated(unsafe) private static var path = ""
+    /// Perché si è fermato l'ultimo: ciò che scrive tra i suoi errori può finire a un compilatore che lavora in quel momento.
+    nonisolated(unsafe) static var problem: String?
 
     /// Vero per un file Mach-O, anche con più processori.
     static func isProgram(_ head: Data) -> Bool {
@@ -85,6 +87,7 @@ enum ProgramRunner {
     static func run(_ file: URL, arguments: [String], isCancelled: @escaping @Sendable () -> Bool) -> Int32 {
         func refuse(_ why: String, code: Int32 = 126) -> Int32 {
             FileHandle.standardError.write(Data("\(file.lastPathComponent): \(why)\n".utf8))
+            problem = "\(file.lastPathComponent): \(why)"
             return code
         }
         guard isAvailable else { return refuse("serve un processore arm64") }

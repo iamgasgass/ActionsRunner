@@ -843,6 +843,57 @@ final class OnDeviceBuildTests: XCTestCase {
         XCTAssertNotEqual(store.installed.first?.date, first)
     }
 
+    /// Le librerie di crittografia che usano quasi tutti i progetti in Rust: i loro build script avviano centinaia di compilatori, e proseguono mentre quelli lavorano.
+    func testBuildsCryptographyInRust() async throws {
+        _ = try OnDeviceTestSupport.layout()
+        guard Bundle.main.url(forResource: "rust.tar", withExtension: "gz") != nil else { throw XCTSkip("il compilatore di Rust non è in questa app") }
+        _ = await OnDeviceEngine.shared
+        try write("project.yml", """
+        name: Cifra
+        targets:
+          Demo:
+            type: application
+            platform: iOS
+            sources: [App]
+            dependencies: [{framework: Cifra.xcframework, embed: false}]
+            settings: {PRODUCT_BUNDLE_IDENTIFIER: it.prova.cifra}
+        """)
+        try write("App/Main.swift", """
+        import Cifra
+        import SwiftUI
+        @main struct A: App { var body: some Scene { WindowGroup { Text("\\(cifra())") } } }
+        """)
+        try write("crea.sh", """
+        #!/bin/bash
+        set -euo pipefail
+        cd "$(dirname "$0")/core"
+        cargo build --release --target aarch64-apple-ios
+        xcodebuild -create-xcframework -library target/aarch64-apple-ios/release/libcifra.a -headers include -output ../Cifra.xcframework
+        """)
+        try write("core/Cargo.toml", """
+        [package]
+        name = "cifra"
+        version = "0.1.0"
+        edition = "2021"
+        [lib]
+        crate-type = ["staticlib"]
+        [dependencies]
+        aws-lc-rs = "=1.17.3"
+        aws-lc-sys = "=0.43.0"
+        ring = "=0.17.14"
+        """)
+        try write("core/src/lib.rs", """
+        #[no_mangle] pub extern "C" fn cifra() -> i32 {
+            (ring::digest::digest(&ring::digest::SHA256, b"x").as_ref().len() + aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, b"x").as_ref().len()) as i32
+        }
+        """)
+        try write("core/include/cifra.h", "int cifra(void);\n")
+        try write("core/include/module.modulemap", "module Cifra { header \"cifra.h\" }\n")
+        let store = BinaryStore(folder: work.appendingPathComponent("framework"))
+        _ = try await build(.device, "Release", binaries: store)
+        XCTAssertNotNil(store.url("Cifra.xcframework"))
+    }
+
     /// Un progetto vero, indicato dall'esterno, con ciò che è stato preparato per lui (gli zip creati dal workflow di preparazione).
     func testBuildsAnExternalProject() async throws {
         let environment = ProcessInfo.processInfo.environment

@@ -178,6 +178,7 @@ final class RustToolchain: @unchecked Sendable {
             if end.result != 0 {
                 let output = reader.finish(), messages = messages.finish()
                 if Task.isCancelled { throw CancellationError() }
+                if let problem = ProgramRunner.problem { onLine("error: " + problem); ProgramRunner.problem = nil }
                 return Outcome(code: end.status & 0x7F == 0 ? end.status >> 8 & 0xFF : 128 + end.status & 0x7F, output: output, messages: messages)
             }
             if Task.isCancelled { table.stop() }
