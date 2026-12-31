@@ -84,7 +84,8 @@ struct CompilerCommands: Sendable {
     // MARK: cc
 
     /// Opzioni seguite da un valore separato, che riguardano la traduzione.
-    private static let paired: Set<String> = ["-I", "-D", "-U", "-include", "-imacros", "-isystem", "-iquote", "-idirafter", "-iframework", "-MF", "-MT", "-MQ", "-Xclang", "-mllvm", "-iprefix", "-iwithprefix"]
+    private static let paired: Set<String> = ["-I", "-D", "-U", "-include", "-imacros", "-isystem", "-iquote", "-idirafter", "-iframework", "-MF", "-MT", "-MQ", "-Xclang", "-mllvm", "-iprefix", "-iwithprefix",
+                                             "--param", "-iwithprefixbefore", "-iwithsysroot", "-isystem-after", "-ivfsoverlay", "-include-pch", "-cxx-isystem", "-Xpreprocessor", "-serialize-diagnostics", "--serialize-diagnostics"]
     private static let sources: Set<String> = ["c", "m", "mm", "cc", "cpp", "cxx", "c++", "C", "s", "S", "i", "ii"]
     /// Librerie che fanno parte di quella di sistema.
     private static let system: Set<String> = ["System", "c", "m", "pthread", "dl", "gcc_s", "gcc", "clang_rt.ios"]
@@ -131,13 +132,41 @@ struct CompilerCommands: Sendable {
 
         /// Traduce un file solo.
         func translate(_ input: (path: String, language: String?), to target: String, mode: String) throws -> ToolResult {
+            guard mode != "-fsyntax-only" else { return try command(input, to: target, mode: mode) }
+            // Quello di prima non deve passare per nuovo. L'uscita può anche essere `/dev/null`: quello resta.
+            if (try? FileManager.default.attributesOfItem(atPath: target)[.type] as? FileAttributeType) == .typeRegular { try? FileManager.default.removeItem(atPath: target) }
+            let result = try command(input, to: target, mode: mode)
+            guard result.succeeded, !FileManager.default.fileExists(atPath: target) else { return result }
+            // Chi ha chiamato lo scoprirebbe più tardi, senza capire quale file manca.
+            return .init(exitCode: 1, log: result.log + "\(input.path): error: il compilatore non ha creato \((target as NSString).lastPathComponent)\n")
+        }
+
+        func command(_ input: (path: String, language: String?), to target: String, mode: String, extra: [String] = []) throws -> ToolResult {
             let kind = (input.path as NSString).pathExtension
             let known = input.language ?? ["mm": "objective-c++", "m": "objective-c", "s": "assembler", "S": "assembler-with-cpp", "c": isCxx ? "c++" : nil].first { $0.key == kind }?.value
             let hasCxx = known?.contains("c++") ?? (["cc", "cpp", "cxx", "c++", "C", "ii"].contains(kind))
+            if known?.hasPrefix("assembler") == true, mode == "-c" { return try assemble(input, isPlain: known == "assembler", to: target) }
             // Le opzioni del motore per prime: quelle di chi chiama possono cambiarle.
             return clang(BuildArgs.base(env) + (hasCxx ? ["-stdlib++-isystem", BuildArgs.cxxHeaders(env)] : []) + flags.map { flag in
                 ["-I", "-F"].first { flag.hasPrefix($0) && flag.count > 2 }.map { $0 + place(String(flag.dropFirst(2)), folder).path } ?? flag
-            } + ["-working-directory", folder.path] + (known.map { ["-x", $0] } ?? []) + (mode.isEmpty ? [] : [mode]) + [place(input.path, folder).path, "-o", target])
+            } + ["-working-directory", folder.path] + (known.map { ["-x", $0] } ?? []) + (mode.isEmpty ? [] : [mode]) + extra + [place(input.path, folder).path, "-o", target])
+        }
+
+        /// Come in `NativeCompiler`: vedi `Assembly`.
+        func assemble(_ input: (path: String, language: String?), isPlain: Bool, to target: String) throws -> ToolResult {
+            let text = try temporary("s"), wrapped = try temporary("c")
+            defer { for file in [text, wrapped] { try? FileManager.default.removeItem(at: file) } }
+            var log = "", source = place(input.path, folder)
+            if !isPlain {
+                let step = try command((input.path, "assembler-with-cpp"), to: text.path, mode: "-E", extra: ["-P"])
+                log = step.log; source = text
+                guard step.succeeded else { return step }
+            }
+            guard let content = try? String(contentsOf: source, encoding: .utf8) else { return .init(exitCode: 1, log: log + "\(input.path): error: no such file or directory\n") }
+            try Assembly.wrap(content).write(to: wrapped, atomically: true, encoding: .utf8)
+            let result = clang(BuildArgs.assembled(wrapped.path, flags: Assembly.processor(flags), env: env, object: target))
+            if result.succeeded, Assembly.keepsTogether(content) { try Assembly.join(URL(fileURLWithPath: target)) }
+            return .init(exitCode: result.exitCode, log: log + result.log.replacingOccurrences(of: wrapped.path, with: input.path))
         }
 
         if !mode.isEmpty {

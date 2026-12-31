@@ -115,6 +115,47 @@ final class CompilerCommandsTests: XCTestCase {
         XCTAssertTrue(broken.error.contains("rotto.c:1"), broken.error)
     }
 
+    /// Il clang dell'app con un file `.S` risponde che è andata bene e non crea niente: era così che `aws-lc-sys` si fermava solo al momento di `ar`.
+    func testAssemblyWithoutASeparateAssembler() throws {
+        let real = try tool("clang"), base = commands(clang: real), record = record
+        let commands = CompilerCommands(env: base.env, clang: { words in
+            let source = words.last { !$0.hasPrefix("-") && ["S", "s"].contains(($0 as NSString).pathExtension) }
+            if source != nil, words.contains("-c") { record.clang.append(words); return ToolResult(exitCode: 0, log: "") }
+            return base.clang(words)
+        }, link: base.link, scratch: base.scratch)
+        try write("#define NOME(x) _##x\n#define TRE 3\n", "nomi.h")
+        try write("#include \"nomi.h\"\n// un \"commento\"\n.text\n.globl NOME(tre)\n.p2align 2\nNOME(tre):\n\tmov x0, #(TRE * UNO) ; ret\n.section __TEXT,__const\n.asciz \"a\\n\"\n", "tre.S")
+        try write(".text\n.globl _due\n_due:\n mov x0, #2\n ret\n", "due.s")
+        let answer = commands.run(["cc", "-I.", "-DUNO=1", "-O3", "-march=armv8.4-a+sha3", "--param", "ssp-buffer-size=4", "-fvisibility=hidden", "-c", "tre.S", "-o", "tre.o"], folder: folder)
+        XCTAssertEqual(answer.code, 0, answer.error)
+        XCTAssertFalse(answer.error.contains("unused during"), answer.error)
+        XCTAssertEqual(try MachOFile(folder.appendingPathComponent("tre.o")).symbols().defined, ["_tre"])
+        XCTAssertEqual(commands.run(["cc", "-c", "due.s"], folder: folder).code, 0)
+        XCTAssertEqual(try MachOFile(folder.appendingPathComponent("due.o")).symbols().defined, ["_due"])
+        // Lo stesso codice che darebbe l'assemblatore vero.
+        XCTAssertTrue(try Self.execute(real, ["-target", "arm64-apple-ios17.0", "-c", folder.path + "/due.s", "-o", folder.path + "/vero.o"]).succeeded)
+        func text(_ name: String) throws -> String { try Self.execute(try tool("llvm-objdump"), ["-d", "--no-show-raw-insn", folder.path + "/" + name]).log.split(separator: "\n").dropFirst().joined(separator: "\n") }
+        #if os(Linux)
+        XCTAssertEqual(try text("due.o"), try text("vero.o"))
+        #endif
+        // Un errore resta un errore, con il nome del file vero.
+        try write(".text\n istruzione_inventata x0\n", "rotto.S")
+        let broken = commands.run(["cc", "-c", "rotto.S"], folder: folder)
+        XCTAssertNotEqual(broken.code, 0); XCTAssertTrue(broken.error.contains("istruzione_inventata"), broken.error)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("tmp").path), [])
+    }
+
+    func testACompilerThatCreatesNothingHasFailed() throws {
+        let base = commands()
+        let silent = CompilerCommands(env: base.env, clang: { _ in ToolResult(exitCode: 0, log: "") }, link: base.link, scratch: base.scratch)
+        try write("int a;", "a.c"); try write("vecchio", "a.o")
+        let answer = silent.run(["cc", "-c", "a.c"], folder: folder)
+        XCTAssertEqual(answer.code, 1); XCTAssertTrue(answer.error.contains("a.o"), answer.error)
+        XCTAssertEqual(silent.run(["cc", "-fsyntax-only", "a.c"], folder: folder).code, 0)
+        XCTAssertEqual(silent.run(["cc", "-c", "a.c", "-o", "/dev/null"], folder: folder).code, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "/dev/null"))
+    }
+
     func testEngineOptionsWin() throws {
         _ = commands().run(["c++", "-arch", "arm64", "-isysroot", "/altro", "-mmacosx-version-min=11.0", "-DX=1", "-Iinc", "-c", "a.cc"], folder: folder)
         let words = try XCTUnwrap(record.clang.first)

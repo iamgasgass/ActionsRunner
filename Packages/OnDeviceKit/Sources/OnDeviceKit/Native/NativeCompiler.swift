@@ -61,7 +61,8 @@ struct NativeCompiler {
     }
 
     private func run(_ units: [Unit]) throws -> [ToolResult] {
-        // Il clang incluso non ha l'assemblatore a sé: il testo, già passato dal preprocessore, si compila dentro a un file C.
+        // Il testo passa dal preprocessore e poi si traduce dentro a un file C: vedi `Assembly`.
+        var together = Set<URL>()
         let assembly = units.filter { $0.language == .assembly }
         var failed: [URL: ToolResult] = [:]
         if !assembly.isEmpty {
@@ -71,33 +72,18 @@ struct NativeCompiler {
             }, label: "asm")
             for (unit, result) in zip(assembly, results) {
                 guard result.succeeded, let source = try? String(contentsOf: text(unit), encoding: .utf8) else { failed[unit.source] = result; continue }
-                try Self.wrap(source).write(to: unit.object.appendingPathExtension("c"), atomically: true, encoding: .utf8)
+                if Assembly.keepsTogether(source) { together.insert(unit.object) }
+                try Assembly.wrap(source).write(to: unit.object.appendingPathExtension("c"), atomically: true, encoding: .utf8)
             }
         }
         let ready = units.filter { failed[$0.source] == nil }
         let results = tools.clang(ready.map { unit in
-            unit.language == .assembly ? BuildArgs.assembled(unit.object.path + ".c", env: env, object: unit.object.path) : unit.arguments
+            unit.language == .assembly ? BuildArgs.assembled(unit.object.path + ".c", flags: Assembly.processor(unit.arguments), env: env, object: unit.object.path) : unit.arguments
         }, label: ready.first?.source.lastPathComponent ?? "clang")
         for unit in assembly { for ext in ["i", "c"] { try? FileManager.default.removeItem(at: unit.object.appendingPathExtension(ext)) } }
+        for (unit, result) in zip(ready, results) where result.succeeded && together.contains(unit.object) { try Assembly.join(unit.object) }
         var next = results.makeIterator()
         return units.map { failed[$0.source] ?? next.next()! }
-    }
-
-    /// `testo` come assembly a livello di file.
-    static func wrap(_ text: String) -> String {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map { line -> String in
-            var out = "\""
-            for scalar in line.unicodeScalars {
-                switch scalar {
-                case "\"", "\\": out += "\\"; out.unicodeScalars.append(scalar)
-                case "\t": out += "\\t"
-                case "\r": continue
-                default: out.unicodeScalars.append(scalar)
-                }
-            }
-            return out + "\\n\""
-        }
-        return "__asm__(\n\(lines.isEmpty ? "\"\"" : lines.joined(separator: "\n"))\n);\n"
     }
 
     // MARK: Cosa è cambiato

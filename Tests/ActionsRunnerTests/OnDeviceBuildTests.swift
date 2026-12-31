@@ -652,6 +652,8 @@ final class OnDeviceBuildTests: XCTestCase {
             case .log(let text): print("ONDEVICE   \(text)")
             case .warning(let text): print("ONDEVICE   avviso: \(text)")
             case .diagnostics(let list): list.forEach { print("ONDEVICE   \($0.severity) \($0.file ?? "?"):\($0.line) \($0.message)") }
+            case .leftovers(let list): list.forEach { print("ONDEVICE   da rimuovere: \($0.title), \($0.bytes) byte") }
+            case .detail: break
             }
         }
         let output = try await builder.build(BuildRequest(project: try loader.load(configuration: configuration), target: target, configuration: configuration,
@@ -799,8 +801,25 @@ final class OnDeviceBuildTests: XCTestCase {
         [build-dependencies]
         cc = "1"
         """)
-        try write("core/build.rs", "fn main() { cc::Build::new().file(\"src/due.c\").compile(\"due\"); println!(\"cargo:rustc-env=NOME=da {}\", std::env::var(\"TARGET\").unwrap()); }")
-        try write("core/src/due.c", "int due(int n) { return n * 2; }\n")
+        try write("core/build.rs", "fn main() { cc::Build::new().file(\"src/due.c\").file(\"src/uno.S\").compile(\"due\"); println!(\"cargo:rustc-env=NOME=da {}\", std::env::var(\"TARGET\").unwrap()); }")
+        try write("core/src/due.c", "int uno(int n);\nint due(int n) { return uno(n) * 2; }\n")
+        // In assembly, come le librerie di crittografia: qui dentro non c'è l'assemblatore di clang. Con un salto da una funzione all'altra e un header.
+        try write("core/src/nomi.h", "#define NOME(x) _##x\n")
+        try write("core/src/uno.S", """
+        #include "nomi.h"
+        .text
+        .globl NOME(uno)
+        .p2align 2
+        NOME(uno):
+            cmp w0, #0
+            b.ge NOME(uguale)
+            mov w0, #0
+            ret
+        .globl NOME(uguale)
+        .p2align 2
+        NOME(uguale):
+            ret
+        """)
         try write("core/src/lib.rs", """
         #[derive(serde::Serialize, serde::Deserialize)] struct Dato { valore: i32 }
         extern "C" { fn due(n: i32) -> i32; }
@@ -819,7 +838,7 @@ final class OnDeviceBuildTests: XCTestCase {
         let first = store.installed.first?.date
         _ = try await build(.device, "Release", binaries: store)
         XCTAssertEqual(store.installed.first?.date, first)
-        try write("core/src/due.c", "int due(int n) { return n * 2 + 1; }\n")
+        try write("core/src/due.c", "int uno(int n);\nint due(int n) { return uno(n) * 2 + 1; }\n")
         _ = try await build(.device, "Release", binaries: store)
         XCTAssertNotEqual(store.installed.first?.date, first)
     }

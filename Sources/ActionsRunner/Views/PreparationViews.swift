@@ -8,6 +8,13 @@ extension Project {
     /// Ciò che è stato preparato su GitHub per le compilazioni sul dispositivo.
     var prepared: PreparedStore { PreparedStore(folder: folder.appendingPathComponent("prepared", isDirectory: true)) }
 
+    /// Il log dell'ultima compilazione sul dispositivo. Il nome è quello con cui si condivide.
+    var buildLog: URL {
+        let plain = String(name.map { $0 == "/" || $0 == ":" || $0 == "\\" || $0.isNewline ? "-" : $0 }.prefix(60))
+        return folder.appendingPathComponent(Self.logFolder, isDirectory: true).appendingPathComponent("Log di \(plain).txt")
+    }
+    static let logFolder = "log"
+
     /// L'ultima esecuzione su GitHub già importata, per non ripeterla.
     var importedRun: Int? {
         get { [importedRunURL, binaries.folder.appendingPathComponent(".run")].compactMap { (try? String(contentsOf: $0, encoding: .utf8)).flatMap { Int($0) } }.max() }
@@ -57,14 +64,18 @@ struct PreparationCard: View {
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.zip, .folder, .package]) { importPicked($0) }
     }
 
+    /// Manca solo ciò che si può creare anche qui.
+    private var canRetry: Bool { !gaps.isEmpty && gaps.allSatisfy { $0.kind == .retry } }
+
     private var card: some View {
         VStack(alignment: .leading, spacing: 14) {
-            GlassSectionHeading(title: gaps.isEmpty ? "App completa" : "App incompleta",
-                                subtitle: gaps.isEmpty ? "Le parti che l'iPhone non può creare sono pronte." : "Queste parti qui non si possono creare: serve un Mac.",
+            GlassSectionHeading(title: gaps.isEmpty ? "App completa" : canRetry ? "Da riprovare" : "App incompleta",
+                                subtitle: gaps.isEmpty ? "Le parti che l'iPhone non può creare sono pronte." : canRetry ? "L'ultima volta qui non è riuscito: tocca Compila per riprovare. In alternativa si può preparare con GitHub."
+                                    : "Queste parti qui non si possono creare: serve un Mac.",
                                 symbol: gaps.isEmpty ? "checkmark.seal" : "shippingbox")
             ForEach(gaps) { gap in
                 GlassDetailRow(title: gap.title, value: (gap.isOutdated ? "Cambiato dopo la preparazione: " : "") + gap.names.prefix(3).joined(separator: ", ") + (gap.names.count > 3 ? "…" : ""),
-                               symbol: gap.isBlocking ? "xmark.octagon" : "exclamationmark.triangle")
+                               symbol: gap.isBlocking ? "xmark.octagon" : gap.kind == .retry ? "arrow.clockwise" : "exclamationmark.triangle")
             }
             if let prepared {
                 item("Preparato su GitHub", prepared) { try project.prepared.remove() }
@@ -103,7 +114,7 @@ struct PreparationCard: View {
             NavigationLink { PreparationView(project: project, source: loaded.source, target: target) } label: {
                 Label(gaps.isEmpty ? "Prepara di nuovo" : "Prepara con GitHub", systemImage: "cloud")
             }
-            .buttonStyle(LiquidGlassButtonStyle(prominent: !gaps.isEmpty))
+            .buttonStyle(LiquidGlassButtonStyle(prominent: !gaps.isEmpty && !canRetry))
             .disabled(isImporting)
         }
         if !gaps.isEmpty || !external.isEmpty || isImporting {

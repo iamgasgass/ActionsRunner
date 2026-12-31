@@ -255,6 +255,25 @@ import OnDeviceRun
         let before = lines.all.count
         _ = try runner.run(recipe, name: "Nucleo.xcframework", path: "Nucleo.xcframework")
         #expect(!lines.all.dropFirst(before).contains { $0.contains("Compiling") }, "\(lines.all.dropFirst(before))")
+        // Un errore dice quale pacchetto e perché, e si può togliere solo quello.
+        try temp.write("core/src/lib.rs", "pub fn a() -> i32 { mancante }")
+        let log = CargoLog(), failing = RecipeRunner(root: runner.root, work: runner.work, commands: runner.commands, report: runner.report, cargo: log)
+        do { _ = try failing.run(recipe, name: "Nucleo.xcframework", path: "Nucleo.xcframework"); Issue.record("doveva fallire") } catch {
+            let text = OnDeviceError.describe(error)
+            #expect(text.contains("crea.sh è finito con l'errore 101 compilando nucleo") && text.contains("cannot find value `mancante`"), "\(text)")
+        }
+        let suspects = BuildLeftover.rust(script: recipe.script, crate: log.crate, work: runner.work, copy: runner.copy, home: work.root.appendingPathComponent("home"), standard: nil, isStandardDamaged: log.isStandardDamaged)
+        #expect(suspects.first?.title == "nucleo" && suspects.first?.isSuspect == true && (suspects.first?.bytes ?? 0) > 0, "\(suspects)")
+        try suspects.first?.remove()
+        // Resta possibile riprovare: prima il progetto rimaneva bloccato.
+        try temp.write("project.yml", #"{"targets": {"App": {"type": "application", "platform": "iOS", "sources": ["App"], "dependencies": [{"framework": "Nucleo.xcframework"}]}}}"#)
+        try temp.write("App/A.swift", "import Nucleo")
+        let prepared = PreparedStore(folder: work.root.appendingPathComponent("prepared")), empty = BinaryStore(folder: work.root.appendingPathComponent("vuoto"))
+        #expect(try temp.load().gaps(for: "App", binaries: empty, prepared: prepared).isEmpty)
+        prepared.markScripts([RecipeRunner.key(recipe, in: temp.root)])
+        let gaps = try temp.load().gaps(for: "App", binaries: empty, prepared: prepared)
+        #expect(gaps.map(\.kind) == [.retry] && gaps[0].names == ["Nucleo.xcframework"] && !gaps[0].isBlocking, "\(gaps)")
+
         try temp.write("core/src/lib.rs", "#[no_mangle] pub extern \"C\" fn altra() -> i32 { 43 }")
         try store.install(try runner.run(recipe, name: "Nucleo.xcframework", path: "Nucleo.xcframework"), as: "Nucleo.xcframework")
         #expect(try MachOFile(ResolvedBinary(store.url("Nucleo.xcframework")!, platform: .device).binary).symbols().defined.contains("_altra"))

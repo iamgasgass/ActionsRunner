@@ -6,6 +6,8 @@ public struct ProjectGap: Equatable, Sendable, Identifiable {
     public enum Kind: String, Sendable {
         /// File usati dal progetto e creati dai suoi script: senza, non si compila.
         case files
+        /// Framework che si creano qui e che l'ultima volta non sono riusciti: si può riprovare.
+        case retry
         /// Script che qui non si riesce a eseguire, e plugin.
         case scripts
         /// Storyboard, modelli Core ML e simili.
@@ -27,6 +29,7 @@ public struct ProjectGap: Equatable, Sendable, Identifiable {
     public var title: String {
         switch kind {
         case .files: "File creati dagli script"
+        case .retry: "Da creare di nuovo"
         case .scripts: "Script di build"
         case .resources: "Risorse compilate da Xcode"
         case .intents: "Azioni per Comandi Rapidi e Siri"
@@ -120,13 +123,22 @@ extension AppProject {
         try ([target] + extensions(of: target).filter(\.canBeCompiledHere)).map { ($0, try libraries(for: $0) + [$0]) }
     }
 
-    private func missingFiles(_ parts: [(target: ProjectTarget, modules: [ProjectTarget])], binaries: BinaryStore?, failed: Set<String>, canCreate: Bool = true) -> [String] {
+    /// I framework che si creano qui e che con questi sorgenti non sono riusciti. Il motivo può essere passeggero, o risolto da una versione nuova
+    /// dell'app: non impediscono di riprovare.
+    private func failedRecipes(_ parts: [(target: ProjectTarget, modules: [ProjectTarget])], binaries: BinaryStore?, failed: Set<String>) -> [String] {
+        guard RustRuntime.isAvailable, failed.contains(where: { $0.hasPrefix(RecipeRunner.keyPrefix) }) else { return [] }
+        return parts.flatMap(\.modules).flatMap(\.binaries).filter { binary in
+            guard locate(binary, store: binaries) == nil, let recipe = BinaryRecipe.find(for: binary.name, in: root), RecipeRunner.canRun(recipe) else { return false }
+            return failed.contains(RecipeRunner.key(recipe, in: root))
+        }.map(\.name)
+    }
+
+    private func missingFiles(_ parts: [(target: ProjectTarget, modules: [ProjectTarget])], binaries: BinaryStore?, canCreate: Bool = true) -> [String] {
         let modules = parts.flatMap(\.modules)
         let libraries = modules.flatMap(\.binaries).filter { binary in
             guard locate(binary, store: binaries) == nil else { return false }
-            // Ciò che si crea qui non manca, a meno che non sia già andata male.
-            guard canCreate, RustRuntime.isAvailable, let recipe = BinaryRecipe.find(for: binary.name, in: root), RecipeRunner.canRun(recipe) else { return true }
-            return failed.contains(RecipeRunner.key(recipe, in: root))
+            // Ciò che si crea qui non manca.
+            return !(canCreate && RustRuntime.isAvailable && RecipeRunner.canRun(BinaryRecipe.find(for: binary.name, in: root)))
         }.map(\.url)
         return (libraries + modules.flatMap(\.missing)).map { ProjectPaths.relative($0, to: root) }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
@@ -155,8 +167,10 @@ extension AppProject {
         func isRunnable(_ script: BuildScript) -> Bool { !failed.contains(script.id) && (try? script.parse()) != nil }
         // Un file che manca può crearlo uno script: si sa solo dopo averci provato.
         let mayBeCreated = runners.contains { $0.scripts.contains { !$0.isAfterCompile && isRunnable($0) } }
-        let files = missingFiles(parts, binaries: binaries, failed: failed).filter { !mayBeCreated || failed.contains(ScriptRunner.key(missing: $0)) }
+        let files = missingFiles(parts, binaries: binaries).filter { !mayBeCreated || failed.contains(ScriptRunner.key(missing: $0)) }
         if !files.isEmpty { gaps.append(.init(kind: .files, names: files.map { ($0 as NSString).lastPathComponent }, isOutdated: false)) }
+        let retries = failedRecipes(parts, binaries: binaries, failed: failed)
+        if !retries.isEmpty { gaps.append(.init(kind: .retry, names: retries.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }, isOutdated: false)) }
         add(.scripts, runners.flatMap { module in module.scripts.filter { !isRunnable($0) }.map(\.name) }) { $0.scripts == $1.scripts }
         add(.resources, modules.flatMap(\.files.compiledByXcode).map(\.lastPathComponent)) { $0.resources == $1.resources }
         // Di solito le azioni si descrivono qui: si sa che manca qualcosa solo dopo averci provato.
@@ -222,7 +236,7 @@ extension AppProject {
         }
         let modules = parts.flatMap(\.modules)
         return PreparationRequest(
-            target: target.name, product: target.productName, platform: platform.sdkName, files: missingFiles(parts, binaries: binaries, failed: [], canCreate: false),
+            target: target.name, product: target.productName, platform: platform.sdkName, files: missingFiles(parts, binaries: binaries, canCreate: false),
             folders: Set(modules.flatMap(\.folders).map { ProjectPaths.canonical($0) == ProjectPaths.canonical(root) ? "" : ProjectPaths.relative($0, to: root) }).sorted(),
             optional: Set(modules.flatMap(\.missingConfigurations).map { ProjectPaths.relative($0, to: root) }).sorted(),
             modules: Set(modules.filter { $0.kind == .library }.map(\.productName)).sorted(), companions: companions(of: target),

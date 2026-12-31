@@ -135,6 +135,11 @@ import FoundationNetworking
         await #expect(throws: BuildFailure.compiler(module: "Core", errors: 1)) { try await setup.build() }
         #expect(setup.events.diagnostics.first?.file == "Core/Core.swift")
         #expect(setup.events.diagnostics.first?.line == 3)
+        // Si può togliere solo ciò che riguarda quel modulo, oppure tutto; mai i file del progetto.
+        let leftovers = setup.events.leftovers
+        #expect(leftovers.contains { $0.title == "Tutti i file intermedi di questo progetto" && !$0.isSuspect } && leftovers.allSatisfy(\.exists), "\(leftovers.map(\.title))")
+        #expect(leftovers.flatMap(\.urls).allSatisfy { !ProjectPaths.isInside($0, root: setup.temp.root) || $0.path.contains("/Work/") || $0.path.contains("/ModuleCaches/") }, "\(leftovers.flatMap(\.urls))")
+        for item in leftovers { try item.remove() }
         setup.fake.failModule = nil
         _ = try await setup.build()
     }

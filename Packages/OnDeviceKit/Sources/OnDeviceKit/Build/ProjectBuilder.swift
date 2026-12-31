@@ -19,8 +19,12 @@ public enum BuildStage: String, Sendable, CaseIterable, Codable {
 public enum BuildEvent: Sendable {
     case stage(BuildStage)
     case log(String)
+    /// Righe che servono solo a capire un errore: stanno nel log condiviso e non sullo schermo.
+    case detail(String)
     case warning(String)
     case diagnostics([Diagnostic])
+    /// La compilazione non è riuscita, e questi file potrebbero esserne la causa.
+    case leftovers([BuildLeftover])
 }
 
 /// Le cartelle usate dal motore. Tutto ciò che contengono si può cancellare.
@@ -90,6 +94,14 @@ final class ModuleFolders {
         let name = "\(module)-\(context.prefix(12))"
         used.insert(name)
         return root.appendingPathComponent(name, isDirectory: true)
+    }
+
+    /// Le cartelle di un modulo, in tutte le sue versioni.
+    func folders(of module: String) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []).filter { url in
+            let name = url.lastPathComponent
+            return name.hasPrefix(module + "-") && name.count == module.count + 13
+        }
     }
 
     /// Dopo una compilazione completa, le versioni che nessuno ha usato non servono più.
@@ -175,6 +187,21 @@ public struct ProjectBuilder: Sendable {
     }
 
     public func build(_ request: BuildRequest) async throws -> BuildOutput {
+        do { return try await make(request) } catch {
+            if !(error is CancellationError) { report(.leftovers(leftovers(request, after: OnDeviceError.describe(error)))) }
+            throw error
+        }
+    }
+
+    /// Ciò che si può togliere qualunque sia l'errore. I passi che sanno che cosa non hanno compilato lo dicono da sé, prima.
+    private func leftovers(_ request: BuildRequest, after message: String) -> [BuildLeftover] {
+        let imported = (request.binaries?.installed ?? []).map(\.name).filter { message.contains(($0 as NSString).deletingPathExtension) }
+        return (imported.compactMap { name in
+            request.binaries?.url(name).map { BuildLeftover(name, "Il framework tenuto da parte: poi si crea o si importa di nuovo.", [$0]) }
+        } + [.everything(of: request.workID, in: folders)]).filter(\.exists)
+    }
+
+    private func make(_ request: BuildRequest) async throws -> BuildOutput {
         defer { BuildMarker.clear(folders) }
         report(.stage(.prepare))
         let missing = layout.missingParts()
@@ -234,13 +261,18 @@ public struct ProjectBuilder: Sendable {
             let env = try layout.environment(platform: request.platform, sdkVersion: request.sdkVersion, minOS: DeploymentTarget.minimum, moduleCaches: folders.moduleCaches, compilerID: compilerID)
             let tools = try ToolRunner(toolchain: toolchain, logs: logs)
             let commands = CompilerCommands(env: env, clang: { tools.clang([$0], label: "rust-c").first ?? ToolResult(exitCode: 1, log: "") }, link: { tools.link($0, label: "rust-link") }, scratch: work.appendingPathComponent("rust-tmp", isDirectory: true))
-            let runner = RecipeRunner(root: request.project.root, work: work.appendingPathComponent("rust", isDirectory: true), commands: commands, report: report)
+            let folder = work.appendingPathComponent("rust", isDirectory: true), log = CargoLog()
+            let runner = RecipeRunner(root: request.project.root, work: folder, commands: commands, report: report, cargo: log)
             do {
                 try store.install(try runner.run(recipe, name: missing.name, path: path), as: missing.name)
                 try store.setSource(source, of: missing.name)
             } catch is RecipeRunner.Offline {
                 throw OnDeviceError("Per creare \(missing.name) servono pacchetti da scaricare: controlla la connessione e riprova.")
             } catch {
+                if !(error is CancellationError) {
+                    let place = RustRuntime.current
+                    report(.leftovers(BuildLeftover.rust(script: recipe.script, crate: log.crate, work: folder, copy: runner.copy, home: place?.home, standard: place?.archive == nil ? nil : place?.root, isStandardDamaged: log.isStandardDamaged)))
+                }
                 if !(error is CancellationError) { request.prepared?.markScripts((request.prepared?.failedScripts ?? []).union([RecipeRunner.key(recipe, in: project.root)])) }
                 throw error
             }

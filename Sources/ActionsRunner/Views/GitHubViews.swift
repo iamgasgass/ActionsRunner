@@ -772,16 +772,7 @@ struct CloudJobView: View {
                 .overlay(alignment: .bottom) {
                     Group {
                         if isLive && !follow {
-                            Button { follow = true } label: {
-                                Label("Segui il log", systemImage: "arrow.down.to.line")
-                                    .font(.system(.subheadline, design: .rounded, weight: .semibold))
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 10)
-                                    .liquidGlassCard(cornerRadius: 22, borderOpacity: 0.18)
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.bottom, 18)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            FollowLogButton(title: "Segui il log") { follow = true }
                         }
                     }
                     .animation(.easeOut(duration: 0.2), value: follow)
@@ -1075,8 +1066,27 @@ struct ArtifactContentsView: View {
     }
 }
 
+/// Riporta alle ultime righe di un log dopo che si è scorso a mano.
+struct FollowLogButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: "arrow.down.to.line")
+                .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .liquidGlassCard(cornerRadius: 22, borderOpacity: 0.18)
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 18)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+}
+
 /// Smette di seguire il log quando l'utente scorre a mano (iOS 18+; su iOS 17 si usa il menu).
-private struct StopFollowOnScroll: ViewModifier {
+struct StopFollowOnScroll: ViewModifier {
     @Binding var follow: Bool
 
     func body(content: Content) -> some View {
@@ -1085,7 +1095,7 @@ private struct StopFollowOnScroll: ViewModifier {
                 if phase == .interacting { follow = false }
             }
         } else {
-            content
+            content.simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in follow = false })
         }
     }
 }

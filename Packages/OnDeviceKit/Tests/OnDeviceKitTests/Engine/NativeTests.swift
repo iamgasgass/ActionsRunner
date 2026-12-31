@@ -98,7 +98,7 @@ import Testing
     }
 
     @Test func wrapsAssembly() {
-        #expect(NativeCompiler.wrap(".ascii \"a\\n\"\n\n\tret") == "__asm__(\n\".ascii \\\"a\\\\n\\\"\\n\"\n\"\\tret\\n\"\n);\n")
+        #expect(Assembly.wrap(".ascii \"a\\n\"\n\n\tret") == "__asm__(\n\".ascii \\\"a\\\\n\\\"\\n\"\n\"\\tret\\n\"\n);\n")
     }
 
     /// Rilegge la mappa come fa clang.

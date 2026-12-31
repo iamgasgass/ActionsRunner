@@ -15,13 +15,18 @@ struct LocalBuildView: View {
     @State private var target = ""
     @State private var loadError: String?
     @State private var isLoading = true
-    @State private var showLog = false
+    /// File da togliere, in attesa di conferma, e se poi si ricompila.
+    @State private var removal: Removal?
+    @State private var isRemoving = false
+    @State private var removalProblem: String?
     /// Ciò che manca all'app, trovato da `PreparationCard`.
     @State private var gaps: [ProjectGap] = []
     @State private var confirmsIncomplete = false
     /// Aumenta a ogni lettura del progetto, per aggiornare ciò che ne dipende.
     @State private var revision = 0
     @AppStorage("ondevice.configuration") private var configuration = "Debug"
+
+    private struct Removal { let items: [BuildLeftover]; let thenBuilds: Bool }
 
     var body: some View {
         let model = engine.model(for: project)
@@ -45,13 +50,20 @@ struct LocalBuildView: View {
                 }
                 if model.state != .idle { progress(model) }
                 if case .succeeded(let output) = model.state { result(output) }
-                if !model.diagnostics.isEmpty { problems(model.diagnostics) }
                 if !model.log.isEmpty { log(model) }
+                if !model.isRunning, !model.leftovers.isEmpty { leftovers(model) }
+                if !model.diagnostics.isEmpty { problems(model.diagnostics) }
                 Text("ActionsRunner \(AppInfo.version)").font(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity)
             }
         }
         .navigationTitle("Compila sul dispositivo")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(removal?.items.count == 1 ? "Rimuovere \(removal!.items[0].title)?" : "Rimuovere i file?", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), titleVisibility: .visible, presenting: removal) { removal in
+            Button(removal.thenBuilds ? "Rimuovi e ricompila" : "Rimuovi", role: .destructive) { Task { await remove(removal) } }
+            Button("Annulla", role: .cancel) {}
+        } message: { removal in
+            Text((removal.items.count == 1 ? removal.items[0].detail : removal.items.map(\.title).joined(separator: ", ") + ".") + " I file del progetto non si toccano.")
+        }
         .task(id: configuration) { await load() }
         // Solo provando si scopre che uno script o un'azione qui non si possono creare.
         .onChange(of: model.isRunning) { _, isRunning in if !isRunning { revision += 1 } }
@@ -114,7 +126,7 @@ struct LocalBuildView: View {
                         start()
                     }
                     Button("Annulla", role: .cancel) {}
-                } message: { Text("Mancheranno: \(gaps.filter { !$0.isBlocking }.map(\.message).joined(separator: "; ")). Il resto dell'app funziona.") }
+                } message: { Text("Mancheranno: \(gaps.filter { !$0.isBlocking && $0.kind != .retry }.map(\.message).joined(separator: "; ")). Il resto dell'app funziona.") }
                 if !isLoading, loadError == nil, let obstacle { Text(obstacle).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
         }
@@ -130,7 +142,7 @@ struct LocalBuildView: View {
         return gaps.first(where: \.isBlocking).map { "Per compilare manca ancora qualcosa. \($0.message)." }
     }
 
-    private var optionalGaps: Set<String> { Set(gaps.filter { !$0.isBlocking }.map(\.id)) }
+    private var optionalGaps: Set<String> { Set(gaps.filter { !$0.isBlocking && $0.kind != .retry }.map(\.id)) }
     /// Le parti di cui è già stato accettato di fare a meno in questo progetto.
     private var accepted: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: "ondevice.accepted.\(project.id.uuidString)") ?? []) }
@@ -174,6 +186,9 @@ struct LocalBuildView: View {
             }
             if model.isRunning, let index = BuildStage.allCases.firstIndex(of: model.stage) {
                 ProgressView(value: Double(index), total: Double(BuildStage.allCases.count)).tint(Color.glassInk)
+                if let line = model.log.last(where: { $0.kind != .section && $0.kind != .info }) {
+                    Text(line.text.trimmingCharacters(in: .whitespaces)).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
                 Text("Tieni aperta l'app fino alla fine.").font(.footnote).foregroundStyle(.secondary)
             }
             if case .failed(let message) = model.state { GlassErrorText(message: message) }
@@ -249,18 +264,36 @@ struct LocalBuildView: View {
     }
 
     @ViewBuilder private func log(_ model: LocalBuildModel) -> some View {
-        Button { showLog.toggle() } label: {
-            Label(showLog ? "Nascondi il log" : "Mostra il log", systemImage: "text.alignleft")
+        NavigationLink { LocalLogView(title: project.name, model: model) } label: { Label(model.isRunning ? "Segui il log" : "Mostra il log", systemImage: "text.alignleft") }
+            .buttonStyle(LiquidGlassButtonStyle())
+        if let url = model.logURL {
+            ShareLink(item: url) { Label("Condividi il log", systemImage: "square.and.arrow.up") }
+                .buttonStyle(LiquidGlassButtonStyle())
         }
-        .buttonStyle(LiquidGlassButtonStyle())
-        if showLog {
-            let items = LogPanel.items(model.log, expandedGroups: [])
-            LazyVStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    LogPanelRow(item: item, isFirst: index == 0, isLast: index == items.count - 1) { _ in }
-                }
+    }
+
+    /// File intermedi che potrebbero essere rovinati, da togliere uno alla volta o insieme.
+    private func leftovers(_ model: LocalBuildModel) -> some View {
+        let suspects = model.leftovers.filter(\.isSuspect)
+        return VStack(alignment: .leading, spacing: 14) {
+            GlassSectionHeading(title: "File danneggiati?", subtitle: "Se l'errore si ripete senza motivo, togli i file rimasti dalla compilazione: si ricreano da soli. I file del progetto non si toccano.", symbol: "trash")
+            ForEach(model.leftovers) { item in LeftoverRow(item: item) { removal = Removal(items: [item], thenBuilds: false) } }
+            if !suspects.isEmpty {
+                Button { removal = Removal(items: suspects, thenBuilds: true) } label: { Label(isRemoving ? "Rimozione…" : "Rimuovi e ricompila", systemImage: "arrow.clockwise") }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    .disabled(obstacle != nil || target.isEmpty || isLoading)
             }
+            if let removalProblem { GlassErrorText(message: removalProblem) }
         }
+        .glassSection()
+        .disabled(isRemoving)
+    }
+
+    private func remove(_ removal: Removal) async {
+        isRemoving = true
+        removalProblem = await engine.remove(removal.items, of: project)
+        isRemoving = false
+        if removalProblem == nil, removal.thenBuilds { start() } else { await load() }
     }
 
     private func load() async {
@@ -285,6 +318,109 @@ struct LocalBuildView: View {
             loadError = OnDeviceError.describe(error)
         }
         isLoading = false
+    }
+}
+
+private struct LeftoverRow: View {
+    let item: BuildLeftover
+    let remove: () -> Void
+    @State private var bytes: Int64?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).font(.system(.subheadline, design: .rounded, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                Text([bytes.map(Format.bytes), item.detail].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button(role: .destructive, action: remove) { Image(systemName: "trash") }.accessibilityLabel("Rimuovi \(item.title)")
+        }
+        // Contare i file di un progetto grande richiede qualche secondo.
+        .task(id: item) { bytes = await Task.detached(priority: .utility) { [item] in item.bytes }.value }
+    }
+}
+
+// MARK: - Log
+
+/// Il log di una compilazione sul dispositivo. Segue le ultime righe finché non si scorre a mano.
+struct LocalLogView: View {
+    let title: String
+    let model: LocalBuildModel
+    @State private var follow = true
+    private static let bottomID = "log-bottom"
+
+    var body: some View {
+        let items = LogPanel.items(model.log, expandedGroups: [])
+        ScrollViewReader { proxy in
+            ZStack {
+                AppGlassBackground()
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            LogPanelRow(item: item, isFirst: index == 0, isLast: index == items.count - 1) { _ in }
+                        }
+                        Color.clear.frame(height: 1).id(Self.bottomID)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 12)
+                    .padding(.bottom, 80)
+                }
+                .modifier(StopFollowOnScroll(follow: $follow))
+            }
+            .onChange(of: model.log.last?.id) { _, _ in scrollToTail(proxy) }
+            .onChange(of: follow) { _, isOn in if isOn { withAnimation(.easeOut(duration: 0.25)) { scrollToTail(proxy) } } }
+            .task {
+                // Le righe esistono solo dopo la prima disposizione.
+                try? await Task.sleep(for: .milliseconds(200))
+                scrollToTail(proxy)
+            }
+            .overlay(alignment: .bottom) {
+                Group { if !follow { FollowLogButton(title: model.isRunning ? "Segui il log" : "Vai alla fine") { follow = true } } }
+                    .animation(.easeOut(duration: 0.2), value: follow)
+            }
+        }
+        .safeAreaInset(edge: .top) { status }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if model.isRunning { Toggle("Segui il log", isOn: $follow) }
+                    if let url = model.logURL { ShareLink(item: url) { Label("Condividi il log", systemImage: "square.and.arrow.up") } }
+                    if model.isRunning { Button(role: .destructive) { model.cancel() } label: { Label("Annulla la compilazione", systemImage: "stop.fill") }.disabled(model.isCancelling) }
+                } label: { Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)) }
+                .accessibilityLabel("Azioni del log")
+            }
+        }
+    }
+
+    // Senza animazione: durante una compilazione le righe arrivano più in fretta di quanto duri.
+    private func scrollToTail(_ proxy: ScrollViewProxy) { if follow { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+
+    /// A che punto è, anche mentre si legge il log.
+    @ViewBuilder private var status: some View {
+        if model.state != .idle {
+            HStack(spacing: 10) {
+                switch model.state {
+                case .running: ProgressView().tint(Color.glassInk); Text(model.stage.title)
+                case .succeeded: StatusIcon(status: .completed, conclusion: .success); Text("Compilazione riuscita")
+                case .cancelled: StatusIcon(status: .completed, conclusion: .cancelled); Text("Compilazione annullata")
+                default: StatusIcon(status: .completed, conclusion: .failure); Text("Compilazione non riuscita")
+                }
+                Spacer(minLength: 0)
+                if let start = model.startedAt {
+                    TimelineView(.periodic(from: start, by: 1)) { context in
+                        Text(Format.duration((model.finishedAt ?? context.date).timeIntervalSince(start))).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+            }
+            .font(.system(.footnote, design: .rounded, weight: .semibold))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .liquidGlassCard(cornerRadius: 20, borderOpacity: 0.14)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 4)
+        }
     }
 }
 

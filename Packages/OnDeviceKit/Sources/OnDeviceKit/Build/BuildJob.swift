@@ -225,7 +225,10 @@ struct BuildJob {
         switch runner.run(packages, progress: { report(.log("Compilo \($0.module) (\($0.index)/\($0.total))…")) }) {
         case .built(_, let reused): if !reused.isEmpty { report(.log("Moduli già compilati: \(reused.joined(separator: ", ")).")) }
         case .setupFailed(let message): throw OnDeviceError(message)
-        case .failed(let step, let code, let log): throw failure(module: "\(step.package)/\(step.module)", code: code, log: log, root: step.packageRoot)
+        case .failed(let step, let code, let log):
+            var suspects = [BuildLeftover("Modulo \(step.module)", "Si ricompila.", [step.directory])]
+            if ProjectPaths.isInside(step.packageRoot, root: folders.packages) { suspects.append(.init("Sorgenti di \(step.package)", "Si riscaricano: serve Internet.", isSuspect: false, [step.packageRoot])) }
+            throw failure(module: "\(step.package)/\(step.module)", code: code, log: log, root: step.packageRoot, suspects: suspects)
         }
     }
 
@@ -364,7 +367,7 @@ struct BuildJob {
             objects += output.objects
             let diagnostics = DiagnosticsParser.parse(log: output.log, snapshotDir: request.project.root.path)
             if !diagnostics.isEmpty { report(.diagnostics(diagnostics)) }
-        } catch let error as SwiftModuleCompiler.Failure { throw failure(module: name, code: error.exitCode, log: error.log, root: request.project.root) }
+        } catch let error as SwiftModuleCompiler.Failure { throw failure(module: name, code: error.exitCode, log: error.log, root: request.project.root, suspects: compiled(name)) }
         if let header { try headers.add(swiftHeader: header, of: module.target) }
         try extractConstants(name, sources: sources, context: context, arguments: arguments)
         guard isLibrary else { return nil }
@@ -437,13 +440,19 @@ struct BuildJob {
             let diagnostics = DiagnosticsParser.parse(log: output.log, snapshotDir: request.project.root.path)
             if !diagnostics.isEmpty { report(.diagnostics(diagnostics)) }
         } catch let error as NativeCompiler.Failure {
-            throw failure(module: name, code: error.exitCode, log: error.log, root: request.project.root)
+            throw failure(module: name, code: error.exitCode, log: error.log, root: request.project.root, suspects: compiled(name))
         }
     }
 
     private static func plainName(_ text: String?) -> String? { text.flatMap { !$0.isEmpty && !$0.contains("/") && !$0.contains("\"") ? $0 : nil } }
 
-    private func failure(module: String, code: Int32, log: String, root: URL) -> BuildFailure {
+    private func compiled(_ module: String) -> [BuildLeftover] { [.init("File compilati di \(module)", "Si ricompila solo questa parte.", products.folders(of: module))] }
+
+    /// - suspects: i file intermedi del modulo, che potrebbero essere rovinati.
+    private func failure(module: String, code: Int32, log: String, root: URL, suspects: [BuildLeftover] = []) -> BuildFailure {
+        // I moduli di sistema già tradotti sono in comune fra tutti: rifarli richiede minuti, quindi solo se se ne parla.
+        let system = [".pcm", ".swiftmodule'", "malformed", "module cache", "could not build module", "failed to build module"].contains { log.contains($0) }
+        report(.leftovers((suspects + (system ? [.init("Moduli di sistema già tradotti", "Si rifanno alla prossima compilazione: può richiedere qualche minuto.", isSuspect: suspects.isEmpty, [URL(fileURLWithPath: env.moduleCachePath)])] : [])).filter(\.exists)))
         // Percorsi brevi: quello del contenitore, soprattutto in LiveContainer, occupa mezzo schermo.
         let prefixes = [root.path, root.resolvingSymlinksInPath().path].flatMap { ["/private\($0)/", "\($0)/"] }
         report(.log(prefixes.reduce(log) { $0.replacingOccurrences(of: $1, with: "") }))
@@ -479,6 +488,7 @@ struct BuildJob {
         let result = tools.link(arguments, label: "link")
         guard result.succeeded, FileManager.default.fileExists(atPath: executable.path) else {
             report(.log(result.log))
+            report(.leftovers([BuildLeftover("File collegati di \(app.name)", "Si ricompila l'app; i pacchetti restano.", [executable.deletingLastPathComponent(), work.appendingPathComponent("system-libraries")] + modules.flatMap { products.folders(of: $0.target.moduleName) })].filter(\.exists)))
             let line = result.log.split(whereSeparator: \.isNewline).first { $0.contains("error:") } ?? "vedi il log."
             throw BuildFailure.linker(line.replacingOccurrences(of: "ld64.lld: error: ", with: "").replacingOccurrences(of: "error: ", with: ""))
         }

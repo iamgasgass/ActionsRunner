@@ -7,10 +7,14 @@ struct RecipeRunner {
     let work: URL
     let commands: CompilerCommands
     let report: ProjectBuilder.Report
+    var cargo = CargoLog()
+    /// La copia del progetto in cui lavora lo script.
+    var copy: URL { work.appendingPathComponent("progetto", isDirectory: true) }
 
     static func canRun(_ recipe: BinaryRecipe?) -> Bool { recipe?.usesRust == true && RustRuntime.isAvailable }
     /// Per ricordare che non è riuscita: se cambiano i sorgenti si riprova.
-    static func key(_ recipe: BinaryRecipe, in root: URL) -> String { "ricetta:\(recipe.script):\(fingerprint(recipe, in: root))" }
+    static let keyPrefix = "ricetta:"
+    static func key(_ recipe: BinaryRecipe, in root: URL) -> String { "\(keyPrefix)\(recipe.script):\(fingerprint(recipe, in: root))" }
 
     /// Cambia quando cambiano lo script o i pacchetti in Rust: le cartelle con un `Cargo.toml`, con tutto ciò che contengono.
     static func fingerprint(_ recipe: BinaryRecipe, in root: URL) -> String {
@@ -31,7 +35,7 @@ struct RecipeRunner {
     /// Restituisce il framework creato, dentro alla copia.
     /// - path: dove il progetto se lo aspetta, relativo alla radice.
     func run(_ recipe: BinaryRecipe, name: String, path: String) throws -> URL {
-        let copy = work.appendingPathComponent("progetto", isDirectory: true), temporary = work.appendingPathComponent("tmp", isDirectory: true), fm = FileManager.default
+        let copy = copy, temporary = work.appendingPathComponent("tmp", isDirectory: true), fm = FileManager.default
         try? fm.removeItem(at: temporary)
         try fm.createDirectory(at: temporary, withIntermediateDirectories: true)
         try sync(to: copy)
@@ -40,8 +44,8 @@ struct RecipeRunner {
         try? fm.removeItem(at: expected)
 
         let files = ShellFiles(copyOf: ShellFiles(root: root, shadow: work.appendingPathComponent("modifiche", isDirectory: true), writable: [], temporary: temporary), at: copy)
-        let report = report
-        files.rust = RustCommands(commands: commands) { line in if !line.trimmingCharacters(in: .whitespaces).isEmpty { report(.log(line)) } }
+        let report = report, cargo = cargo
+        files.rust = RustCommands(commands: commands) { line in cargo.take(line).forEach(report) }
         let script = copy.appendingPathComponent(recipe.script), output = ShellOutput(), problems = ShellOutput()
         guard let text = try? String(contentsOf: script, encoding: .utf8) else { throw OnDeviceError("Non trovo \(recipe.script).") }
         var environment = ["HOME": "/Users/runner", "USER": "runner", "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "SHELL": "/bin/bash", "TMPDIR": "/tmp/", "LANG": "en_US.UTF-8", "CI": "true"]
@@ -60,8 +64,10 @@ struct RecipeRunner {
         if code != 0, Self.isAboutTheNetwork(messages) { throw Offline() }
         guard code == 0 else {
             // Quelli di cargo si sono già visti: qui ci sono anche quelli dello script.
-            if let last = messages.split(separator: "\n").last { report(.log(String(last))) }
-            throw OnDeviceError("\(recipe.script) è finito con l'errore \(code): il motivo è nel log.")
+            let last = messages.split(separator: "\n").last.map(String.init)
+            if let last { report(.log(last)) }
+            let part = cargo.crate.map { " compilando \($0.name)\($0.version.map { " \($0)" } ?? "")" } ?? ""
+            throw OnDeviceError("\((recipe.script as NSString).lastPathComponent) è finito con l'errore \(code)\(part)\((cargo.reason ?? last.map { LogText.short($0) }).map { ":\n\($0)" } ?? ".")")
         }
         if fm.fileExists(atPath: expected.path) { return expected }
         // Alcuni script lo lasciano altrove, e un passaggio successivo lo sposta.
