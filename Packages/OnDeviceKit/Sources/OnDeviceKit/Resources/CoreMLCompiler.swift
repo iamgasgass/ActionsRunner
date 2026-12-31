@@ -75,7 +75,8 @@ enum CoreMLCompiler {
         func parameters() -> String { zip(names, inputs).map { "\($0): \($1.type)\($1.isOptional ? "? = nil" : "")" }.joined(separator: ", ") }
         let arguments = names.map { "\($0): \($0)" }.joined(separator: ", ")
 
-        var text = "import CoreML\nimport Foundation\n\n/// Valori in ingresso di \(name)\n@available(iOS 12.0, *)\nclass \(className)Input : MLFeatureProvider {\n"
+        // Le classi di Core ML non sono `Sendable`: in Swift 6, con tutto sul MainActor, `load` e `prediction` darebbero errore.
+        var text = "@preconcurrency import CoreML\nimport Foundation\n\n/// Valori in ingresso di \(name)\n@available(iOS 12.0, *)\nclass \(className)Input : MLFeatureProvider {\n"
         for (name, feature) in zip(names, inputs) { text += "    var \(name): \(feature.type)\(feature.isOptional ? "?" : "")\n" }
         text += "    var featureNames: Set<String> { [\(inputs.map { literal($0.name) }.joined(separator: ", "))] }\n    func featureValue(for featureName: String) -> MLFeatureValue? {\n"
         for (name, feature) in zip(names, inputs) {

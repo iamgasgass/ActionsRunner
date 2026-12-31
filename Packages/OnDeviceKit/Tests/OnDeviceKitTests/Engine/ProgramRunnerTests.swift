@@ -21,6 +21,44 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
     }
     private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self) }
 
+    /// Vero se il thread principale non crede di essere dentro a un task: il pezzo di un programma, abbandonato a metà, lo lascerebbe così.
+    private func mainThreadIsFree() -> Bool {
+        nonisolated(unsafe) var isFree = false
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { isFree = withUnsafeCurrentTask { $0 == nil }; done.signal() }
+        return done.wait(timeout: .now() + 10) == .success && isFree
+    }
+
+    /// Un programma con `main` asincrono prosegue sul thread principale dell'app, e finisce lì.
+    @Test func asyncProgramsLeaveTheMainThreadAsItWas() throws {
+        let work = try makeScratchDirectory(), source = work.appendingPathComponent("A.swift"), program = work.appendingPathComponent("a")
+        try #"""
+        import Foundation
+        @main struct A {
+            @TaskLocal static var nota = "-"
+            static func main() async {
+                try? await Task.sleep(for: .milliseconds(5))
+                await Self.$nota.withValue("sì") {
+                    await Task.yield()
+                    print(Self.nota, Thread.isMainThread)
+                    switch CommandLine.arguments.last {
+                    case "esce": exit(4)
+                    case "rotto": let vuoto: [Int] = []; print(vuoto[CommandLine.arguments.count])
+                    default: break
+                    }
+                }
+            }
+        }
+        """#.write(to: source, atomically: true, encoding: .utf8)
+        try run("swiftc", "-O", "-parse-as-library", "-swift-version", "5", "-target", "arm64-apple-macos15.0", source.path, "-o", program.path)
+        #expect(mainThreadIsFree())
+        for (word, code) in [("esce", 4), ("rotto", 134), ("finisce", 0), ("esce", 4)] as [(String, Int32)] {
+            let result = try ProgramRunner.run(program, arguments: [word], environment: [:], folder: work, scratch: work)
+            #expect(result.code == code && text(result.output) == "sì true\n", "\(word): \(result.code) \(text(result.output)) \(text(result.error))")
+            #expect(mainThreadIsFree(), "dopo \(word)")
+        }
+    }
+
     @Test func swiftProgram() throws {
         let work = try makeScratchDirectory(), source = work.appendingPathComponent("main.swift"), program = work.appendingPathComponent("prova")
         try #"""
@@ -167,6 +205,7 @@ extension InsideTheApp { @Suite(.serialized) struct ProgramRunnerTests {
             let result = try ProgramRunner.run(program, arguments: [request.path, answer.path], environment: [:], folder: work, scratch: work)
             #expect(result.code == 0 && text(result.error) == "note: qui\n", "\(text(result.error))")
             let command = try #require(try JSONDecoder().decode(PluginOutput.self, from: Data(contentsOf: answer)).commands.first)
+            #expect(mainThreadIsFree())
             #expect(command.title == "a.yaml" && command.arguments == ["/p/T/a.yaml", "/w/a.swift"] && command.outputs == ["/w/a.swift"] && command.executable == "/bin/gen")
         }
         input.target = "p/Manca"

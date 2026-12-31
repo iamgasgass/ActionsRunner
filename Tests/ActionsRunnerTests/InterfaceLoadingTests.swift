@@ -98,13 +98,15 @@ import XCTest
             describe(controller, 0)
             out += views([controller.view!])
         }
+        // Senza schermate con un nome resta la prima, se c'è.
+        if out.isEmpty, let first = story.instantiateInitialViewController() { describe(first, 0); out += views([first.view!]) }
         return out
     }
 
     func testUIKitReadsOurStoryboards() throws {
         let files = try Self.samples.get(), sources = files.keys.filter { $0.hasPrefix("in/") && $0.hasSuffix(".storyboard") && !$0.contains(".lproj/") }.sorted()
         XCTAssertGreaterThan(sources.count, 20)
-        var refused: [String] = []
+        var refused: [String] = [], empty: [String] = []
         for source in sources {
             let name = (String(source.dropLast(11)) as NSString).lastPathComponent, folder = "\(name)/\(name).storyboardc/"
             print("ONDEVICE storyboard \(name)")
@@ -121,8 +123,12 @@ import XCTest
                 // Alcuni esempi servono solo a confrontare i file: UIKit non apre nemmeno quelli creati da Xcode.
                 print("ONDEVICE storyboard \(name): UIKit rifiuta anche quello di Xcode (\(theirProblem))")
                 refused.append(name)
+            } else if wanted.isEmpty {
+                // Non c'è niente da aprire, nemmeno in quello di Xcode.
+                XCTAssertEqual(ours, [], name)
+                empty.append(name)
             } else { compare(name, ours, wanted) }
         }
-        XCTAssertLessThan(refused.count, sources.count / 4, "\(refused)")
+        XCTAssertLessThan(refused.count + empty.count, sources.count / 4, "\(refused) \(empty)")
     }
 }

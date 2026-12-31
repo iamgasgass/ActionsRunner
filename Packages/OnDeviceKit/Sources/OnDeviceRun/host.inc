@@ -126,6 +126,34 @@ const void *odrun_risky_caller(void) { return (const void *)risky_from; }
 static struct sigaction old[NSIG];
 static const int signals[] = {SIGSEGV, SIGBUS, SIGTRAP, SIGILL};
 
+/// Il pezzo di un `Task` di Swift, che il sistema esegue su un thread qualunque dei suoi (quello principale, per esempio), torna solo dopo aver
+/// sospeso il suo task: se non lo fa, per quel thread il task resta quello in corso, e il primo che lo usa trova memoria di un altro. Un
+/// programma che finisce lì in mezzo va quindi sospeso, per sempre, come farebbe `withUnsafeContinuation`.
+/// - caller: chi aspetta che il pezzo finisca.
+static void suspend_task(uint64_t caller) {
+    static void *(*current)(void), *(*suspend)(void *, size_t);
+    if (!current) { suspend = (void *(*)(void *, size_t))dlsym(RTLD_DEFAULT, "swift_continuation_init"); current = (void *(*)(void))dlsym(RTLD_DEFAULT, "swift_task_getCurrent"); }
+    Dl_info theirs, owner;
+    // Una funzione normale chiamata da un compilatore dell'app, dentro a un task dell'app, non c'entra.
+    if (!current || !suspend || !dladdr((void *)caller, &theirs) || !dladdr((void *)suspend, &owner) || theirs.dli_fbase != owner.dli_fbase || !current()) return;
+    // Il task lo ricorda finché esiste, cioè sempre. 4: si considera già sospeso, senza chiamare `swift_continuation_await`.
+    void *context = calloc(1, 512);
+    if (context) suspend(context, 4);
+}
+
+/// Al posto del codice di un programma già finito.
+static uint64_t retired(void) { suspend_task((uint64_t)__builtin_return_address(0)); return 0; }
+
+/// LLVM, che ha un gestore suo, rimette a posto quello di prima e aspetta che l'errore si ripeta: se il precedente è il nostro, i due si
+/// rimandano lo stesso errore per sempre, e l'app resta ferma invece di chiudersi.
+static bool is_bouncing(uint64_t pc, uint64_t sp, const void *address) {
+    static _Atomic uint64_t last;
+    static _Atomic int times;
+    uint64_t now = pc ^ sp << 17 ^ sp >> 47 ^ (uint64_t)(uintptr_t)address << 29 ^ (uint64_t)(uintptr_t)address >> 35 ^ (uint64_t)(uintptr_t)pthread_self() << 7;
+    if (atomic_exchange(&last, now) != now) { atomic_store(&times, 0); return false; }
+    return atomic_fetch_add(&times, 1) >= 8;
+}
+
 /// Chi salta al codice da leggere finisce qui, e la chiamata prosegue nell'esecutore: al suo posto ci sono istruzioni non valide dell'app
 /// (`odrun_cover`), oppure l'indirizzo non è allineato (`callable`), oppure la pagina non è eseguibile (dove il sistema lo segnala).
 static void on_fault(int number, siginfo_t *info, void *context) {
@@ -138,7 +166,7 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         if (number != SIGILL && !(pc & 3)) { atomic_fetch_add(&risky, 1); risky_from = REGISTER_LR(u); }
         pc &= ~(uint64_t)3;
         // Un thread nato quando il programma era già finito.
-        if (code->is_retired) { REGISTER(u, 0) = 0; REGISTER_PC(u) = REGISTER_LR(u); errno = saved; return; }
+        if (code->is_retired) { REGISTER_PC(u) = (uint64_t)retired; errno = saved; return; }
         Thread *thread = this_thread();
         if (!thread) _exit(70);
         uint64_t sp = REGISTER_SP(u);
@@ -189,6 +217,7 @@ static void on_fault(int number, siginfo_t *info, void *context) {
         if (address) { REGISTER(u, 0) = address; REGISTER_PC(u) = (uint64_t)unavailable; errno = saved; return; }
     }
     if (thread && thread->current) { thread->fault = pc; REGISTER_PC(u) = (uint64_t)(number == SIGSEGV || number == SIGBUS ? bad_access : trapped); errno = saved; return; }
+    if (is_bouncing(pc, REGISTER_SP(u), info->si_addr)) { signal(number, SIG_DFL); return; }
     odrun_record(number, info, context);
     struct sigaction *next = &old[number];
     if (next->sa_flags & SA_SIGINFO) { next->sa_sigaction(number, info, context); return; }
@@ -384,6 +413,7 @@ static _Noreturn void stop(int status, int code, const char *message) {
         while (outer->previous) outer = outer->previous;
         thread->current = NULL;
         leave_program(thread);
+        suspend_task(outer->kept[11]);
         odrun_unwind(outer->kept);
     }
     for (;;) pause();
