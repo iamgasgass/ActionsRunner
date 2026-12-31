@@ -46,10 +46,10 @@ enum ResourceCompiler {
         var result = try compile(models: all(["xcdatamodeld", "xcdatamodel"]), module: module, into: folder)
         let catalogs = all(["xcassets"]).map { AssetCatalog($0, root: root) }, shaders = all(["metal"])
         if !catalogs.isEmpty {
-            let output = try AssetRenderer(directory: folder.appendingPathComponent("assets", isDirectory: true)).render(catalogs)
+            let output = try AssetCompiler(directory: folder.appendingPathComponent("assets", isDirectory: true), options: .init(minOS: minOS)).compile(catalogs)
             result.files += output.files
-            result.warnings += catalogs.flatMap(\.warnings) + output.warnings
-            if hasSwift, let text = AssetSymbols.source(own: catalogs, all: catalogs, symbolExtensions: false, bundle: "Bundle.module") {
+            result.warnings += output.warnings
+            if hasSwift, let text = AssetSymbols.source(catalogs, symbolExtensions: false, bundle: "Bundle.module") {
                 result.sources.append(try write(text, as: AssetSymbols.fileName, in: folder))
             }
         }

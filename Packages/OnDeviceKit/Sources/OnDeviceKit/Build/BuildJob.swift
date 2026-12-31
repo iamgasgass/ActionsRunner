@@ -27,7 +27,7 @@ struct BuildJob {
     private var modules: [Module] = []
     private var env: BuildEnvironment!
     private var packages = PackageBuildPlan(steps: [])
-    private var assets = AssetRenderer.Output()
+    private var assets = AssetCompiler.Output()
     private var objects: [String] = []
     /// I valori da cui si ricavano le azioni per Comandi Rapidi, di ogni modulo.
     private var constants: [URL] = []
@@ -236,39 +236,25 @@ struct BuildJob {
 
     mutating func convertAssets() throws {
         report(.stage(.resources))
-        let iconName = app.settings["ASSETCATALOG_COMPILER_APPICON_NAME"] ?? "AppIcon"
         for index in modules.indices {
             modules[index].catalogs = modules[index].target.files.assetCatalogs.map { AssetCatalog($0, root: request.project.owner(of: $0)) }
         }
         try compileModelsAndShaders()
-        let all = modules.reversed().flatMap(\.catalogs)
+        // I framework interni sono nell'app: il catalogo è uno solo, e per i nomi uguali vale quello dell'app.
+        let all = modules.reversed().flatMap(\.catalogs), settings = app.settings
         if all.isEmpty { return }
-        var icons = modules.last?.catalogs.map(\.icons).reduce(into: [:]) { $0.merge($1) { first, _ in first } } ?? [:]
-        let icon = icons.removeValue(forKey: iconName)
-        if !app.settings.isTrue("ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS") {
-            let wanted = Set(app.settings.words("ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES"))
-            icons = icons.filter { wanted.contains($0.key) }
-        }
-        let compiled = assets.files
-        assets = try AssetRenderer(directory: work.appendingPathComponent("assets", isDirectory: true)).render(all, icon: icon, alternates: icons)
-        assets.files += compiled
-        for warning in all.flatMap(\.warnings) + assets.warnings { warn(warning) }
-        let accent = app.settings["ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME"]
-        if all.contains(where: { $0.images.contains(where: \.hasDarkVariant) }), modules.contains(where: { Self.sources(of: $0.target, contain: #"UIImage\(named:"#) }) {
-            warn("UIImage(named:) mostra sempre la variante chiara delle immagini: per l'aspetto scuro usa Image(\"nome\") o UIImage.nome.")
-        }
+        report(.log("Compilo i cataloghi (\(all.count))…"))
+        var options = AssetCompiler.Options(minOS: env.minOS, families: Set(InfoPlistBuilder.families(settings)), icon: isExtension ? nil : settings["ASSETCATALOG_COMPILER_APPICON_NAME"] ?? "AppIcon",
+                                            accent: settings["ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME"])
+        options.alternates = settings.isTrue("ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS") ? nil : Set(settings.words("ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES"))
+        let output = try AssetCompiler(directory: work.appendingPathComponent("assets", isDirectory: true), options: options).compile(all)
+        assets.files += output.files
+        assets.info = output.info
+        output.warnings.forEach(warn)
         for index in modules.indices where !modules[index].target.files.swift.isEmpty {
-            let settings = modules[index].target.settings
-            // Un `accentColor` definito dal progetto ha la precedenza.
-            let ownAccent = Self.sources(of: modules[index].target, contain: #"(var|let)\s+accentColor\b"#)
-            guard let source = AssetSymbols.source(own: modules[index].catalogs, all: all,
-                                                   symbolExtensions: settings.isTrue("ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS"),
-                                                   accent: ownAccent ? nil : accent, isApp: !isExtension && index == modules.count - 1) else { continue }
-            let folder = work.appendingPathComponent("generated/\(modules[index].target.moduleName)", isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let file = folder.appendingPathComponent(AssetSymbols.fileName)
-            try source.write(to: file, atomically: true, encoding: .utf8)
-            modules[index].generated.append(file)
+            let target = modules[index].target
+            guard let source = AssetSymbols.source(modules[index].catalogs, symbolExtensions: target.settings.isTrue("ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS")) else { continue }
+            modules[index].generated.append(try ResourceCompiler.write(source, as: AssetSymbols.fileName, in: work.appendingPathComponent("generated/\(target.moduleName)", isDirectory: true)))
         }
     }
 
@@ -407,13 +393,21 @@ struct BuildJob {
         request.prepared?.markIntents(current.intents, reason: reason)
     }
 
+    /// Le frasi delle scorciatoie per Siri. Senza, le scorciatoie ci sono comunque.
+    private func siriFiles(_ metadata: Data, _ info: [String: Any]) throws -> [(String, Data)] {
+        guard !isExtension, let identifier = info["CFBundleIdentifier"] as? String, let name = (info["CFBundleDisplayName"] ?? info["CFBundleName"]) as? String else { return [] }
+        let phrases = try SiriPhrases(metadata: metadata, bundleIdentifier: identifier, appName: name, language: info["CFBundleDevelopmentRegion"] as? String ?? "en",
+                                      lists: URL(fileURLWithPath: env.resourceDir).appendingPathComponent("siri", isDirectory: true))
+        return try phrases?.files() ?? []
+    }
+
     /// `Metadata.appintents`, se l'app o l'estensione ha azioni.
-    private func intentFiles() -> [(path: String, url: URL)] {
+    private func intentFiles(_ info: [String: Any]) -> [(path: String, url: URL)] {
         guard !constants.isEmpty else { return [] }
         do {
             let metadata = try AppIntentsMetadata(values: constants.map { try Data(contentsOf: $0) })
             guard !metadata.isEmpty else { return [] }
-            let files = try metadata.write(into: work.appendingPathComponent("intents/\(AppIntentsMetadata.folder)", isDirectory: true))
+            let files = try metadata.write(into: work.appendingPathComponent("intents/\(AppIntentsMetadata.folder)", isDirectory: true)) { [self] in try siriFiles($0, info) }
             if !missesIntents { request.prepared?.clearIntents(current.intents) }
             if !metadata.actions.isEmpty { report(.log("Azioni per Comandi Rapidi: \(metadata.actions.count).")) }
             return files
@@ -534,13 +528,14 @@ struct BuildJob {
             return FileTree.allFiles(in: root).contains { path, _ in path.split(separator: "/").contains { $0 == "\(name).storyboardc" || $0 == "\(name).nib" } }
         }
         var info = try InfoPlistBuilder(target: app, sourceRoot: modules.last!.sourceRoot, root: request.project.root, overlay: request.project.overlay, scripted: request.project.scripted, executableName: executableName,
-                                        minOS: env.minOS, sdkVersion: env.sdkVersion, platform: request.platform, hasStoryboard: hasStoryboard).build(icon: assets.iconInfo, warn: warn)
+                                        minOS: env.minOS, sdkVersion: env.sdkVersion, platform: request.platform, hasStoryboard: hasStoryboard,
+                                        resources: URL(fileURLWithPath: env.resourceDir), sdk: URL(fileURLWithPath: env.sdk)).build(assets: assets.info, warn: warn)
         if let reference { info = reference.complete(info) }
         let bundle = work.appendingPathComponent("app/\(app.wrapperName)", isDirectory: true)
         try? FileManager.default.removeItem(at: bundle.deletingLastPathComponent())
         try FileManager.default.createDirectory(at: bundle.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Un catalogo di testi che non si riesce a compilare va segnalato, non ignorato: `assemble` lancia un errore.
-        try GuestBundleAssembler.assemble(executable: executable, executableName: executableName, infoPlist: info, assets: resources(executableName: executableName),
+        try GuestBundleAssembler.assemble(executable: executable, executableName: executableName, infoPlist: info, assets: resources(executableName: executableName, info: info),
                                           resourceBundles: packages.resourceBundles, into: bundle)
         if isExtension { info = try finish(bundle, info) }
         return Bundle(target: app, url: bundle, info: info, libraries: (modules.flatMap(\.binaries) + packages.binaries).compactMap(\.embed))
@@ -595,11 +590,11 @@ struct BuildJob {
     }
 
     /// Le risorse dell'app e dei framework interni, che finiscono tutte nella cartella dell'app perché il codice è collegato staticamente.
-    private func resources(executableName: String) -> [(path: String, url: URL)] {
+    private func resources(executableName: String, info: [String: Any]) -> [(path: String, url: URL)] {
         var result: [(path: String, url: URL)] = []
         var taken = Set<String>()
         let project = modules.reversed().flatMap { $0.target.files.resources.map { (path: $0.destination, url: $0.url) } }
-        for file in project + assets.files + intentFiles() {
+        for file in project + assets.files + intentFiles(info) {
             let parts = file.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
             guard parts.count <= AssetPath.maxDepth, parts.allSatisfy(AssetName.isPlainName), !AssetPath.isReservedTopLevel(parts[0], executableName: executableName) else {
                 warn("Risorsa \(file.path) non inclusa: il nome è riservato o non valido.")

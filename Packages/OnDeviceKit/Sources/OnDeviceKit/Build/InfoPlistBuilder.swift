@@ -15,12 +15,17 @@ struct InfoPlistBuilder {
     /// Vero se lo storyboard con questo nome, già compilato, è tra i file preparati su GitHub.
     var hasStoryboard: (String) -> Bool = { _ in false }
 
+    /// La cartella con `xcode.json`: le chiavi con cui Xcode dichiara la propria versione, che qualche servizio controlla.
+    var resources: URL?
+    var sdk: URL?
+
     private var isExtension: Bool { target.kind == .appExtension }
 
     private static let listKeys: Set<String> = ["UISupportedInterfaceOrientations", "UIBackgroundModes", "UIRequiredDeviceCapabilities",
                                                 "UISupportedExternalAccessoryProtocols", "NSBonjourServices"]
 
-    func build(icon: [String: Any], warn: (String) -> Void) throws -> [String: Any] {
+    /// `assets`: le chiavi che dipendono dai cataloghi.
+    func build(assets: [String: Any], warn: (String) -> Void) throws -> [String: Any] {
         let settings = target.settings
         guard let identifier = target.bundleIdentifier, Self.isBundleIdentifier(identifier) else {
             throw OnDeviceError("\(target.name): l'identificativo dell'app \"\(target.bundleIdentifier ?? "")\" non è valido.")
@@ -48,7 +53,10 @@ struct InfoPlistBuilder {
 
         // Chiavi interne di LiveContainer o legate alla firma: non devono arrivare dal progetto.
         for key in info.keys where key.hasPrefix("LC") || key.hasPrefix("ALT") { info[key] = nil }
-        if !icon.isEmpty { info.merge(icon) { _, new in new } }
+        // Le lingue delle immagini si aggiungono a quelle del progetto.
+        for (key, value) in assets {
+            if let own = info[key] as? [String], let new = value as? [String] { info[key] = own + new.filter { !own.contains($0) } } else { info[key] = value }
+        }
         info["CFBundleIdentifier"] = identifier
         info["CFBundleExecutable"] = executableName
         info["CFBundlePackageType"] = isExtension ? "XPC!" : "APPL"
@@ -57,10 +65,27 @@ struct InfoPlistBuilder {
         info["DTPlatformName"] = platform.sdkName
         info["DTPlatformVersion"] = sdkVersion
         info["DTSDKName"] = platform.sdkName + sdkVersion
-        let families = (settings["TARGETED_DEVICE_FAMILY"] ?? "1,2").split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.filter { [1, 2].contains($0) }
-        info["UIDeviceFamily"] = families.isEmpty ? [1, 2] : families
+        info["UIDeviceFamily"] = Self.families(settings)
+        if platform == .device, info["UIRequiredDeviceCapabilities"] == nil { info["UIRequiredDeviceCapabilities"] = ["arm64"] }
+        info.merge(toolVersions()) { _, new in new }
         guard PropertyListSerialization.propertyList(info, isValidFor: .xml) else { throw OnDeviceError("L'Info.plist del progetto contiene valori non validi.") }
         return info
+    }
+
+    private func toolVersions() -> [String: String] {
+        guard let url = resources?.appendingPathComponent("xcode.json"), let data = try? Data(contentsOf: url), var keys = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        // L'SDK scelto nell'app può essere un altro.
+        if keys.removeValue(forKey: "sdk") != sdkVersion {
+            let system = sdk.flatMap { NSDictionary(contentsOf: $0.appendingPathComponent("System/Library/CoreServices/SystemVersion.plist")) }
+            for key in ["DTPlatformBuild", "DTSDKBuild"] { keys[key] = system?["ProductBuildVersion"] as? String }
+        }
+        return keys
+    }
+
+    /// 1 iPhone, 2 iPad.
+    static func families(_ settings: BuildSettings) -> [Int] {
+        let families = (settings["TARGETED_DEVICE_FAMILY"] ?? "1,2").split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }.filter { [1, 2].contains($0) }
+        return families.isEmpty ? [1, 2] : families
     }
 
     private func file(_ path: String, _ settings: BuildSettings, _ warn: (String) -> Void) throws -> [String: Any] {

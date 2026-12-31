@@ -47,5 +47,7 @@ OpenSSL 3.5 — Apache License 2.0
   Compilato da OnDevice/python/build.sh e incluso nella libreria di Python.
 
 Parti di Apple
-  I plugin delle macro, il compiler runtime e gli header della libreria standard C++ (libc++, progetto LLVM), gli header di sistema che l'SDK scaricato non contiene, i moduli con cui Swift la usa e quelli di swift-syntax inclusi nell'app provengono dall'Xcode usato per compilarla; l'SDK di iOS non
-  è incluso e si scarica da Apple con il proprio account. Restano soggetti ai contratti di Apple.
+  I plugin delle macro, il compiler runtime e gli header della libreria standard C++ (libc++, progetto LLVM), gli header di sistema
+  che l'SDK scaricato non contiene, i moduli con cui Swift la usa, quelli di swift-syntax e gli elenchi di frasi per le scorciatoie di
+  Siri inclusi nell'app provengono dall'Xcode usato per compilarla; l'SDK di iOS non è incluso e si scarica da Apple con il proprio
+  account. Restano soggetti ai contratti di Apple.

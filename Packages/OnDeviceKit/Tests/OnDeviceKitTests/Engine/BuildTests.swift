@@ -238,58 +238,45 @@ import FoundationNetworking
         ])
         let catalog = AssetCatalog(temp.root.appendingPathComponent("A.xcassets"), root: temp.root)
         #expect(catalog.images.map(\.name) == ["Icone/cuore-pieno"])
-        #expect(catalog.icons["AppIcon"]?.lastPathComponent == "i.png")
-        #expect(catalog.warnings.count == 1)
-        #expect(catalog.colors == [.init(name: "Sfondo", light: .rgb(red: 1, green: 0.5, blue: 0.2, alpha: 1, displayP3: false), dark: .system("systemBlueColor"))])
-        let source = try #require(AssetSymbols.source(own: [catalog], all: [catalog], symbolExtensions: true))
+        #expect(catalog.icons.map(\.name) == ["AppIcon"] && catalog.icons.first?.items.first?.isMaster == true)
+        #expect(catalog.warnings.isEmpty)
+        #expect(catalog.colors == [.init(name: "Sfondo", variants: [.init(value: .components([1, 0.5, 0.2, 1], .sRGB)), .init(value: .system("systemBlueColor"), traits: .init(appearance: .dark))])])
+        let source = try #require(AssetSymbols.source([catalog], symbolExtensions: true))
         #expect(source.contains("enum Icone {\n        static let cuorePieno = "))
-        #expect(source.contains(#"case "Sfondo": make(light: UIColor(red: 1.0000, green: 0.5000, blue: 0.2000, alpha: 1.0000), dark: system("systemBlueColor"))"#))
+        #expect(source.contains(#"static let sfondo = DeveloperToolsSupport.ColorResource(name: "Sfondo", bundle: Bundle.main)"#))
         #expect(source.contains("static var sfondo: SwiftUI.Color { SwiftUI.Color(.sfondo) }"))
-        let output = try AssetRenderer(directory: temp.root.appendingPathComponent("out")).render([catalog])
-        #expect(output.files.first?.path == "Icone/cuore-pieno@2x.png")
+        let output = try AssetCompiler(directory: temp.root.appendingPathComponent("out"), options: .init(icon: "AppIcon", accent: "Sfondo")).compile([catalog])
+        #expect(output.files.map(\.path) == ["Assets.car"] && output.info["NSAccentColorName"] as? String == "Sfondo")
+        // Le immagini di questa prova non sono vere: si dice quali mancano, il resto c'è.
+        #expect(output.warnings.count == 2 && output.warnings.contains { $0.hasPrefix("Immagine Icone/cuore-pieno: ") })
+        #expect(try CarFile(output.files[0].url).facets == ["Sfondo": [1, 85, 2, 217, 17]])
     }
 
     /// I valori sono quelli che dà Xcode: li confronta `AssetColorTests`, nel simulatore.
+    /// I valori sono quelli che dà Xcode: li confronta `AssetReferenceTests`.
     @Test(arguments: [
-        (#""color-space": "srgb", "components": {"red": "1", "green": "0x1", "blue": "0x01", "alpha": "0x80"}"#, [1.0 / 255, 17.0 / 255, 1.0 / 255, 128.0 / 255], false),
-        (#""color-space": "srgb", "components": {"red": "1.0", "green": ".5", "blue": "51"}"#, [1, 0.5, 0.2, 0], false),
-        (#""components": {"red": "1.000", "green": "0", "blue": "0", "alpha": "51"}"#, [1, 0, 0, 0.2], true),
-        (#""color-space": "extended-linear-srgb", "components": {"red": "1.000", "green": "0.500", "blue": "-0.200", "alpha": "0.500"}"#, [1, 0.7354, -0.4845, 0.5], false),
-        (#""color-space": "gray-gamma-22", "components": {"white": "128", "alpha": "1.000"}"#, [128.0 / 255, 128.0 / 255, 128.0 / 255, 1], false),
-    ] as [(String, [Double], Bool)])
-    func readsColorsLikeXcode(json: String, expected: [Double], isWide: Bool) throws {
+        (#""color-space": "srgb", "components": {"red": "1", "green": "0x1", "blue": "0x01", "alpha": "0x80"}"#, [1.0 / 255, 17.0 / 255, 1.0 / 255, 128.0 / 255], .sRGB),
+        (#""color-space": "srgb", "components": {"red": "1.0", "green": ".5", "blue": "51"}"#, [1, 0.5, 0.2, 0], .sRGB),
+        (#""components": {"red": "1.000", "green": "0", "blue": "0", "alpha": "51"}"#, [1, 0, 0, 0.2], .displayP3),
+        (#""color-space": "extended-linear-srgb", "components": {"red": "1.000", "green": "0.500", "blue": "-0.250", "alpha": "0.500"}"#, [1, 0.5, -0.25, 0.5], .extendedLinearSRGB),
+        (#""color-space": "gray-gamma-22", "components": {"white": "128", "alpha": "1.000"}"#, [128.0 / 255, 1], .gray),
+    ] as [(String, [Double], AssetCatalog.Color.Space)])
+    func readsColorsLikeXcode(json: String, expected: [Double], space: AssetCatalog.Color.Space) throws {
         let temp = try TempProject(["A.xcassets/C.colorset/Contents.json": #"{"colors": [{"idiom": "universal", "color": {\#(json)}}]}"#])
         let color = try #require(AssetCatalog(temp.root.appendingPathComponent("A.xcassets"), root: temp.root).colors.first)
-        guard case .rgb(let red, let green, let blue, let alpha, let displayP3) = color.light else { Issue.record("\(color)"); return }
-        #expect(displayP3 == isWide && zip([red, green, blue, alpha], expected).allSatisfy { abs($0 - $1) < 0.0002 }, "\(color.light)")
+        #expect(color.variants == [.init(value: .components(expected, space))])
     }
 
-    @Test func usesDarkVariantsAccentAndAlternateIcons() async throws {
-        let icon = #"{"images": [{"idiom": "universal", "size": "1024x1024", "filename": "i.png"}]}"#
-        let temp = try TempProject([
-            "A.xcassets/logo.imageset/Contents.json": #"""
-            {"images": [{"idiom": "universal", "filename": "l.png"}, {"idiom": "universal", "appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "d.png"}]}
-            """#,
-            "A.xcassets/logo.imageset/l.png": "chiara", "A.xcassets/logo.imageset/d.png": "scura",
-            "A.xcassets/notte.imageset/Contents.json": #"{"images": [{"idiom": "universal", "appearances": [{"appearance": "luminosity", "value": "dark"}], "filename": "n.png"}]}"#,
-            "A.xcassets/notte.imageset/n.png": "png",
-            "A.xcassets/Tinta.colorset/Contents.json": #"{"colors": [{"idiom": "universal", "color": {"components": {"red": "1", "green": "0", "blue": "0"}}}]}"#,
-            "A.xcassets/AppIcon.appiconset/Contents.json": icon, "A.xcassets/AppIcon.appiconset/i.png": "png",
-            "A.xcassets/Retro.appiconset/Contents.json": icon, "A.xcassets/Retro.appiconset/i.png": "png",
-        ])
-        let catalog = AssetCatalog(temp.root.appendingPathComponent("A.xcassets"), root: temp.root)
-        #expect(catalog.warnings.isEmpty && Set(catalog.icons.keys) == ["AppIcon", "Retro"])
-        #expect(catalog.images.map(\.hasDarkVariant) == [true, false])
-        let output = try AssetRenderer(directory: temp.root.appendingPathComponent("out")).render([catalog])
-        #expect(output.files.map(\.path) == ["logo.png", "logo-ARDark.png", "notte.png"])
-        #expect(try String(contentsOf: output.files[1].url, encoding: .utf8) == "scura")
-
-        let app = try #require(AssetSymbols.source(own: [catalog], all: [catalog], symbolExtensions: true, accent: "Tinta", isApp: true))
-        #expect(app.contains(#"static let dark: Set<String> = ["logo"]"#) && app.contains(#"{ GeneratedAssetImages.adaptive("logo") ?? UIImage(resource: .logo) }"#))
-        #expect(app.contains(#"static var accentColor: SwiftUI.Color { SwiftUI.Color("Tinta") }"#) && app.contains("Self.SwiftUI::main()"))
-        let library = try #require(AssetSymbols.source(own: [], all: [catalog], symbolExtensions: false, accent: "Tinta"))
-        #expect(library.contains("static var accentColor") && !library.contains("GeneratedAccent"))
-        #expect(AssetSymbols.source(own: [catalog], all: [catalog], symbolExtensions: false, accent: "Niente")?.contains("accentColor") == false)
+    @Test func packsAtlases() {
+        let sizes = [(30, 20), (10, 12), (14, 12), (18, 12), (1, 40)]
+        let (sheet, places) = AssetCompiler.pack(sizes.map { size in
+            var bitmap = CarBitmap(width: size.0, height: size.1)
+            bitmap.pixels = Data(repeating: UInt8(size.0), count: bitmap.pixels.count)
+            return bitmap
+        })
+        for (size, place) in zip(sizes, places) {
+            for (x, y) in [(0, 0), (size.0 - 1, size.1 - 1)] { #expect(sheet.pixels[(sheet.height - 1 - place.y - y) * sheet.bytesPerRow + (place.x + x) * 4] == UInt8(size.0)) }
+        }
     }
 
     @Test(arguments: [("URLIcon", "urlIcon"), ("AccentColor", "accent"), ("my-image 2", "myImage2"), ("2x", "_2x"), ("Color", "color"), ("ABC", "abc"), ("già", "già")])

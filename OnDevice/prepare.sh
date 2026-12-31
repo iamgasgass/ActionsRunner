@@ -4,7 +4,7 @@
 #   2. aggiunge a ToolchainKit l'API con cui si usa anche il suo clang (clang/ClangShim.cpp);
 #   3. compila l'interprete Python per gli script dei progetti (python/build.sh);
 #   4. ricava dal TUO Xcode le parti di Apple che non si possono ridistribuire nel repository
-#      (plugin delle macro, compiler runtime e header della libreria standard di C++).
+#      (plugin delle macro, compiler runtime, header della libreria standard di C++ e frasi di Siri).
 # Il risultato finisce in OnDevice/build/, ignorata da git.
 #
 # uso: OnDevice/prepare.sh [ios] [iossim]     (predefinito: ios)
@@ -85,6 +85,19 @@ cxx="$(xcrun --sdk iphoneos --show-sdk-path)/usr/include/c++/v1"
 mkdir -p "$WORK/ResourceDir/c++"
 cp -RL "$cxx" "$WORK/ResourceDir/c++/v1"
 python3 -I "$HERE/sdk-headers.py" "$(xcrun --sdk iphoneos --show-sdk-path)" "$WORK/ResourceDir/sdk-headers"
+# Le chiavi con cui Xcode firma ogni Info.plist, e le frasi comuni a tutte le scorciatoie di Siri.
+python3 -I - "$WORK/ResourceDir/xcode.json" "BuildMachineOSBuild=$(sw_vers -buildVersion)" "DTCompiler=com.apple.compilers.llvm.clang.1_0" \
+  "DTXcode=$(/usr/libexec/PlistBuddy -c 'Print :DTXcode' "$(xcode-select -p)/../Info.plist")" "DTXcodeBuild=$have" \
+  "DTPlatformBuild=$(xcrun --sdk iphoneos --show-sdk-build-version)" "DTSDKBuild=$(xcrun --sdk iphoneos --show-sdk-build-version)" "sdk=$(xcrun --sdk iphoneos --show-sdk-version)" << 'EOF'
+import json, sys
+json.dump(dict(item.split("=", 1) for item in sys.argv[2:]), open(sys.argv[1], "w"), indent=2, sort_keys=True)
+EOF
+phrases="$(xcode-select -p)/../Frameworks/SiriSSUKitModel.framework/Versions/A/Resources"
+for kind in prefix standardAppShortcutNegatives; do
+  [ -f "$phrases/$kind/en.yaml" ] || die "mancano le frasi di Siri in Xcode"
+  mkdir -p "$WORK/ResourceDir/siri"
+  cp -R "$phrases/$kind" "$WORK/ResourceDir/siri/$kind"
+done
 for slice in "${SLICES[@]}"; do
   lib="libclang_rt.$slice.a"
   [ -f "$runtime/$lib" ] || die "manca $runtime/$lib"

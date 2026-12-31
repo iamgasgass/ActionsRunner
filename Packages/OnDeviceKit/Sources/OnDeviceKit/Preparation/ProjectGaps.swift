@@ -230,7 +230,7 @@ extension AppProject {
             part.outputs = Set((compiled?.copied.map(\.path) ?? resources.map(\.path)) + (compiled?.outputs.map(\.path) ?? []) + (shaders ? [ResourceCompiler.libraryName] : [])).sorted()
             let source = item.target.settings["SRCROOT"].map { URL(fileURLWithPath: $0) } ?? root
             let info = try? InfoPlistBuilder(target: item.target, sourceRoot: source, root: root, overlay: overlay, executableName: item.target.productName, minOS: "17.0",
-                                             sdkVersion: "0", platform: platform, hasStoryboard: { _ in true }).build(icon: [:], warn: { _ in })
+                                             sdkVersion: "0", platform: platform, hasStoryboard: { _ in true }).build(assets: [:], warn: { _ in })
             part.infoKeys = info?.keys.sorted() ?? []
             return part
         }

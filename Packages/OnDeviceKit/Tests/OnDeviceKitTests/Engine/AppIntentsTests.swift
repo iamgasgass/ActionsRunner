@@ -84,6 +84,29 @@ import Testing
         #expect(Self.differences("", xcode, own) == [])
     }
 
+    /// Le frasi per Siri: ogni variante con i valori dei parametri e i saluti.
+    @Test func writesPhrasesForSiri() throws {
+        let temp = try TempDir()
+        for (kind, text) in ["prefix": "- hey Siri\n- Siri\n", "standardAppShortcutNegatives": "- '${+applicationName}'\n- open {the }${+applicationName}\n"] {
+            let folder = temp.url.appendingPathComponent(kind)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: folder.appendingPathComponent("en.yaml"))
+        }
+        let metadata = Data(#"""
+        {"autoShortcuts": [{"actionIdentifier": "Apri", "phraseTemplates": [{"key": "Open ${cosa} in ${applicationName}"}]}], "entities": {},
+         "actions": {"Apri": {"title": {"key": "Open: it's here"}, "parameters": [{"name": "cosa", "valueType": {"linkEnumeration": {"wrapper": {"identifier": "Cosa"}}}}]}},
+         "enums": [{"identifier": "Cosa", "cases": [{"displayRepresentation": {"title": {"key": "Red"}}}, {"displayRepresentation": {"title": {"key": "Blue"}}}]}]}
+        """#.utf8)
+        let phrases = try #require(try SiriPhrases(metadata: metadata, bundleIdentifier: "it.prova", appName: "Demo", language: "en-GB", lists: temp.url))
+        #expect(phrases.intents.map(\.samples) == [["Open Red in Demo", "Open Blue in Demo", "hey Siri Open Red in Demo", "hey Siri Open Blue in Demo", "Siri Open Red in Demo", "Siri Open Blue in Demo"]])
+        #expect(phrases.negatives == ["Demo", "open Demo", "open the Demo", "hey Siri Demo", "hey Siri open Demo", "hey Siri open the Demo", "Siri Demo", "Siri open Demo", "Siri open the Demo"])
+        #expect(phrases.yaml.contains("title: 'Open: it''s here'") && phrases.yaml.contains("- '{${+prefix} }Open ${Cosa} in ${+applicationName}'"))
+        #expect(phrases.model().name == phrases.model(date: .distantPast.addingTimeInterval(1e11)).name)
+        // L'esempio più semplice del formato: la tabella dei campi, poi i valori, ognuno allineato.
+        #expect(Array(FlatValue.table([.short(1), .none, .string("en")]).encoded()) == [16, 0, 0, 0, 0, 0, 10, 0, 10, 0, 8, 0, 0, 0, 4, 0, 10, 0, 0, 0, 8, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 101, 110, 0, 0])
+        #expect(try SiriPhrases(metadata: metadata, bundleIdentifier: "it.prova", appName: "Demo", language: "xx", lists: temp.url) == nil)
+    }
+
     #if os(macOS)
     /// Azioni che il motore dichiara di saper descrivere.
     private static let known = #"""

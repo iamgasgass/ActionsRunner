@@ -28,6 +28,7 @@ public indirect enum Node: Equatable, Sendable {
         }
     }
 
+    var double: Double? { if case .number(let v) = self { v } else { string.flatMap(Double.init) } }
     var bool: Bool? {
         if case .bool(let v) = self { return v }
         return string.map(Node.isTrue)

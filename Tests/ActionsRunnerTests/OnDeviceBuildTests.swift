@@ -218,7 +218,8 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(somma_c(1, 2) == 3 && somma_asm(20, 22) == 42, "C e assembly")
                 verifica(raddoppia("ab") == "abab" && Pezzo().saluto() == "Ciao Objective-C", "framework misto")
                 verifica(controllo("123456789") == 0xCBF4_3926 && lunghezza("ciao") == 4, "pacchetto in C e C++")
-                verifica(GeneratedAssetImages.adaptive("tema") != nil, "variante scura")
+                verifica(UIImage(named: "tema", in: .main, compatibleWith: UITraitCollection(userInterfaceStyle: .dark))?.pngData() != UIImage(named: "tema", in: .main, compatibleWith: UITraitCollection(userInterfaceStyle: .light))?.pngData(), "variante scura")
+                verifica(ImageRenderer(content: Image("stella")).uiImage?.size.width == 20 && ImageRenderer(content: Image("tema")).uiImage.map { $0.size.width > 1 } == true, "immagini di SwiftUI")
                 verifica(Color.accentColor == sfondo("Tinta"), "accento")
                 verifica(Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons").map { "\\($0)" }?.contains("Retro") == true, "icona alternativa")
                 verifica(UIImage(named: "stella")?.size.width == 20, "stella")
@@ -253,6 +254,13 @@ final class OnDeviceBuildTests: XCTestCase {
                 verifica(widget?.bundleIdentifier == "it.prova.demo.widget" && widget?.executableURL != nil, "widget")
                 let esito = errori.isEmpty ? "TUTTO OK" : "ERRORI: " + errori.joined(separator: ", ")
                 try? esito.write(to: URL.documentsDirectory.appending(path: "esito.txt"), atomically: true, encoding: .utf8)
+                // iOS mostra un avviso, quindi la risposta può arrivare tardi o mai: la CI la riporta soltanto.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    UIApplication.shared.setAlternateIconName("Retro") { errore in
+                        let testo = errore.map { "\\($0)" } ?? "cambiata"
+                        try? testo.write(to: URL.documentsDirectory.appending(path: "icona.txt"), atomically: true, encoding: .utf8)
+                    }
+                }
             }
         }
 
@@ -673,7 +681,7 @@ final class OnDeviceBuildTests: XCTestCase {
         try writeDemo()
         let output = try await build(.simulator, "Debug")
         XCTAssertEqual(output.bundleIdentifier, "it.prova.demo")
-        for name in ["AppIcon60x60@2x.png", "cuore@2x.png", "stella@3x.png", "Gruppo/quadro@2x.png", "it.lproj/Localizable.strings", "Locale_Locale.bundle/testo.txt", "Locale_Locale.bundle/bollo@2x.png", "Archivio.momd/VersionInfo.plist", "Metadata.appintents/extract.actionsdata"] {
+        for name in ["AppIcon60x60@2x.png", "Assets.car", "it.lproj/Localizable.strings", "Locale_Locale.bundle/testo.txt", "Locale_Locale.bundle/Assets.car", "Archivio.momd/VersionInfo.plist", "Metadata.appintents/extract.actionsdata"] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: output.app.appendingPathComponent(name).path), "manca \(name)")
         }
         XCTAssertEqual(NSDictionary(contentsOf: output.app.appendingPathComponent("Info.plist"))?["DaScript"] as? String, "Demo")

@@ -516,12 +516,14 @@ struct AppIntentsMetadata {
 
     private static let toolsVersion = "27B52"
 
-    /// Scrive la cartella e restituisce i file per il bundle.
-    func write(into folder: URL) throws -> [(path: String, url: URL)] {
+    /// Scrive la cartella e restituisce i file per il bundle. `phrases` li completa con quelli per Siri.
+    func write(into folder: URL, phrases: (Data) throws -> [(String, Data)] = { _ in [] }) throws -> [(path: String, url: URL)] {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let version = Data("{\n  \"toolsVersion\" : \"\(Self.toolsVersion)\",\n  \"version\" : \"3.0\"\n}".utf8)
-        return try [("extract.actionsdata", try data()), ("version.json", version)].map { name, data in
+        let content = try data()
+        return try ([("extract.actionsdata", content), ("version.json", version)] + phrases(content)).map { name, data in
             let file = folder.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
             return ("\(Self.folder)/\(name)", file)
         }

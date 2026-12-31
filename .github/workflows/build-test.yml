@@ -41,6 +41,17 @@ jobs:
       - {name: Rust, uses: actions/cache/restore@v4, with: {path: rust-pronto/rustc, key: "rust-rustc-${{ hashFiles('OnDevice/rust/build.sh', 'OnDevice/rust/driver.rs', 'OnDevice/rust/host.rs') }}"}}
       - {name: Cargo, uses: actions/cache/restore@v4, with: {path: rust-pronto/cargo, key: "rust-cargo-${{ hashFiles('OnDevice/rust/build-cargo.sh', 'OnDevice/rust/cargo.rs', 'OnDevice/rust/host.rs') }}"}}
 
+      - name: Cataloghi compilati da Xcode, per il confronto
+        run: |
+          OnDevice/riferimento/compila.sh "$RUNNER_TEMP/cataloghi"
+          echo "ONDEVICE_CATALOGS=$RUNNER_TEMP/cataloghi" >> "$GITHUB_ENV"
+          echo "TEST_RUNNER_ONDEVICE_CATALOGS=$RUNNER_TEMP/cataloghi" >> "$GITHUB_ENV"
+
+      # Una prova breve sui cataloghi confronta subito anche i file.
+      - name: Confronto dei cataloghi (macOS)
+        if: ${{ contains(inputs.prova, 'AssetColorTests') }}
+        run: swift test --package-path Packages/OnDeviceKit --filter "AssetReferenceTests|AssetTests|LZFSETest|AppIntents|ResourceTests"
+
       - name: Test di OnDeviceKit (macOS)
         if: ${{ !inputs.prova }}
         # Con il percorso del compilatore girano anche i test che confrontano le build incrementali con quelle da zero.
@@ -132,6 +143,7 @@ jobs:
             result="$(xcrun simctl get_app_container "$device" "$id" data)/Documents/esito.txt"
             for _ in $(seq 20); do [ -s "$result" ] && break; sleep 1; done
             echo "$id: $(cat "$result" 2> /dev/null || echo "nessun esito")"
+            if [ "$id" = it.prova.demo ]; then sleep 8; echo "icona alternativa: $(cat "${result%/*}/icona.txt" 2> /dev/null || echo "nessuna risposta")"; fi
             if ! grep -qs "TUTTO OK" "$result"; then
               failed=1
               # Se si è chiusa, il rapporto dice dove.
