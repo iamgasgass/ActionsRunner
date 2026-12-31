@@ -28,12 +28,14 @@ concurrency:
 
 # GitHub ha pochi Mac con Xcode 27: dopo 15 minuti senza trovarne uno libero rinuncia, e qui si riprova. Se invece un Mac c'era, l'errore è vero e ripetere non serve.
 jobs:
+  # Il riferimento di Xcode per i cataloghi, letto dal log.
+  riferimento: {if: "${{ inputs.prova == 'riferimento' }}", runs-on: xcode-27, timeout-minutes: 20, env: {DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer}, steps: [{uses: actions/checkout@v6}, {run: 'OnDevice/riferimento/stampa.sh "$RUNNER_TEMP/rif"'}]}
   ipa: {if: "${{ !inputs.prova }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
   ipa-2: {needs: ipa, if: "${{ !cancelled() && needs.ipa.result != 'success' && needs.ipa.result != 'skipped' && needs.ipa.outputs.started != 'true' }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
   ipa-3: {needs: ipa-2, if: "${{ !cancelled() && needs.ipa-2.result != 'success' && needs.ipa-2.result != 'skipped' && needs.ipa-2.outputs.started != 'true' }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
   ipa-4: {needs: ipa-3, if: "${{ !cancelled() && needs.ipa-3.result != 'success' && needs.ipa-3.result != 'skipped' && needs.ipa-3.outputs.started != 'true' }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
   ipa-5: {needs: ipa-4, if: "${{ !cancelled() && needs.ipa-4.result != 'success' && needs.ipa-4.result != 'skipped' && needs.ipa-4.outputs.started != 'true' }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
-  test: {uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
+  test: {if: "${{ inputs.prova != 'riferimento' }}", uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
   test-2: {needs: test, if: "${{ !cancelled() && needs.test.result != 'success' && needs.test.result != 'skipped' && needs.test.outputs.started != 'true' }}", uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
   test-3: {needs: test-2, if: "${{ !cancelled() && needs.test-2.result != 'success' && needs.test-2.result != 'skipped' && needs.test-2.outputs.started != 'true' }}", uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
   test-4: {needs: test-3, if: "${{ !cancelled() && needs.test-3.result != 'success' && needs.test-3.result != 'skipped' && needs.test-3.outputs.started != 'true' }}", uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
