@@ -89,6 +89,14 @@ jobs:
           unzip -q "$RUNNER_TEMP/sdk.zip" -d "$RUNNER_TEMP/sdks/SDK/iphoneos"
           OnDevice/make-test-framework.sh "$RUNNER_TEMP"
 
+      # Un progetto di Xcode vero: sette pacchetti scaricati a un commit preciso, BoringSSL, C++, un framework binario.
+      - name: Scarica GetMoreRam, per compilarlo dall'inizio alla fine
+        if: ${{ !cancelled() }}
+        run: |
+          git init -q "$RUNNER_TEMP/getmoreram"
+          git -C "$RUNNER_TEMP/getmoreram" fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY_OWNER/getmoreram.git" 6fcce8c8aec02d499a1809303e84eb7608819aa1
+          git -C "$RUNNER_TEMP/getmoreram" checkout -q FETCH_HEAD
+
       - name: Test dell'app nel simulatore, con il compilatore vero
         if: ${{ !cancelled() }}
         env:
@@ -96,6 +104,8 @@ jobs:
           TEST_RUNNER_ONDEVICE_SDK_ZIP: ${{ runner.temp }}/sdk.zip
           TEST_RUNNER_ONDEVICE_OUTPUT: ${{ runner.temp }}/ondevice-output
           TEST_RUNNER_ONDEVICE_FRAMEWORK: ${{ runner.temp }}/Motore.xcframework
+          TEST_RUNNER_ONDEVICE_PROJECT: ${{ runner.temp }}/getmoreram
+          TEST_RUNNER_ONDEVICE_PROJECT_TARGET: GetMoreRam
           PROVA: ${{ inputs.prova }}
         run: |
           set -o pipefail
@@ -124,9 +134,14 @@ jobs:
         env:
           PROVA: ${{ inputs.prova }}
         run: |
-          ipa="$RUNNER_TEMP/ondevice-output/device.ipa"
-          if [ -n "$PROVA" ] && [ ! -e "$ipa" ]; then echo "non compilata in questa prova"; exit 0; fi
-          python3 -I OnDevice/check-ipa.py "$ipa"
+          failed=0
+          for name in device progetto-device; do
+            ipa="$RUNNER_TEMP/ondevice-output/$name.ipa"
+            if [ -n "$PROVA" ] && [ ! -e "$ipa" ]; then echo "$name: non compilata in questa prova"; continue; fi
+            echo "== $name"
+            python3 -I OnDevice/check-ipa.py "$ipa" || failed=1
+          done
+          exit $failed
 
       - name: L'app compilata si avvia nel simulatore
         env:
@@ -150,6 +165,19 @@ jobs:
               if [ -n "$report" ]; then echo "$report"; head -c 12000 "$report"; echo; fi
             fi
           done
+          # Di GetMoreRam basta che si apra e che resti aperta.
+          ipa="$RUNNER_TEMP/ondevice-output/progetto-simulator.ipa" id=com.iamgasgass.getmoreram
+          if [ -n "$PROVA" ] && [ ! -e "$ipa" ]; then echo "$id: non compilata in questa prova"; exit $failed; fi
+          unzip -q "$ipa" -d "$RUNNER_TEMP/app-progetto"
+          xcrun simctl install "$device" "$RUNNER_TEMP"/app-progetto/Payload/*.app
+          xcrun simctl launch "$device" "$id"
+          sleep 10
+          if xcrun simctl spawn "$device" launchctl list | grep "$id"; then echo "$id: resta aperta"; else
+            echo "$id: si è chiusa"; failed=1
+            report=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2> /dev/null | head -1)
+            if [ -n "$report" ]; then head -c 12000 "$report"; echo; fi
+          fi
+          xcrun simctl terminate "$device" "$id" || true
           exit $failed
 
       - name: Con l'app aperta, colore d'accento e icone sono quelli di Xcode

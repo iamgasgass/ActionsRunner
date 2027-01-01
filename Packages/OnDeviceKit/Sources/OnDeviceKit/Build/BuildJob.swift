@@ -136,7 +136,7 @@ struct BuildJob {
         // Dagli header di Objective-C non si ricava con certezza quali moduli servono: si compilano tutti i prodotti del target.
         let native = Set(modules.filter { !$0.target.files.native.isEmpty }.flatMap(\.target.products).map(\.name))
         let report = report
-        let workspace = PackageWorkspace(project: request.project, store: PackageSourceStore(root: folders.packages), source: source) { progress in
+        let workspace = PackageWorkspace(project: request.project, store: PackageSourceStore(root: folders.packages, configuration: request.configuration), source: source) { progress in
             switch progress {
             case .resolving: report(.log("Risolvo le versioni dei pacchetti…"))
             case .downloading(let id): report(.log("Scarico \(LocalPackages.clean(id))…"))

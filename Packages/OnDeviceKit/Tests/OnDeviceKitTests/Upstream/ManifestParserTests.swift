@@ -56,10 +56,11 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         #expect(m.target(named: "ComplexTests")?.kind == .test)
     }
 
-    @Test func argumentParserDropsTheTrailingMacOSBlock() throws {
+    @Test func argumentParserKeepsTheTrailingMacOSBlock() throws {
         let m = try parse("swift-argument-parser")
         #expect(m.products.map(\.kind) == [.library, .plugin, .plugin])
-        #expect(m.target(named: "count-lines") == nil)
+        // Il manifest si valuta sul Mac che compila, come fa Xcode: `#if os(macOS)` vale.
+        #expect(m.target(named: "count-lines")?.kind == .executable)
         #expect(m.target(named: "roll")?.kind == .executable)
         #expect(m.target(named: "roll")?.path == "Examples/roll")
         #expect(m.target(named: "GenerateManual")?.kind == .plugin)
@@ -67,8 +68,15 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         #expect(m.target(named: "ArgumentParser")?.exclude == ["CMakeLists.txt"])
     }
 
-    @Test func swiftCollectionsIsUnreadable() throws {
-        expectUnreadable(try fixture("swift-collections"))
+    /// Strutture, metodi, `switch`, `guard` e chiusure scritti nel manifest.
+    @Test func swiftCollectionsBuildsItsTargetsWithItsOwnTypes() throws {
+        let m = try parse("swift-collections")
+        #expect(m.products.map(\.name) == ["DequeModule", "Collections"])
+        #expect(m.targets.map(\.name) == ["DequeModule", "InternalCollectionsUtilities", "Collections"] && m.targets.allSatisfy { $0.kind == .regular })
+        let deque = try #require(m.target(named: "DequeModule"))
+        #expect(deque.dependencies == [.byName("InternalCollectionsUtilities")])
+        #expect(deque.settings.flags.contains(["-enable-experimental-feature", "BuiltinModule"]))
+        #expect(deque.settings.flags.contains { $0.first == "-enable-experimental-feature" && $0.last?.hasPrefix("AvailabilityMacro=") == true })
     }
 
     @Test func introspectAppliesItsForLoopSettingsToEveryTarget() throws {
@@ -167,9 +175,14 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
 
     // MARK: Unreadable and too new
 
-    @Test func unrecognisedConstructsFailWithTheStandardMessage() throws {
-        expectUnreadable(try fixture("rejects/hash-if"))
-        expectUnreadable(try fixture("rejects/computed"))
+    @Test func brokenOrEndlessManifestsFailWithTheStandardMessage() throws {
+        // Sul Mac `os(iOS)` è falso e le variabili d'ambiente non ci sono.
+        #expect(try parse("rejects/hash-if").targets.map(\.name) == ["Kit"])
+        #expect(try parse("rejects/computed").targets.map(\.name) == ["Env"])
+        for body in ["let package = Package(name: \"K\", targets: #if", "let x = = 3", "struct A {", "while true {}\nlet package = Package(name: \"K\")", "func f() -> Int { f() }\nlet y = f()",
+                     "var t = [\"a\"]\nfor _ in 0..<60 { t += t }\nlet package = Package(name: \"K\")", "fatalError(\"no\")"] {
+            expectUnreadable("// swift-tools-version:5.9\nimport PackageDescription\n" + body)
+        }
     }
 
     @Test func aToolsVersionAboveTheCompilerNeedsANewerSwift() throws {
@@ -184,12 +197,16 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         expectUnreadable("import PackageDescription\nlet package = Package(name: \"X\")")
     }
 
-    @Test func otherHashIfBlocksFail() {
-        let base = "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: \"X\", targets: [.target(name: \"X\")])\n"
-        expectUnreadable(base + "#if os(iOS)\npackage.targets.append(.target(name: \"Y\"))\n#endif\n")
-        expectUnreadable(base + "#if os(macOS)\npackage.targets.append(.target(name: \"Y\"))\n#else\npackage.targets.append(.target(name: \"Z\"))\n#endif\n")
-        expectUnreadable(base + "#if canImport(Foundation)\npackage.targets.append(.target(name: \"Y\"))\n#endif\n")
-        expectUnreadable(base + "package.targets.append(.target(name: \"Y\"))\n")
+    @Test func hashIfPicksTheBranchOfTheMac() throws {
+        let base = "let package = Package(name: \"X\", targets: [.target(name: \"X\")])\n"
+        func names(_ text: String) throws -> [String] { try parseInline(base + text).targets.map(\.name) }
+        #expect(try names("#if os(iOS)\npackage.targets.append(.target(name: \"Y\"))\n#endif\n") == ["X"])
+        #expect(try names("#if os(Linux)\npackage.targets.append(.target(name: \"Y\"))\n#else\npackage.targets.append(.target(name: \"Z\"))\n#endif\n") == ["X", "Z"])
+        #expect(try names("#if canImport(Foundation) && !os(Windows)\npackage.targets.append(.target(name: \"Y\"))\n#endif\n") == ["X", "Y"])
+        #expect(try names("#if compiler(<6.0)\n???\n#elseif compiler(>=6.2) && arch(arm64)\npackage.targets += [.target(name: \"Y\")]\n#else\n???\n#endif\n") == ["X", "Y"])
+        // Con tools version 5 il manifest è nella modalità di Swift 5.
+        #expect(try names("#if swift(>=6.0)\n???\n#endif\n") == ["X"])
+        expectUnreadable("// swift-tools-version:5.9\n" + base + "#if os(macOS)\n")
     }
 
     @Test func trailingOSBlocksOfSeveralNonIOSPlatformsAreDropped() throws {
@@ -286,13 +303,93 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         let v = "x"
         let package = Package(name: "K", targets: [.plugin(name: "P", capability: .command(intent: .custom(verb: "go", description: "run \\(v)")))])
         """)
-        expectUnreadable("// swift-tools-version:5.9\nlet v = \"x\"\nlet package = Package(name: \"K-\\(v)\")")
+        #expect(try parseInline("let v = \"x\"\nlet package = Package(name: \"K-\\(v + \"y\")\")").name == "K-xy")
+        expectUnreadable("// swift-tools-version:5.9\nlet package = Package(name: \"K-\\(sconosciuto)\")")
     }
 
-    @Test func closuresAndComputedValuesAreUnreadable() {
-        expectUnreadable("// swift-tools-version:5.9\nlet package = Package(name: \"K\", targets: [\"a\"].map { .target(name: $0) })")
+    @Test func closuresAndConcatenationsAreComputedAndUnknownNamesAreNot() throws {
+        #expect(try parseInline("let package = Package(name: \"K\", targets: [\"a\", \"b\"].map { .target(name: $0) })").targets.map(\.name) == ["a", "b"])
+        #expect(try parseInline("let package = Package(name: \"K\", targets: [.target(name: \"A\" + \"B\")])").targets.map(\.name) == ["AB"])
         expectUnreadable("// swift-tools-version:5.9\nlet package = Package(name: \"K\", targets: makeTargets())")
-        expectUnreadable("// swift-tools-version:5.9\nlet package = Package(name: \"K\", targets: [.target(name: \"A\" + \"B\")])")
+    }
+
+    /// Le forme che usano swift-crypto, Firebase, grpc-swift, Facebook e swift-testing.
+    @Test func runsTheStatementsOfRealManifests() throws {
+        let m = try parseInline("""
+        import class Foundation.ProcessInfo
+        let development = false
+        let settings: [SwiftSetting]
+        let needs: [Target.Dependency]
+        if development || ProcessInfo.processInfo.environment["X"] != nil {
+            settings = []; needs = ["C"]
+        } else {
+            let others: [Platform] = [Platform.linux, .android]
+            settings = [.define("SPM"), .define("FORZA", .when(platforms: others))]
+            needs = [.target(name: "C", condition: .when(platforms: others)), .grpc]
+        }
+        func scegli(_ vero: Bool) -> Package.Dependency {
+            let info: (url: String, range: Range<Version>)
+            if vero { info = ("https://github.com/x/vero.git", "1.0.0" ..< "2.0.0") } else { info = ("https://github.com/x/altro.git", "1.2025051202.0" ..< "1.2025051300.0") }
+            return .package(url: info.url, info.range)
+        }
+        let package = Package(name: "K", products: [.grpc], dependencies: [scegli(development)], targets: [.grpc, .target(name: "C"), .testTarget(name: "T")] + { var t: [Target] = []; t.append(.extra); return t }())
+        extension Target.Dependency { static var grpc: Self { .product(name: "GRPC", package: "altro") } }
+        extension Product { static let grpc = library(name: .grpc, targets: [.grpc, .Prefisso.nome]) }
+        extension Target {
+            static var grpc: Target { .target(name: .grpc, dependencies: needs, swiftSettings: settings) }
+            static let extra = target(name: .Prefisso.nome)
+        }
+        extension String { static let grpc = "GRPC"; enum Prefisso { static let nome = "Extra" } }
+        for target in package.targets {
+            switch target.type {
+            case .regular, .executable:
+                var all = target.swiftSettings ?? []
+                all.append(.enableUpcomingFeature("MemberImportVisibility"))
+                target.swiftSettings = all
+            case .test, .macro: ()
+            @unknown default: break
+            }
+        }
+        if ProcessInfo.processInfo.environment["LOCALE"] == nil { package.dependencies += [.package(url: "https://github.com/x/due", exact: Version(1, 2, 3))] }
+        """)
+        #expect(m.products == [.init(name: "GRPC", kind: .library, targets: ["GRPC", "Extra"])])
+        #expect(m.dependencies.map(\.url) == ["https://github.com/x/altro.git", "https://github.com/x/due"])
+        #expect(m.dependencies.last?.requirement == .versions(.exact(v("1.2.3"))))
+        #expect(m.targets.map(\.name) == ["GRPC", "C", "T", "Extra"])
+        let main = try #require(m.target(named: "GRPC"))
+        #expect(main.dependencies == [.product(name: "GRPC", package: "altro")])
+        #expect(main.settings.flags == [["-DSPM"], ["-enable-upcoming-feature", "MemberImportVisibility"]])
+        #expect(m.target(named: "T")?.settings.flags == [])
+    }
+
+    @Test func conditionsFollowTheConfigurationAndTheDefaultTraits() throws {
+        let source = """
+        // swift-tools-version:6.1
+        let package = Package(name: "K", traits: [.default(enabledTraits: ["A"]), .trait(name: "A", enabledTraits: ["B"]), "B", "C"], targets: [.target(name: "K", swiftSettings: [
+            .define("SVILUPPO", .when(configuration: .debug)), .define("RILASCIO", .when(configuration: .release)),
+            .define("CON_B", .when(traits: ["B"])), .define("CON_C", .when(traits: ["C"]))])])
+        """
+        var host = ManifestHost()
+        #expect(try PackageManifest.parse(source, host: host).targets[0].settings.flags == [["-DSVILUPPO"], ["-DCON_B"], ["-DA"], ["-DB"]])
+        host.configuration = "release"
+        #expect(try PackageManifest.parse(source, host: host).targets[0].settings.flags == [["-DRILASCIO"], ["-DCON_B"], ["-DA"], ["-DB"]])
+    }
+
+    /// Un manifest può chiedere solo dei file del proprio pacchetto.
+    @Test func filesAreVisibleOnlyInsideThePackage() throws {
+        let temp = try TempProject(["Kit/extra.txt": "x", "fuori.txt": "x"])
+        var host = ManifestHost()
+        host.directory = temp.root.appendingPathComponent("Kit")
+        let m = try PackageManifest.parse("""
+        // swift-tools-version:5.9
+        import Foundation
+        let here = Context.packageDirectory, manager = FileManager.default
+        let names = ["extra.txt", "manca.txt", "../fuori.txt", "/etc/passwd"].filter { manager.fileExists(atPath: $0.hasPrefix("/") ? $0 : here + "/" + $0) }
+        let vicino = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("extra.txt").path
+        let testo = try? String(contentsOfFile: "/etc/passwd")
+        let package = Package(name: manager.fileExists(atPath: vicino) && testo == nil ? "ok" : "no", targets: names.map { .target(name: $0) })
+        """, host: host)
+        #expect(m.name == "ok" && m.targets.map(\.name) == ["extra.txt"])
     }
 
     @Test func aPackageWithoutAPackageValueIsUnreadable() {
@@ -336,5 +433,26 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         let filler = String(repeating: "// padding\n", count: 100_000)
         #expect(filler.utf8.count > 1 << 20)
         expectUnreadable("// swift-tools-version:5.9\nimport PackageDescription\n\(filler)let package = Package(name: \"K\")")
+    }
+
+    // MARK: Manifest veri
+
+    /// Legge tutti i manifest di una cartella (`ONDEVICE_MANIFESTS`) e scrive accanto che cosa ne ricava: serve a provarne molti in un colpo solo.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_MANIFESTS"] != nil)) func readsAFolderOfManifests() throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ONDEVICE_MANIFESTS"]!)
+        var failures: [String] = []
+        for name in try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() where name.hasSuffix(".swift") {
+            let source = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
+            do {
+                let m = try PackageManifest.parse(source)
+                var out = "pacchetto \(m.name) \(m.toolsVersion) lingua \(m.languageMode ?? 0) c \(m.cStandard ?? "-") c++ \(m.cxxStandard ?? "-")\n"
+                for item in m.products { out += "prodotto \(item.kind) \(item.name) \(item.targets)\n" }
+                for item in m.dependencies { out += "dipendenza \(item.url) \(item.requirement)\n" }
+                for item in m.targets { out += "target \(item.kind) \(item.name) \(item.path ?? "-") usa \(item.dependencies) esclude \(item.exclude) sorgenti \(item.sources ?? []) risorse \(item.resources) swift \(item.settings) clang \(item.clang) linker \(item.linker) plugin \(item.plugins) \(item.binaryURL ?? "")\n" }
+                try out.write(to: folder.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
+            } catch { failures.append("\(name): \(OnDeviceError.describe(error))") }
+        }
+        for failure in failures { print("NON LETTO \(failure)") }
+        #expect(failures.isEmpty)
     }
 }

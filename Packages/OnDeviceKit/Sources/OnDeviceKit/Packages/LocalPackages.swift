@@ -18,7 +18,7 @@ struct LocalPackages: Sendable {
     private let root: URL
 
     /// Legge `directories` e, a catena, i pacchetti locali da cui dipendono.
-    init(_ directories: [URL], root: URL) throws {
+    init(_ directories: [URL], root: URL, configuration: String = "Debug") throws {
         self.root = root
         var queue = directories.map(\.standardizedFileURL)
         while let directory = queue.popLast() {
@@ -27,7 +27,7 @@ struct LocalPackages: Sendable {
             let name = ProjectPaths.relative(directory, to: root)
             guard ProjectPaths.isInside(directory, root: root) else { throw OnDeviceError("Il pacchetto locale \(name) è fuori dal progetto.") }
             let original: PackageManifest
-            do { original = try PackageSourceStore(root: root).manifest(in: directory) } catch {
+            do { original = try PackageSourceStore(root: root, configuration: configuration).manifest(in: directory) } catch {
                 throw OnDeviceError("Pacchetto locale \(name): \(OnDeviceError.describe(error))")
             }
             var manifest = original

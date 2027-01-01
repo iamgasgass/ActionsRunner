@@ -279,8 +279,10 @@ struct XcodeProjectReader {
     }
 
     private func requirement(_ node: Node?) -> PackageManifest.Dependency.Requirement {
-        PackageNames.requirement(kind: node?["kind"]?.string ?? "", minimum: node?["minimumVersion"]?.string ?? node?["version"]?.string,
-                                 maximum: node?["maximumVersion"]?.string)
+        let kind = node?["kind"]?.string ?? ""
+        // Branch e commit stanno nella chiave che ha il nome del tipo.
+        return PackageNames.requirement(kind: kind, minimum: ["branch", "revision"].contains(kind) ? node?[kind]?.string : node?["minimumVersion"]?.string ?? node?["version"]?.string,
+                                        maximum: node?["maximumVersion"]?.string)
     }
 }
 

@@ -11,7 +11,7 @@ struct PackageWorkspace: Sendable {
     func resolve(_ products: [ProjectTarget.Product], imports: Set<String>) async throws -> [PackageBuildInput] {
         guard !products.isEmpty else { return [] }
         progress(.resolving)
-        let local = try LocalPackages(project.packages.compactMap { if case .local(let url) = $0.location { url } else { nil } }, root: project.root)
+        let local = try LocalPackages(project.packages.compactMap { if case .local(let url) = $0.location { url } else { nil } }, root: project.root, configuration: store.configuration)
         let roots = try roots(for: products, local: local)
         let pins = PackageResolvedFile.pins(in: project.root), commits = PackageResolvedFile.branches(in: project.root)
         do {

@@ -208,4 +208,18 @@ private final class RemotePackages: PackageSource, @unchecked Sendable {
             print("RETE", identity, tag.name, try Data(contentsOf: file).prefix(2) == Data([0x1f, 0x8b]))
         }
     }
+
+    /// Un progetto vero con i suoi pacchetti, scaricati da Internet; il compilatore è finto. `ONDEVICE_REAL`: cartella, `ONDEVICE_REAL_TARGET`: app.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_REAL"] != nil)) func plansARealProject() async throws {
+        let environment = ProcessInfo.processInfo.environment, temp = try TempProject(), fm = FileManager.default
+        try fm.removeItem(at: temp.root)
+        try fm.copyItem(at: URL(fileURLWithPath: environment["ONDEVICE_REAL"]!), to: temp.root)
+        var setup = try BuildTests.Setup(temp)
+        setup.source = GitHubPackageSource(token: nil)
+        let result: Result<BuildOutput, Error>
+        do { result = .success(try await setup.build(target: environment["ONDEVICE_REAL_TARGET"] ?? "App", configuration: "Release")) } catch { result = .failure(error) }
+        for event in setup.events.all { print("VERO \(event)".prefix(700)) }
+        print("VERO moduli: \(setup.fake.modules)")
+        _ = try result.get()
+    }
 }

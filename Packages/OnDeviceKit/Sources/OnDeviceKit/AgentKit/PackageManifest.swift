@@ -25,8 +25,8 @@ public enum PackageManifestError: Error, Equatable, Sendable, MessageDescribing 
     }
 }
 
-/// What a `Package.swift` declares, read statically. Platform and configuration conditions are already evaluated
-/// for iOS debug, so a dependency or setting that doesn't apply is not in the model.
+/// What a `Package.swift` declares, read by evaluating it. Platform and configuration conditions are already evaluated
+/// for iOS and the configuration being built, so a dependency or setting that doesn't apply is not in the model.
 public struct PackageManifest: Equatable, Sendable {
     public struct Product: Equatable, Sendable {
         public enum Kind: Equatable, Sendable { case library, executable, plugin }
@@ -173,9 +173,11 @@ public struct PackageManifest: Equatable, Sendable {
     /// Largest Package.swift read; real manifests are a few KB.
     public static let maxSourceBytes = 1 << 20
 
-    public static func parse(_ source: String) throws -> PackageManifest {
+    public static func parse(_ source: String) throws -> PackageManifest { try parse(source, host: ManifestHost()) }
+
+    static func parse(_ source: String, host: ManifestHost) throws -> PackageManifest {
         guard source.utf8.count <= maxSourceBytes else { throw PackageManifestError.unreadable("supera 1 MB") }
-        return try ManifestInterpreter(source: source).manifest()
+        return try ManifestInterpreter(source: source, host: host).manifest()
     }
 }
 

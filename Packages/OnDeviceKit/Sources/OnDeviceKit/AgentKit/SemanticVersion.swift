@@ -15,7 +15,7 @@ public struct SemanticVersion: Hashable, Comparable, Sendable, CustomStringConve
         let parts = text.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3 else { return nil }
         let numbers = parts.map { part -> Int? in
-            guard !part.isEmpty, part.count <= 9, part.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            guard !part.isEmpty, part.count <= 18, part.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
             return Int(part)
         }
         guard let major = numbers[0], let minor = numbers[1], let patch = numbers[2] else { return nil }

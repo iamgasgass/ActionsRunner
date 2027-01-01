@@ -102,5 +102,6 @@ final class EventLog: @unchecked Sendable {
     var warnings: [String] { lock.withLock { events.compactMap { if case .warning(let text) = $0 { text } else { nil } } } }
     var diagnostics: [Diagnostic] { lock.withLock { events.flatMap { event -> [Diagnostic] in if case .diagnostics(let list) = event { list } else { [] } } } }
     var leftovers: [BuildLeftover] { lock.withLock { events.flatMap { event -> [BuildLeftover] in if case .leftovers(let list) = event { list } else { [] } } } }
+    var all: [BuildEvent] { lock.withLock { events } }
     var log: String { lock.withLock { events.compactMap { if case .log(let text) = $0 { text } else { nil } }.joined(separator: "\n") } }
 }

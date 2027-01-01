@@ -181,4 +181,30 @@ import Testing
         for text in ["{", "{ a = ", "{ a = (1, 2; }", "{ a = \"x; }", ""] { #expect(throws: OnDeviceError.self) { try OpenStepParser.parse(text) } }
         #expect(throws: OnDeviceError.self) { try OpenStepParser.parse(String(repeating: "(", count: 5000)) }
     }
+
+    /// Xcode scrive branch e commit ognuno nella propria chiave.
+    @Test(arguments: [("kind = branch; branch = \"lavoro/nuovo\";", VersionRequirement.reference("lavoro/nuovo")),
+                      ("kind = revision; revision = 7167e5d4521d8c15cc2161d5d9e031bfb267da04;", .reference("7167e5d4521d8c15cc2161d5d9e031bfb267da04")),
+                      ("kind = exactVersion; version = 1.2.3;", .exact(SemanticVersion(1, 2, 3))),
+                      ("kind = upToNextMajorVersion; minimumVersion = 1.2.3;", .upToNextMajor(from: SemanticVersion(1, 2, 3))),
+                      ("kind = versionRange; minimumVersion = 1.0.0; maximumVersion = 1.5.0;", .range(SemanticVersion(1, 0, 0), upTo: SemanticVersion(1, 5, 0), inclusive: false))])
+    func readsEveryPackageRequirementOfXcode(text: String, expected: VersionRequirement) throws {
+        let temp = try TempProject(["App/A.swift": "@main struct A {}", "A.xcodeproj/project.pbxproj": """
+        // !$*UTF8*$!
+        {objects = {
+            P = {isa = PBXProject; mainGroup = G; buildConfigurationList = L; targets = (T, ); packageReferences = (R, ); };
+            G = {isa = PBXGroup; children = (F, ); sourceTree = "<group>"; };
+            F = {isa = PBXFileReference; path = App/A.swift; sourceTree = "<group>"; };
+            B = {isa = PBXBuildFile; fileRef = F; };
+            S = {isa = PBXSourcesBuildPhase; files = (B, ); };
+            L = {isa = XCConfigurationList; buildConfigurations = (C, ); };
+            C = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = it.prova.a; }; };
+            T = {isa = PBXNativeTarget; name = A; productType = "com.apple.product-type.application"; buildConfigurationList = L; buildPhases = (S, ); packageProductDependencies = (D, ); };
+            D = {isa = XCSwiftPackageProductDependency; package = R; productName = Kit; };
+            R = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/x/Kit.git"; requirement = {\(text) }; };
+        }; rootObject = P; }
+        """])
+        let project = try temp.load("Debug")
+        #expect(project.packages == [.init(name: "Kit", location: .remote(url: "https://github.com/x/Kit.git", requirement: .versions(expected)))])
+    }
 }

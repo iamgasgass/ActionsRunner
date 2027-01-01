@@ -664,7 +664,7 @@ final class OnDeviceBuildTests: XCTestCase {
                                                           platform: platform, workID: "\(platform)", output: work.appendingPathComponent("out-\(platform)"), binaries: binaries, prepared: prepared))
         print("ONDEVICE \(platform) finito in \(Date().timeIntervalSince(started))s")
         if project != nil || ["it.prova.demo", "it.prova.ponte"].contains(output.bundleIdentifier), let folder = ProcessInfo.processInfo.environment["ONDEVICE_OUTPUT"] {
-            let target = URL(fileURLWithPath: folder).appendingPathComponent(output.bundleIdentifier == "it.prova.ponte" ? "ponte.ipa" : "\(platform).ipa")
+            let target = URL(fileURLWithPath: folder).appendingPathComponent(project != nil ? "progetto-\(platform).ipa" : output.bundleIdentifier == "it.prova.ponte" ? "ponte.ipa" : "\(platform).ipa")
             try? FileManager.default.removeItem(at: target)
             try FileManager.default.copyItem(at: output.ipa, to: target)
         }

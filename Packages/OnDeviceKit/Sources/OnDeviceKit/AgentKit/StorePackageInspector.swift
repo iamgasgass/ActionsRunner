@@ -30,7 +30,9 @@ struct StorePackageInspector: PackageInspecting {
         if store.existingEntry(for: identity, tag: tag) == nil { progress(.downloading(identity.id)) }
         let entry = try await store.ensure(identity, tag: tag, from: source)
         progress(.checking(identity.id))
-        return try Self.inspect(try store.manifest(in: entry.directory), root: entry.directory)
+        let manifest: PackageManifest
+        do { manifest = try store.manifest(in: entry.directory) } catch let error as PackageManifestError { throw OnDeviceError("\(identity.id): \(error.message)") }
+        return try Self.inspect(manifest, root: entry.directory)
     }
 
     static func inspect(_ manifest: PackageManifest, root: URL) throws -> PackageInspection {

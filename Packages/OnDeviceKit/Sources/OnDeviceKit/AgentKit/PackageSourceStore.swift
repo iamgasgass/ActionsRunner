@@ -16,8 +16,14 @@ public struct PackageSourceStore: Sendable {
 
     public let root: URL
     private let limits: PackageLimits
+    /// Vale per le condizioni `.when(configuration:)` dei manifest.
+    let configuration: String
 
-    public init(root: URL, limits: PackageLimits = .standard) { self.root = root; self.limits = limits }
+    public init(root: URL, limits: PackageLimits = .standard, configuration: String = "Debug") {
+        self.root = root; self.limits = limits
+        // Come Xcode: le configurazioni con «debug» nel nome sono di sviluppo, tutte le altre di rilascio.
+        self.configuration = configuration.lowercased().contains("debug") ? "debug" : "release"
+    }
 
     /// The folder for `identity` at `tag`. The names come from callers that may hold hostile input (a hand-edited pin, a
     /// compromised API answer), so they must be plain path components (a release tag is `1.2.3` with an optional `v`) and
@@ -74,7 +80,10 @@ public struct PackageSourceStore: Sendable {
         guard let text = try? String(contentsOf: directory.appendingPathComponent(file), encoding: .utf8) else {
             throw PackageManifestError.unreadable("Package.swift non è un file di testo")
         }
-        return try PackageManifest.parse(text)
+        var host = ManifestHost()
+        host.directory = directory
+        host.configuration = configuration
+        return try PackageManifest.parse(text, host: host)
     }
 
     private struct Marker: Codable { let commit: String? }
