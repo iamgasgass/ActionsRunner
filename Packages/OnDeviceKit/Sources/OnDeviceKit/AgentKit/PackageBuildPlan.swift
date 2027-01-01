@@ -218,9 +218,10 @@ extension PackageBuildPlan {
         return try make(graph, binaries: binaries, env: env, cacheRoot: cacheRoot, accessorSource: accessorSource, convert: convert)
     }
 
+    /// - declared: tutti i prodotti scelti nel progetto, anche quelli che il codice non importa con il loro nome.
     /// - plugins: i plugin che usa il progetto stesso.
-    static func graph(imports: Set<String>, products: Set<String>, plugins: Set<String> = [], packages: [PackageBuildInput]) throws -> Graph? {
-        guard let (closures, byID) = try plan(imports: imports, products: products, plugins: plugins, packages: packages) else { return nil }
+    static func graph(imports: Set<String>, products: Set<String>, declared: Set<String> = [], plugins: Set<String> = [], packages: [PackageBuildInput]) throws -> Graph? {
+        guard let (closures, byID) = try plan(imports: imports, products: products, declared: declared, plugins: plugins, packages: packages) else { return nil }
         return Graph(closures: closures, byID: byID, packages: packages, order: try topologicalOrder(packages: packages, closures: closures, byID: byID))
     }
 
@@ -326,8 +327,8 @@ extension PackageBuildPlan {
     struct BinaryTarget: Hashable { let package: PackageIdentity; let name: String }
 
     /// I framework già compilati che servono, con il pacchetto che li indica.
-    static func binaryTargets(imports: Set<String>, products: Set<String>, packages: [PackageBuildInput]) throws -> [(key: BinaryTarget, target: PackageManifest.Target, package: PackageBuildInput)] {
-        guard let (closures, _) = try plan(imports: imports, products: products, plugins: [], packages: packages) else { return [] }
+    static func binaryTargets(imports: Set<String>, products: Set<String>, declared: Set<String> = [], packages: [PackageBuildInput]) throws -> [(key: BinaryTarget, target: PackageManifest.Target, package: PackageBuildInput)] {
+        guard let (closures, _) = try plan(imports: imports, products: products, declared: declared, plugins: [], packages: packages) else { return [] }
         return packages.flatMap { package in
             (closures[Use(package: package.identity, isHost: false)]?.validated.targets ?? []).filter { $0.kind == .binary && !$0.isHost }.map { (BinaryTarget(package: package.identity, name: $0.target.name), $0.target, package) }
         }
@@ -338,7 +339,7 @@ extension PackageBuildPlan {
         try make(imports: imports, products: products, packages: packages, binaries: [:], env: env, cacheRoot: cacheRoot, accessorSource: accessorSource)
     }
 
-    private static func plan(imports: Set<String>, products: Set<String>, plugins: Set<String>, packages: [PackageBuildInput]) throws -> (closures: [Use: Closure], byID: [PackageIdentity: PackageBuildInput])? {
+    private static func plan(imports: Set<String>, products: Set<String>, declared: Set<String>, plugins: Set<String>, packages: [PackageBuildInput]) throws -> (closures: [Use: Closure], byID: [PackageIdentity: PackageBuildInput])? {
         let byID = Dictionary(packages.map { ($0.identity, $0) }, uniquingKeysWith: { first, _ in first })
         var wanted: [Use: [String]] = [:]
         for package in packages {
@@ -348,6 +349,20 @@ extension PackageBuildPlan {
             }
             for product in package.manifest.products where product.kind == .plugin && plugins.contains(product.name) && package.products.contains(product.name) {
                 wanted[Use(package: package.identity, isHost: true), default: []].append(product.name)
+            }
+        }
+        // Moduli che nessun prodotto espone direttamente: li portano i prodotti scelti nel progetto, attraverso le loro dipendenze.
+        let exposed = packages.flatMap { package in
+            package.manifest.products.filter { $0.kind == .library && package.products.contains($0.name) }.flatMap { $0.targets.map(PackageManifest.moduleName) }
+        }
+        let hidden = imports.subtracting(exposed)
+        if !hidden.isEmpty {
+            for package in packages {
+                let use = Use(package: package.identity, isHost: false)
+                for product in package.manifest.products where product.kind == .library && package.products.contains(product.name) && declared.contains(product.name) {
+                    guard wanted[use]?.contains(product.name) != true, !hidden.isDisjoint(with: package.manifest.modules(of: product)) else { continue }
+                    wanted[use, default: []].append(product.name)
+                }
             }
         }
         guard !wanted.isEmpty else { return nil }

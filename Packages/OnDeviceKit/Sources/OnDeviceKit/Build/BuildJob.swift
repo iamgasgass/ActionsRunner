@@ -156,8 +156,8 @@ struct BuildJob {
                 for warning in output.warnings { report(.warning("\(target.target.name): \(warning)")) }
                 return output
             }
-            let names = Set(plugins.map(\.name))
-            var graph = try PackageBuildPlan.graph(imports: imports, products: native, plugins: names, packages: inputs), generated: [PackageBuildPlan.Node: PackageBuildPlan.Generated] = [:]
+            let names = Set(plugins.map(\.name)), declared = Set(products.map(\.name))
+            var graph = try PackageBuildPlan.graph(imports: imports, products: native, declared: declared, plugins: names, packages: inputs), generated: [PackageBuildPlan.Node: PackageBuildPlan.Generated] = [:]
             if let first = graph {
                 // I plugin scrivono dei sorgenti: vengono prima di tutto.
                 var used: [Int: [PackageBuildPlan.Node]] = [:]
@@ -181,13 +181,13 @@ struct BuildJob {
                 let all = modules.reduce(into: Set<String>()) { $0.formUnion($1.target.imports) }
                 if all != imports {
                     imports = all
-                    graph = try PackageBuildPlan.graph(imports: imports, products: native, plugins: names, packages: inputs)
+                    graph = try PackageBuildPlan.graph(imports: imports, products: native, declared: declared, plugins: names, packages: inputs)
                     if let graph { stage.graph = graph; try await stage.run(try PackageBuildPlan.pluginTasks(graph, plugins: [])) }
                 }
                 generated = stage.generated
             }
             var binaries: [PackageBuildPlan.BinaryTarget: ResolvedBinary] = [:]
-            for item in try PackageBuildPlan.binaryTargets(imports: imports, products: native, packages: inputs) {
+            for item in try PackageBuildPlan.binaryTargets(imports: imports, products: native, declared: declared, packages: inputs) {
                 let url = try await artifacts.locate(item.target, package: item.package.directory) { report(.log("Scarico il framework \(item.target.name)…")) }
                 binaries[item.key] = try ResolvedBinary(url, platform: request.platform)
             }

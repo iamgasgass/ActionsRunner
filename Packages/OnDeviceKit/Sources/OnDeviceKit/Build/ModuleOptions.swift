@@ -53,11 +53,21 @@ extension SwiftModuleOptions {
             case "-enable-upcoming-feature": if let name = rest.popFirst(), Self.isIdentifier(name) { features.append(name) }
             case "-enable-experimental-feature", "-package-name", "-default-isolation":
                 if let name = rest.popFirst(), Self.isIdentifier(name) { flags += [word, name] }
-            case "-enable-bare-slash-regex", "-suppress-warnings", "-strict-concurrency=complete", "-strict-concurrency=targeted", "-strict-concurrency=minimal", Self.cxxInterop:
+            case "-enable-bare-slash-regex", "-suppress-warnings", "-strict-concurrency=complete", "-strict-concurrency=targeted", "-strict-concurrency=minimal", Self.cxxInterop,
+                 "-require-explicit-sendable", "-application-extension", "-disable-availability-checking", "-enforce-exclusivity=checked", "-enforce-exclusivity=unchecked", "-assume-single-threaded",
+                 "-strict-memory-safety", "-disable-reflection-metadata", "-parse-stdlib":
                 flags.append(word)
+            case "-Xcc":
+                // A clang arrivano solo condizioni e opzioni del linguaggio, mai percorsi.
+                guard let value = rest.popFirst() else { continue }
+                if ["-D", "-U", "-std=", "-fno-", "-W"].contains(where: value.hasPrefix), !value.contains("/") { flags += [word, value] } else { warn("Opzione del compilatore ignorata: \(value)") }
+            case "-Xllvm", "-Xlinker", "-Wwarning", "-Werror", "-diagnostic-style", "-num-threads", "-j": _ = rest.popFirst()
             // Diagnostica e prestazioni: ignorabili senza conseguenze sul risultato.
-            case "-warnings-as-errors", "-no-warnings-as-errors", "-debug-time-compilation", "-debug-time-function-bodies", "-driver-time-compilation", "-v": continue
-            case _ where word.hasPrefix("-warn-long-"): continue
+            case "-warnings-as-errors", "-no-warnings-as-errors", "-debug-time-compilation", "-debug-time-function-bodies", "-driver-time-compilation", "-v",
+                 // Interfacce per distribuire librerie già compilate, che qui non servono.
+                 "-enable-library-evolution", "-emit-module-interface", "-no-verify-emitted-module-interface", "-incremental", "-no-whole-module-optimization", "-save-temps",
+                 "-enable-batch-mode", "-disable-batch-mode", "-index-store-path", "-color-diagnostics", "-print-educational-notes": continue
+            case _ where word.hasPrefix("-warn-") || word.hasPrefix("-Rpass") || word.hasPrefix("-stats-output"): continue
             case _ where word.hasPrefix("-D") && Self.isIdentifier(String(word.dropFirst(2))): conditions.append(String(word.dropFirst(2)))
             default: warn("Opzione del compilatore ignorata: \(word)")
             }

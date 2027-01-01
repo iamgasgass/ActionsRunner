@@ -9,6 +9,8 @@ struct TarEntry: Equatable {
     let path: String
     let kind: Kind
     let size: Int
+    /// Dove porta un collegamento simbolico.
+    var link: String?
 }
 
 protocol TarSink: AnyObject {
@@ -38,6 +40,7 @@ final class TarReader {
     private var entries = 0
     private var paxPath: String?
     private var paxSize: Int?
+    private var paxLink: String?
     private var paxBody = [UInt8]()
     private var sawHeader = false
 
@@ -100,6 +103,7 @@ final class TarReader {
         case .pax:
             let records = try Self.parsePax(paxBody)
             if let path = records["path"] { paxPath = path }
+            if let link = records["linkpath"] { paxLink = link }
             if let size = records["size"] {
                 guard let parsed = Int(size), parsed >= 0 else { throw PackageArchiveError.badTar("bad pax size") }
                 paxSize = parsed
@@ -140,15 +144,15 @@ final class TarReader {
             throw PackageArchiveError.unsupportedTar("GNU long names")
         case 0x30, 0x00, 0x37: // regular (7 = contiguous)
             try sink.begin(TarEntry(path: path, kind: .file, size: size))
-            paxPath = nil; paxSize = nil
+            paxPath = nil; paxSize = nil; paxLink = nil
             if size == 0 { try sink.end(); state = .header } else { state = .body(remaining: size, padding: padded, role: .file) }
         case 0x35: // directory
             try sink.begin(TarEntry(path: path, kind: .directory, size: 0))
-            paxPath = nil; paxSize = nil
+            paxPath = nil; paxSize = nil; paxLink = nil
             state = .header
-        default: // hard link, symlink, devices, fifo, anything else: never written
-            try sink.begin(TarEntry(path: path, kind: .skipped, size: size))
-            paxPath = nil; paxSize = nil
+        default: // hard link, symlink, devices, fifo, anything else: never written here
+            try sink.begin(TarEntry(path: path, kind: .skipped, size: size, link: flag == 0x32 ? paxLink ?? Self.string(block[157..<257]) : nil))
+            paxPath = nil; paxSize = nil; paxLink = nil
             state = size == 0 ? .header : .body(remaining: size, padding: padded, role: .skip)
         }
     }

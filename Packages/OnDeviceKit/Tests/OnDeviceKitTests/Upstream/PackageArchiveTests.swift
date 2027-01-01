@@ -104,6 +104,23 @@ import Testing
         #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: destination.appendingPathComponent("link").path)) == nil)
     }
 
+    /// I pacchetti in Objective-C e RevenueCat li usano per header e sorgenti condivisi.
+    @Test func symlinksInsideThePackageAreFollowed() throws {
+        var tar = TarBuilder()
+        tar.add("repo-1.0.0/", kind: .directory)
+        for (name, target) in [("include/a.h", "../Core/a.h"), ("catena.h", "include/a.h"), ("Sorgenti", "Core/Dentro"), ("Passa", "Sorgenti/b.swift"), ("fuori", "../../etc"), ("assoluto", "/etc/passwd"),
+                               ("manca", "niente"), ("Core/giro", "../Core"), ("uno", "due"), ("due", "uno")] {
+            tar.add("repo-1.0.0/\(name)", kind: .symlink, linkName: target)
+        }
+        tar.add("repo-1.0.0/Core/a.h", "a")
+        tar.add("repo-1.0.0/Core/Dentro/b.swift", "b")
+        let result = try extract(tar.finished())
+        func text(_ name: String) -> String? { try? String(contentsOf: destination.appendingPathComponent(name), encoding: .utf8) }
+        #expect(text("include/a.h") == "a" && text("catena.h") == "a" && text("Sorgenti/b.swift") == "b" && text("Passa") == "b")
+        #expect(Set(result.skipped) == ["fuori", "assoluto", "manca", "Core/giro", "uno", "due"])
+        #expect(FileTree.files(in: destination, root: destination).map(\.0) == ["Core/Dentro/b.swift", "Core/a.h", "Passa", "catena.h", "include/a.h"])
+    }
+
     @Test func aSymlinkNamedLikeADirectoryCannotRedirectALaterWrite() throws {
         var tar = TarBuilder()
         tar.add("repo-1.0.0/", kind: .directory)

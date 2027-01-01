@@ -1218,6 +1218,8 @@ final class ManifestRuntime {
         switch target {
         case .null, .unknown: return target
         case .function: break
+        // Un manifest non può avviare programmi: chi lo prova sa già che può andare male.
+        case .node(let node) where node.kind == "Process" && ["run", "launch"].contains(name): throw Raised(value: .string("nessun programma"))
         case .node(let node) where node.kind == "URL":
             guard case .string(let path)? = node.fields.first?.value else { return unknown("indirizzo non previsto") }
             let url = URL(fileURLWithPath: path)

@@ -317,7 +317,13 @@ public enum TargetValidator {
             guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
                 throw TargetRejection(target: target.name, localized: "il percorso \(path) non esiste")
             }
-            return url.standardizedFileURL
+            // La cartella può essere un collegamento a un'altra del pacchetto: si lavora su quella vera.
+            let real = ProjectPaths.canonical(url.resolvingSymlinksInPath()), from = ProjectPaths.canonical(base.resolvingSymlinksInPath())
+            guard real.hasPrefix(from + "/") else {
+                guard real == from else { throw TargetRejection(target: target.name, localized: "il suo percorso esce dal pacchetto") }
+                return url.standardizedFileURL
+            }
+            return base.appendingPathComponent(String(real.dropFirst(from.count + 1))).standardizedFileURL
         }
         for folder in target.kind == .plugin ? ["Plugins"] : sourceFolders {
             let url = base.appendingPathComponent(folder).appendingPathComponent(target.name)

@@ -362,6 +362,34 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         #expect(m.target(named: "T")?.settings.flags == [])
     }
 
+    /// Realm chiede a git il ramo in cui si trova, e fa senza se non può.
+    @Test func startingAProgramFailsWhereTheManifestCanCatchIt() throws {
+        let m = try parseInline("""
+        import Foundation
+        func run() -> String {
+            let task = Process()
+            let pipe = Pipe()
+            task.launchPath = "/usr/bin/git"
+            task.arguments = ["branch"]
+            task.standardOutput = pipe
+            do { try task.run() } catch { return "senza" }
+            return "con"
+        }
+        let package = Package(name: run())
+        """)
+        #expect(m.name == "senza")
+    }
+
+    /// `name:` è il nome con cui i target indicano la dipendenza, qualunque sia l'indirizzo.
+    @Test func dependenciesAreFoundByTheirDeclaredName() throws {
+        let m = try parseInline("""
+        let package = Package(name: "K", dependencies: [.package(name: "AppAuth", url: "https://github.com/openid/AppAuth-iOS.git", from: "1.0.0"), .package(url: "https://github.com/x/Due.git", from: "1.0.0")],
+                              targets: [.target(name: "K", dependencies: [.product(name: "AppAuthCore", package: "AppAuth")])])
+        """)
+        #expect(m.dependency(for: .init(product: "AppAuthCore", package: "AppAuth"))?.url.hasSuffix("AppAuth-iOS.git") == true)
+        #expect(m.dependency(for: .init(product: "X", package: "AppAuth-iOS"))?.name == "AppAuth" && m.dependency(for: .init(product: "Due", package: nil))?.name == nil)
+    }
+
     @Test func conditionsFollowTheConfigurationAndTheDefaultTraits() throws {
         let source = """
         // swift-tools-version:6.1

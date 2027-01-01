@@ -103,7 +103,8 @@ private func resolve(_ universe: Universe, _ roots: [(String, VersionRequirement
 
     @Test func tooManyPackagesIsAnError() async {
         let u = Universe()
-        for i in 0..<41 { u.add("P\(i)", "1.0.0", deps: i < 40 ? [("P\(i + 1)", .any)] : []) }
+        let limit = PackageLimits.maxPackages
+        for i in 0...limit { u.add("P\(i)", "1.0.0", deps: i < limit ? [("P\(i + 1)", .any)] : []) }
         await #expect(throws: PackageResolverError.tooManyPackages) { try await resolve(u, [("P0", .any)]) }
     }
 

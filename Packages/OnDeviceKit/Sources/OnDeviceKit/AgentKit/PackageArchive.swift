@@ -6,7 +6,7 @@ import Foundation
 public struct PackageExtraction: Equatable, Sendable {
     /// Commit id from the archive's global pax header, when there is one (GitHub's codeload writes it).
     public let commit: String?
-    /// Entries that were not written: symlinks, hard links, devices and fifos.
+    /// Entries that were not written: hard links, devices, fifos and the symlinks that lead out of the package or nowhere.
     public let skipped: [String]
 }
 
@@ -31,6 +31,7 @@ public enum PackageArchive {
             try GzipInflater.inflate(data, maxOutput: limits.extractedBytes) { try reader.feed($0) }
             try reader.finish()
             try writer.checkLayout()
+            try writer.resolveLinks(maxEntries: limits.entries)
             if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
             try fm.moveItem(at: temp, to: destination)
             return PackageExtraction(commit: writer.commit, skipped: writer.skipped)
@@ -50,6 +51,7 @@ private final class ExtractionSink: TarSink {
     private(set) var commit: String?
     private(set) var skipped: [String] = []
     private var wroteAnything = false
+    private var links: [(path: String, target: String)] = []
 
     init(root: URL) { self.root = root }
 
@@ -72,7 +74,7 @@ private final class ExtractionSink: TarSink {
         let relative = rest.joined(separator: "/")
         switch entry.kind {
         case .skipped:
-            skipped.append(relative)
+            if let link = entry.link { links.append((relative, link)) } else { skipped.append(relative) }
         case .directory:
             do { try FileManager.default.createDirectory(at: root.appendingPathComponent(relative), withIntermediateDirectories: true) }
             catch { throw PackageArchiveError.io(error.localizedDescription) }
@@ -98,7 +100,46 @@ private final class ExtractionSink: TarSink {
     }
 
     func checkLayout() throws {
-        guard topLevel != nil, wroteAnything || !skipped.isEmpty else { throw PackageArchiveError.badLayout }
+        guard topLevel != nil, wroteAnything || !skipped.isEmpty || !links.isEmpty else { throw PackageArchiveError.badLayout }
+    }
+
+    /// Crea i collegamenti simbolici quando tutto il resto è al suo posto, e solo se restano dentro al pacchetto. Quello a un
+    /// file diventa il file stesso, come lo vede SwiftPM; quello a una cartella resta un collegamento.
+    func resolveLinks(maxEntries: Int) throws {
+        let fm = FileManager.default
+        guard links.count <= maxEntries else { throw PackageArchiveError.tooManyEntries }
+        var waiting = links, before = -1
+        // Un collegamento può passare da un altro: si riprova finché se ne risolve qualcuno.
+        while !waiting.isEmpty, waiting.count != before {
+            before = waiting.count
+            waiting = waiting.filter { link in
+                guard let target = Self.resolve(link.target, from: link.path), target != link.path else { return true }
+                let from = root.appendingPathComponent(target), to = root.appendingPathComponent(link.path)
+                // Passando da un collegamento già creato non si deve uscire, né tornare in una cartella che contiene questo.
+                let base = ProjectPaths.canonical(root), real = ProjectPaths.canonical(from)
+                var isDirectory: ObjCBool = false
+                guard real.hasPrefix(base + "/"), fm.fileExists(atPath: from.path, isDirectory: &isDirectory), !fm.fileExists(atPath: to.path),
+                      !(ProjectPaths.canonical(to.deletingLastPathComponent()) + "/").hasPrefix(real + "/") else { return true }
+                do {
+                    try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if isDirectory.boolValue { try fm.createSymbolicLink(atPath: to.path, withDestinationPath: link.target) }
+                    // Lo stesso file con due nomi, e non una copia: così clang non legge due volte un header.
+                    else if (try? fm.linkItem(atPath: real, toPath: to.path)) == nil { try fm.copyItem(atPath: real, toPath: to.path) }
+                    return false
+                } catch { return true }
+            }
+        }
+        skipped += waiting.map(\.path)
+    }
+
+    /// Il percorso nel pacchetto a cui porta `target` visto da `path`; nil se è assoluto o esce.
+    static func resolve(_ target: String, from path: String) -> String? {
+        guard !target.isEmpty, !target.hasPrefix("/"), !target.contains("\0") else { return nil }
+        var parts = path.split(separator: "/").dropLast().map(String.init)
+        for part in target.split(separator: "/") where part != "." {
+            if part == ".." { guard parts.popLast() != nil else { return nil } } else { parts.append(String(part)) }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "/")
     }
 
     /// Splits `path` into components, refusing absolute paths, `..`, `.`, empty components (except one trailing slash)

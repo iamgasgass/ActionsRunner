@@ -75,11 +75,12 @@ struct PackageWorkspace: Sendable {
 
     /// Un prodotto importato dal codice ma non compilabile qui: meglio dirlo subito, con il motivo.
     private func check(_ products: [ProjectTarget.Product], imports: Set<String>, inputs: [PackageBuildInput]) throws {
+        let exposed = Set(inputs.flatMap { input in input.manifest.products.filter { input.products.contains($0.name) }.flatMap { $0.targets.map(PackageManifest.moduleName) } })
         for product in products where !inputs.contains(where: { $0.products.contains(product.name) }) {
             for input in inputs {
                 guard let declared = input.manifest.products.first(where: { $0.name == product.name && $0.kind != .executable }) else { continue }
                 if declared.kind == .plugin { _ = try TargetValidator.validate(manifest: input.manifest, root: input.directory, products: [product.name], isHost: true) }
-                guard declared.targets.contains(where: { imports.contains(PackageManifest.moduleName(for: $0)) }) else { continue }
+                guard !imports.subtracting(exposed).isDisjoint(with: input.manifest.modules(of: declared)) else { continue }
                 _ = try TargetValidator.validate(manifest: input.manifest, root: input.directory, products: [product.name])
             }
         }

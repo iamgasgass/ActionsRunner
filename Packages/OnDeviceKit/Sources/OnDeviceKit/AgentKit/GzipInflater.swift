@@ -13,8 +13,12 @@ enum GzipInflater {
     private static let chunk = 64 << 10
 
     static func inflate(_ data: Data, maxOutput: Int, sink: (Data) throws -> Void) throws {
-        let bytes = [UInt8](data)
-        let bodyStart = try headerLength(bytes)
+        // L'archivio può essere di centinaia di MB: resta sul disco, e in memoria ne passa un pezzo alla volta.
+        try data.withUnsafeBytes { try inflate($0.bindMemory(to: UInt8.self), maxOutput: maxOutput, sink: sink) }
+    }
+
+    private static func inflate(_ bytes: UnsafeBufferPointer<UInt8>, maxOutput: Int, sink: (Data) throws -> Void) throws {
+        let bodyStart = try headerLength(Array(bytes.prefix(1 << 20)))
         guard bytes.count >= bodyStart + 8 else { throw PackageArchiveError.truncated }
 
         var stream = compression_stream(dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!, dst_size: 0,
@@ -27,7 +31,7 @@ enum GzipInflater {
         var out = [UInt8](repeating: 0, count: chunk)
         var crc = GzipCRC32()
         var total = 0
-                try bytes.withUnsafeBufferPointer { input in
+        try { (input: UnsafeBufferPointer<UInt8>) in
             stream.src_ptr = input.baseAddress!.advanced(by: bodyStart)
             stream.src_size = input.count - 8 - bodyStart
             while true {
@@ -53,7 +57,7 @@ enum GzipInflater {
                     throw PackageArchiveError.corrupt("the deflate stream is invalid")
                 }
             }
-        }
+        }(bytes)
         let trailer = bytes.count - 8
         func word(_ offset: Int) -> UInt32 { (0..<4).reduce(0) { $0 | UInt32(bytes[offset + $1]) << UInt32(8 * $1) } }
         guard word(trailer) == crc.value else { throw PackageArchiveError.corrupt("checksum mismatch") }

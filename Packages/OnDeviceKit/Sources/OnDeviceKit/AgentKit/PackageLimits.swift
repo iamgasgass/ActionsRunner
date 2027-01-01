@@ -12,15 +12,15 @@ public struct PackageLimits: Equatable, Sendable {
     public var resourceFiles: Int
     public var resourceBytes: Int
 
-    public init(compressedBytes: Int = 60 << 20, extractedBytes: Int = 300 << 20, entries: Int = 20_000,
-                resourceFiles: Int = 2_000, resourceBytes: Int = 25 << 20) {
+    public init(compressedBytes: Int = 400 << 20, extractedBytes: Int = 2 << 30, entries: Int = 200_000,
+                resourceFiles: Int = 20_000, resourceBytes: Int = 500 << 20) {
         self.compressedBytes = compressedBytes; self.extractedBytes = extractedBytes; self.entries = entries
         self.resourceFiles = resourceFiles; self.resourceBytes = resourceBytes
     }
 
     public static let standard = PackageLimits()
     /// Packages in one project's resolution, root and transitive.
-    public static let maxPackages = 40
+    public static let maxPackages = 200
 }
 
 /// Why an archive was refused. Messages name the reason and never echo archive content beyond a path.
@@ -50,9 +50,9 @@ public enum PackageArchiveError: Error, Equatable, Sendable, MessageDescribing {
         case .corrupt(let why):
             "L'archivio del pacchetto è danneggiato (\(why))."
         case .tooLarge:
-            "Il pacchetto è troppo grande (limite 60 MB compresso, 300 MB estratto)."
+            "Il pacchetto è troppo grande (limite 400 MB compresso, 2 GB estratto)."
         case .tooManyEntries:
-            "Il pacchetto ha troppi file (limite 20.000)."
+            "Il pacchetto ha troppi file (limite 200.000)."
         case .badTar(let why):
             "L'archivio del pacchetto non è valido (\(why))."
         case .unsupportedTar(let why):

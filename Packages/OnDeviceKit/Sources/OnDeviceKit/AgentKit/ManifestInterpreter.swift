@@ -132,6 +132,12 @@ struct ManifestInterpreter {
 
     private func dependency(_ e: ManifestValue) throws -> PackageManifest.Dependency {
         let (kind, args) = try call(e)
+        var result = try dependency(kind, args)
+        result.name = try args.value("name").map { try string($0) }
+        return result
+    }
+
+    private func dependency(_ kind: String, _ args: [ManifestField]) throws -> PackageManifest.Dependency {
         guard kind == "package" else { throw fail("dipendenza sconosciuta .\(kind)") }
         if let path = args.value("path") {
             // Il percorso serve a `LocalPackages`, che trasforma la dipendenza in un pacchetto del progetto.
@@ -334,7 +340,12 @@ struct ManifestInterpreter {
                 guard let mode = unconditional.first?.value else { throw fail("manca la versione del linguaggio") }
                 result.languageMode = try languageMode(mode)
             case "unsafeFlags":
-                let (options, unknown) = SwiftModuleOptions.other(try strings(unconditional.first?.value))
+                var words = try strings(unconditional.first?.value)
+                if let at = words.firstIndex(of: "-swift-version"), at + 1 < words.count {
+                    result.languageMode = words[at + 1].hasPrefix("6") ? 6 : 5
+                    words.removeSubrange(at...(at + 1))
+                }
+                let (options, unknown) = SwiftModuleOptions.other(words)
                 result.flags += options.conditions.map { ["-D\($0)"] } + (options.flags.isEmpty ? [] : [options.flags])
                 if let first = unknown.first { result.unsupported.append("usa unsafeFlags con \(first)") }
             case "interoperabilityMode":

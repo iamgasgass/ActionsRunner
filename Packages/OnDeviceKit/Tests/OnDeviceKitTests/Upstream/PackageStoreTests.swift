@@ -67,7 +67,7 @@ private func tag(_ name: String) -> PackageTag { PackageTag(name: name, version:
         let entry = try await store().ensure(identity, tag: tag("1.2.1"), from: source)
         #expect(entry.directory.path.hasSuffix("Packages/apple/swift-algorithms/1.2.1"))
         #expect(FileManager.default.fileExists(atPath: entry.directory.appendingPathComponent("Package.swift").path))
-        #expect(FileManager.default.fileExists(atPath: entry.directory.appendingPathComponent(".complete").path))
+        #expect(FileManager.default.fileExists(atPath: entry.directory.appendingPathComponent(PackageSourceStore.marker).path))
         #expect(entry.commit == "0123456789abcdef0123456789abcdef01234567")
     }
 
@@ -84,7 +84,7 @@ private func tag(_ name: String) -> PackageTag { PackageTag(name: name, version:
         let source = FakePackageSource()
         source.archives["1.0.0"] = FakePackageSource.archive(["Package.swift": "x"], root: "r-1.0.0")
         let first = try await store().ensure(identity, tag: tag("1.0.0"), from: source)
-        try FileManager.default.removeItem(at: first.directory.appendingPathComponent(".complete"))
+        try FileManager.default.removeItem(at: first.directory.appendingPathComponent(PackageSourceStore.marker))
         try "half".write(to: first.directory.appendingPathComponent("stale.txt"), atomically: true, encoding: .utf8)
         _ = try await store().ensure(identity, tag: tag("1.0.0"), from: source)
         #expect(source.downloads.count == 2)

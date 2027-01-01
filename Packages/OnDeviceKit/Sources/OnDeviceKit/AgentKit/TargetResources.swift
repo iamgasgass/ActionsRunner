@@ -44,7 +44,7 @@ enum TargetResources {
         var candidates: [Candidate] = []
         var bytes = 0
         for rule in target.resources {
-            let components = try components(of: rule.path, reject: reject)
+            let components = try components(of: rule.path, in: directory, reject: reject)
             let root = try walkPath(components, from: directory, reject: reject)
             let (isDirectory, rootSize) = try kind(of: root, rule: rule.path, reject: reject)
             var isCopy = false, isEmbedded = false, folder: String?
@@ -96,9 +96,16 @@ enum TargetResources {
     // MARK: Paths
 
     /// The rule's path as components: relative, plain, and not hidden. A trailing `/` is allowed.
-    private static func components(of path: String, reject: (String) -> TargetRejection) throws -> [String] {
+    /// `..` va bene se alla fine si resta nella cartella del target: RevenueCat scrive `../Sources/…` stando in `Sources`.
+    private static func components(of path: String, in directory: URL, reject: (String) -> TargetRejection) throws -> [String] {
         var parts = path.components(separatedBy: "/")
         if parts.count > 1, parts.last == "" { parts.removeLast() }
+        if parts.contains(".."), !path.hasPrefix("/") {
+            let base = directory.standardizedFileURL.pathComponents
+            var full = base
+            for part in parts { if part == ".." { if full.count > 1 { full.removeLast() } } else { full.append(part) } }
+            if full.count > base.count, full.starts(with: base) { parts = Array(full.dropFirst(base.count)) }
+        }
         let bad = path.hasPrefix("/") || parts.isEmpty
             || parts.contains { $0.isEmpty || $0 == "." || $0 == ".." || $0.hasPrefix(".") || !isSafeName($0) || $0.contains("\\") }
         guard !bad else { throw reject("il percorso di risorse \"\(path)\" non è interno alla cartella del target") }

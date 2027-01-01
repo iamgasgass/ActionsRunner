@@ -71,6 +71,17 @@ private func plan(_ imports: Set<String>, _ packages: [PackageBuildInput]) throw
         #expect(p.steps.isEmpty)
     }
 
+    /// Firebase: il prodotto espone un target di facciata, e il modulo importato sta tra le sue dipendenze.
+    @Test func aDeclaredProductGivesTheModulesBehindIt() throws {
+        func modules(_ imports: Set<String>, _ declared: Set<String>) throws -> [String] {
+            guard let graph = try PackageBuildPlan.graph(imports: imports, products: [], declared: declared, packages: [word(), tally()]) else { return [] }
+            return try PackageBuildPlan.make(graph, env: env, cacheRoot: cacheRoot).steps.map(\.module)
+        }
+        #expect(try modules(["WordCore"], ["WordKit", "Spare"]) == ["WordCore", "TallyKit", "WordKit"])
+        #expect(try modules(["WordCore"], ["Spare"]).isEmpty && modules(["UIKit"], ["WordKit"]).isEmpty)
+        #expect(try modules(["TallyKit"], ["WordKit", "TallyKit"]) == ["TallyKit"])
+    }
+
     @Test func stepsLiveUnderTheirKeyInTheCacheRoot() throws {
         let step = try plan(["TallyKit"], [tally()]).steps[0]
         #expect(step.directory == cacheRoot.appendingPathComponent(step.key))

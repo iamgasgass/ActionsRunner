@@ -50,6 +50,8 @@ public struct PackageManifest: Equatable, Sendable {
         }
         public let url: String
         public let requirement: Requirement
+        /// Il nome scritto con `.package(name:url:…)`, con cui i target la indicano.
+        var name: String?
     }
 
     public enum TargetDependency: Equatable, Sendable {
@@ -143,11 +145,24 @@ public struct PackageManifest: Equatable, Sendable {
 
     public func target(named name: String) -> Target? { targets.first { $0.name == name } }
 
+    /// I moduli che si possono importare avendo `product`: i suoi e quelli degli altri target del pacchetto da cui dipende.
+    /// Firebase, per esempio, dà a FirebaseFirestore un target di facciata che porta il modulo vero.
+    func modules(of product: Product) -> Set<String> {
+        var seen = Set<String>(), queue = product.targets
+        while let name = queue.popLast() {
+            guard let target = target(named: name), seen.insert(name).inserted else { continue }
+            for dependency in target.dependencies {
+                switch dependency { case .target(let name), .byName(let name): queue.append(name); case .product: break }
+            }
+        }
+        return Set(seen.map(Self.moduleName))
+    }
+
     /// The dependency that provides `need`: the one `.product(name:package:)` names, else (for a bare product name)
     /// the only dependency. Matched the way SwiftPM names a dependency: last URL component, lowercased, without `.git`.
     public func dependency(for need: ExternalDependency) -> Dependency? {
         let wanted = (need.package ?? need.product).lowercased()
-        if let found = dependencies.first(where: { Self.packageName(of: $0.url) == wanted }) { return found }
+        if let found = dependencies.first(where: { $0.name?.lowercased() == wanted }) ?? dependencies.first(where: { Self.packageName(of: $0.url) == wanted }) { return found }
         return need.package == nil && dependencies.count == 1 ? dependencies[0] : nil
     }
 

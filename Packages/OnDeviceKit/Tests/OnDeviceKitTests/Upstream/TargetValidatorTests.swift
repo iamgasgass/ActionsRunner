@@ -219,6 +219,20 @@ private let swiftFile = "public let x = 1\n"
         #expect(unsafe?.reason.contains("unsafeFlags con -load-pass-plugin=x") == true)
     }
 
+    /// swift-log, Vapor e gRPC le usano.
+    @Test func acceptsHarmlessUnsafeFlags() {
+        let (options, unknown) = SwiftModuleOptions.other(["-Xfrontend", "-require-explicit-sendable", "-Xcc", "-DX=1", "-Xcc", "-I/etc", "-Xfrontend", "-warn-concurrency", "-Xllvm", "-x", "-enable-library-evolution", "-o"])
+        #expect(options.flags == ["-require-explicit-sendable", "-Xcc", "-DX=1"] && unknown == ["-I/etc", "-o"])
+    }
+
+    /// RevenueCat indica così una risorsa che sta nella cartella del target.
+    @Test func resourcePathsMayLeaveAndComeBack() throws {
+        func text(_ path: String) -> String { #"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K", path: "Sources", resources: [.copy("\#(path)")])])"# }
+        let files = ["Sources/k.swift": swiftFile, "Sources/a.json": "{}", "fuori.json": "{}"]
+        #expect(try validate(text("../Sources/a.json"), files: files, products: ["K"]).targets[0].resources.map(\.destination) == ["a.json"])
+        for bad in ["../fuori.json", "../Sources", "../../../../../../../../../../etc/passwd"] { #expect(rejection(text(bad), files: files, products: ["K"]) != nil, "\(bad)") }
+    }
+
     @Test func aTargetWithNoSwiftFilesIsRejected() {
         let r = rejection(#"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K")])"#,
                           files: ["Sources/K/README.md": "x"], products: ["K"])

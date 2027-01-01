@@ -35,7 +35,7 @@ struct LocalPackages: Sendable {
                 guard dependency.url.hasPrefix(Self.pathPrefix) else { return dependency }
                 let target = directory.appendingPathComponent(String(dependency.url.dropFirst(Self.pathPrefix.count))).standardizedFileURL
                 queue.append(target)
-                return .init(url: Self.identity(of: target, root: root).canonicalURL, requirement: .versions(.exact(Self.version)))
+                return .init(url: Self.identity(of: target, root: root).canonicalURL, requirement: .versions(.exact(Self.version)), name: dependency.name)
             }
             packages[identity] = Package(identity: identity, directory: directory, manifest: manifest)
         }

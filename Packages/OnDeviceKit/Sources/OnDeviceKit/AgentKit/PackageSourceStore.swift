@@ -12,7 +12,8 @@ public struct PackageSourceStore: Sendable {
         public let commit: String?
     }
 
-    static let marker = ".complete"
+    /// Il nome cambia quando cambia ciò che si estrae: i pacchetti scaricati prima si riprendono da capo.
+    static let marker = ".complete-2"
 
     public let root: URL
     private let limits: PackageLimits

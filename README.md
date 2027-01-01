@@ -256,6 +256,7 @@ interni e pacchetti Swift, locali o su GitHub, GitLab e Bitbucket (versione, bra
 | App per Apple Watch, App Clip | no: l'app si compila senza, oppure si preparano su GitHub |
 | C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |
 | Swift che usa direttamente classi e contenitori di C++ (`objcxx`, `.interoperabilityMode(.Cxx)`) | sì, anche nei pacchetti |
+| `Package.swift` con codice vero (condizioni, funzioni, cicli, file letti dal pacchetto) | sì: l'app lo interpreta. Non può avviare programmi né vedere variabili d'ambiente, e le funzioni facoltative (*traits*) chieste da un altro pacchetto non sono ancora supportate |
 | Risorse dei pacchetti Swift | sì, tutti i tipi: `.process`, `.copy`, `.embedInCode` e quelle per lingua, anche da Objective-C |
 | Pacchetti con framework già compilati (`binaryTarget`) | sì, scaricati e verificati con l'impronta di `Package.swift` |
 | Plugin di build che controllano solo lo stile (SwiftLint, SwiftFormat) | si saltano: l'app è la stessa |
