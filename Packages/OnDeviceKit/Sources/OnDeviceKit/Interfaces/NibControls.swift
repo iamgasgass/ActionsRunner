@@ -4,6 +4,8 @@ import Foundation
 extension NibBuilder {
     private static let horizontal = ["center": 0, "left": 1, "right": 2, "fill": 3, "leading": 4, "trailing": 5], vertical = ["center": 0, "top": 1, "bottom": 2, "fill": 3]
 
+    private static let webDetectors = ["none": 0, "phoneNumber": 1, "link": 2, "address": 4, "calendarEvent": 8, "trackingNumber": 16, "flightNumber": 32, "lookupSuggestion": 64, "all": 127]
+
     /// I valori comuni a tutti i controlli.
     func controlState(_ element: Element, _ object: NibObject, natural: Int = 0) throws {
         if element.bool("selected") ?? false { object["UISelected"] = .bool(true) }
@@ -164,7 +166,6 @@ extension NibBuilder {
         if let image = try image(element, "highlightedImage") { object["UIHighlightedImage"] = image }
         if element.bool("highlighted") ?? false { object["UIHighlighted"] = .double(1) }
         if let configuration = element.child("preferredSymbolConfiguration") { object["UIPreferredSymbolConfiguration"] = try symbol(configuration) }
-        if element.bool("adjustsImageSizeForAccessibilityContentSizeCategory") ?? false { object["UIAdjustsImageSizeForAccessibilityContentSizeCategory"] = .bool(true) }
     }
 
     static let buttonTypes = ["custom": 0, "system": 1, "roundedRect": 1, "detailDisclosure": 2, "infoLight": 3, "infoDark": 4, "contactAdd": 5, "plain": 6, "close": 7]
@@ -407,6 +408,9 @@ extension NibBuilder {
         let accessories = ["none": 0, "disclosureIndicator": 1, "detailDisclosureButton": 2, "checkmark": 3, "detailButton": 4]
         if let type = try Self.lookup(element, "accessoryType", accessories), type != 0 { object["UIAccessoryType"] = .integer(type) }
         if let type = try Self.lookup(element, "editingAccessoryType", accessories), type != 0 { object["UIEditingAccessoryType"] = .integer(type) }
+        // Per come mostra il segno in modifica vale ciò che decide l'app.
+        element.ignore("hidesAccessoryWhenEditing")
+        if let style = try Self.lookup(element, "focusStyle", ["default": 0, "custom": 1]), style != 0 { object["UIFocusStyle"] = .integer(style) }
         if let style = try Self.lookup(element, "selectionStyle", ["none": 0, "blue": 1, "gray": 2, "default": 3]), style != 3 { object["UISelectionStyle"] = .integer(style) }
         object["UIIndentationWidth"] = .float(Float(element.number("indentationWidth") ?? 10))
         if let level = element.integer("indentationLevel"), level != 0 { object["UIIndentationLevel"] = .integer(level) }
@@ -483,7 +487,7 @@ extension NibBuilder {
             ("preferences", .object(NibObject("WKPreferences", [("minimumFontSize", .double(preferences?.number("minimumFontSize") ?? 0)), ("javaScriptCanOpenWindowsAutomatically", .bool(preferences?.bool("javaScriptCanOpenWindowsAutomatically") ?? false)), ("javaScriptEnabled", .bool(preferences?.bool("javaScriptEnabled") ?? true)),
                                                                ("textInteractionEnabled", .bool(true)), ("shouldPrintBackgrounds", .bool(false))]))),
             ("userContentController", .object(NibObject("WKUserContentController"))), ("websiteDataStore", .object(NibObject("WKWebsiteDataStore", [("isDefaultDataStore", .bool(true))]))), ("suppressesIncrementalRendering", .bool(item?.bool("suppressesIncrementalRendering") ?? false)),
-            ("applicationNameForUserAgent", item?["applicationNameForUserAgent"].map(string) ?? empty), ("allowsAirPlayForMediaPlayback", .bool(item?.bool("allowsAirPlayForMediaPlayback") ?? true)), ("drawsBackground", .bool(true)), ("dataDetectorTypes", .integer(127)),
+            ("applicationNameForUserAgent", item?["applicationNameForUserAgent"].map(string) ?? empty), ("allowsAirPlayForMediaPlayback", .bool(item?.bool("allowsAirPlayForMediaPlayback") ?? true)), ("drawsBackground", .bool(true)), ("dataDetectorTypes", .integer(try item?.child("dataDetectorTypes").map { try bits_($0, Self.webDetectors) } ?? 127)),
             ("allowsInlineMediaPlayback", .bool(item?.bool("allowsInlineMediaPlayback") ?? false)), ("allowsInlineMediaPlaybackAfterFullscreen", .bool(false)), ("mediaTypesRequiringUserActionForPlayback", .bool(false)), ("selectionGranularity", .integer(0)),
             ("allowsPictureInPictureMediaPlayback", .bool(item?.bool("allowsPictureInPictureMediaPlayback") ?? true)), ("ignoresViewportScaleLimits", .bool(false)), ("dragLiftDelay", .integer(0)), ("textInteractionGesturesEnabled", .bool(true)), ("longPressActionsEnabled", .bool(true)), ("systemPreviewEnabled", .bool(false)),
             ("shouldDecidePolicyBeforeLoadingQuickLookPreview", .bool(true)), ("scrollToTextFragmentMarkingEnabled", .bool(true)), ("multiRepresentationHEICInsertionEnabled", .bool(false)), ("scrollToTextFragmentIndicatorEnabled", .bool(true))])

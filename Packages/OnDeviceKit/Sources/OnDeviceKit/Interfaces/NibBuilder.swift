@@ -104,8 +104,10 @@ final class NibBuilder {
     static func frame(_ element: Element) throws -> [Double]? {
         if let frame = element.child("frame") { return try rect(frame) }
         guard let inset = element.child("frameInset") else { return nil }
-        guard let width = inset.number("width"), let height = inset.number("height") else { throw InterfaceUnsupported(detail: "la posizione di \(element.name) come distanza dai bordi") }
-        return [inset.number("minX") ?? 0, inset.number("minY") ?? 0, width, height]
+        inset.ignoreAll()
+        // Le viste esterne non hanno bordi a cui riferirsi.
+        guard element.parent?.name != "objects" else { return nil }
+        return [inset.number("minX") ?? 0, inset.number("minY") ?? 0, inset.number("width") ?? 0, inset.number("height") ?? 0]
     }
 
     static func rect(_ element: Element) throws -> [Double] {
@@ -146,9 +148,9 @@ final class NibBuilder {
         if let name = element["name"] ?? element["systemColor"] ?? element["xcode11CocoaTouchSystemColor"] ?? element["cocoaTouchSystemColor"] {
             element.ignore("systemColor", "xcode11CocoaTouchSystemColor", "cocoaTouchSystemColor")
             let isNamed = element.attributes["name"] != nil, key = "\(isNamed)\(name)"
+            element.ignore("red", "green", "blue", "white", "alpha", "colorSpace", "customColorSpace")
             if let known = colors[key] { return .object(known) }
             if isNamed { color["UIDynamicCatalogName"] = string(name); color["UIDynamicCatalogUseNibBundle"] = .bool(true) } else { color["UISystemColorName"] = string(name) }
-            element.ignore("red", "green", "blue", "white", "alpha", "colorSpace", "customColorSpace")
             let stored = context.resource(isNamed ? "namedColor" : "systemColor", name)?.first("color") ?? (element.attributes["colorSpace"] != nil ? element : nil)
             // Un colore che non c'è: Interface Builder scrive questo al suo posto.
             components(try stored.map(Self.numbers) ?? (isNamed ? [0.329, 0.324, 0.478, 0.33].map { Double(Float($0)) } : [0, 1]), of: color)
@@ -227,14 +229,20 @@ final class NibBuilder {
         guard let name = reference["image"] else { throw InterfaceUnsupported(detail: "un'immagine senza nome") }
         let isSystem = reference["catalog"] == "system"
         let configuration = try symbol(reference), id = ["symbolScale", "scale", "weight", "pointSize", "textStyle", "renderingMode", "variableValue"].compactMap { reference.attributes[$0] }.joined(separator: "/")
-        return image(name, system: isSystem, configuration: configuration ?? .null, key: id)
+        let found = image(name, system: isSystem, configuration: configuration ?? .null, key: id)
+        if case .object(let made) = found {
+            // Contano solo questi due: gli altri modi li riscrive il codice dell'app.
+            if let mode = ["original": 1, "template": 2][reference["renderingMode"] ?? ""] { made["UIRenderingMode"] = .integer(mode) }
+            if let value = reference.number("variableValue") { made["UIImageVariableValue"] = .double(value) }
+        }
+        return found
     }
 
     func symbol(_ element: Element) throws -> NibValue? {
         let configuration = NibObject("UIImageSymbolConfiguration")
         let scales = ["default": -1, "small": 1, "medium": 2, "large": 3], weights = ["unspecified": 0, "ultraLight": 1, "thin": 2, "light": 3, "regular": 4, "medium": 5, "semibold": 6, "bold": 7, "heavy": 8, "black": 9]
         if let text = element["symbolScale"] ?? element["scale"] { guard let scale = scales[text] else { throw InterfaceUnsupported(detail: "la scala \(text)") }; if scale > 0 { configuration["UISymbolScale"] = .integer(scale) } }
-        if let text = element["renderingMode"], text != "default" { throw InterfaceUnsupported(detail: "il modo \(text) dei simboli") }
+        if element.name != "imageReference", let text = element["renderingMode"], text != "default" { throw InterfaceUnsupported(detail: "il modo \(text) dei simboli") }
         element.ignore("configurationType")
         if let size = element.number("pointSize") { configuration["UIPointSize"] = .float(Float(size)) }
         if let text = element["weight"] { guard let weight = weights[text] else { throw InterfaceUnsupported(detail: "il peso \(text)") }; if weight > 0 { configuration["UISymbolWeight"] = .integer(weight) } }

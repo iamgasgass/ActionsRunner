@@ -126,7 +126,8 @@ jobs:
           python3 -I OnDevice/esegui-passaggi.py "$workflow" "$RUNNER_TEMP/lavoro"
           (cd "$RUNNER_TEMP/actionsrunner" && zip -qry "$RUNNER_TEMP/preparazione.zip" .)
           find "$RUNNER_TEMP/actionsrunner" -type f | head -60; du -sh "$RUNNER_TEMP/actionsrunner"
-          rm -rf "$RUNNER_TEMP/lavoro" "$RUNNER_TEMP/progetto-json"
+          # Alcuni passaggi lasciano cartelle in sola lettura.
+          chmod -R u+w "$RUNNER_TEMP/lavoro"; rm -rf "$RUNNER_TEMP/lavoro" "$RUNNER_TEMP/progetto-json"
           git -C "$source" clean -qfd .github
           echo "TEST_RUNNER_ONDEVICE_PREPARED_DEVICE=$RUNNER_TEMP/preparazione.zip" >> "$GITHUB_ENV"
 

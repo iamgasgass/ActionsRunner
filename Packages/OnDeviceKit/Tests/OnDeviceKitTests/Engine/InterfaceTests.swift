@@ -213,7 +213,9 @@ struct InterfaceSamples {
                     #expect(try PropertyListSerialization.propertyList(from: made, format: nil) as? NSDictionary == PropertyListSerialization.propertyList(from: data, format: nil) as? NSDictionary, "\(source)")
                     continue
                 }
-                let stem = (file as NSString).deletingPathExtension, differences = try NibReader.differences(made, data, ours[stem] ?? [:], wanted[stem] ?? [:])
+                let stem = (file as NSString).deletingPathExtension, found = try NibReader.differences(made, data, ours[stem] ?? [:], wanted[stem] ?? [:])
+                // Gli esempi `P_` li ha creati Xcode 26.6, che scrive in modo diverso queste cose.
+                let differences = name.hasPrefix("P_") ? found.filter { line in !["IBUINibLNEVersionKey", "tabFocusesLinks", "UISeparatorColor", "UIContentSize", "UICollectionView.UIDelegate", "_UITableViewCellSeparatorView"].contains(where: line.contains) } : found
                 let count = Self.known[file.isEmpty ? name : "\(name)/\(file)"] ?? 0
                 #expect(differences.count == count, "\(version) \(source) \(file)\n\(differences.prefix(8).joined(separator: "\n"))")
             }

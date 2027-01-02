@@ -178,6 +178,7 @@ extension NibBuilder {
             object["UITextAlignment"] = .integer(formatted.alignment ?? 4)
         } else {
             guard let description = element.child("fontDescription") else { throw InterfaceUnsupported(detail: "una textView senza carattere") }
+            if element.bool("adjustsFontForContentSizeCategory") ?? false { object["UIAdjustsFontForContentSizeCategory"] = .bool(true) }
             let font = try font(description), alignment = try Self.lookup(element, "textAlignment", Self.alignments) ?? 0, content = localized(text(element) ?? "", element, "text")
             var attributes: [(NibValue, NibValue)] = []
             if let item = element.child("textColor"), case .object(let made) = try color(item) { object["UITextColor"] = .object(made); attributes.append((string("NSColor"), .object(made))) }
@@ -227,7 +228,7 @@ extension NibBuilder {
         element.ignore("sectionHeaderTopPadding", "dataMode", "separatorInsetReference", "showsSelectionImmediatelyOnTouchBegin")
         if element.bool("allowsSelection") == false { object["UIAllowsSelection"] = .bool(false) }
         for (key, name) in [("allowsSelectionDuringEditing", "UIAllowsSelectionDuringEditing"), ("allowsMultipleSelection", "UIAllowsMultipleSelection"), ("allowsMultipleSelectionDuringEditing", "UIAllowsMultipleSelectionDuringEditing")] where element.bool(key) ?? false { object[name] = .bool(true) }
-        object["UIInsetsContentViewsToSafeArea"] = .bool(element.bool("insetsContentViewsToSafeArea") ?? true)
+        object["UIInsetsContentViewsToSafeArea"] = .bool((element.bool("insetsContentViewsToSafeArea") ?? element.bool("contentViewInsetsToSafeArea")) ?? true)
         for (key, name) in [("separatorColor", "UISeparatorColor"), ("sectionIndexColor", "UISectionIndexColor"), ("sectionIndexBackgroundColor", "UISectionIndexBackgroundColor"), ("sectionIndexTrackingBackgroundColor", "UISectionIndexTrackingBackgroundColor")] {
             if let item = element.child(key), case .object(let made) = try color(item) { object[name] = .object(made) }
         }

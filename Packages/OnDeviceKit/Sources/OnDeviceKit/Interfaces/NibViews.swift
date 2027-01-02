@@ -4,7 +4,8 @@ import Foundation
 extension NibBuilder {
     static func lookup(_ element: Element, _ attribute: String, _ table: [String: Int]) throws -> Int? {
         guard let text = element[attribute] else { return nil }
-        guard let value = table[text] else { throw InterfaceUnsupported(detail: "\(attribute)=\"\(text)\" di \(element.name)") }
+        // Le prime versioni di Xcode scrivevano `TopLeft`.
+        guard let value = table[text] ?? table[text.prefix(1).lowercased() + text.dropFirst()] else { throw InterfaceUnsupported(detail: "\(attribute)=\"\(text)\" di \(element.name)") }
         return value
     }
 
@@ -152,6 +153,9 @@ extension NibBuilder {
             if element.name == "navigationBar" { object["UIViewLayoutMarginsAreDirectional"] = .bool(true) }
         }
         if element.bool("preservesSuperviewLayoutMargins") ?? false { object["UIViewPreservesSuperviewMargins"] = .bool(true); object["UIViewPreservesSpecificSuperviewMargins"] = .integer(15) }
+        if element.bool("layoutMarginsFollowReadableWidth") ?? false { object["UIViewLayoutMarginsFollowReadableWidth"] = .bool(true); if element.name == "tableView" { object["UICellLayoutMarginsFollowReadableWidth"] = .bool(true) } }
+        if element.bool("adjustsImageSizeForAccessibilityContentSizeCategory") ?? false { object["UIAdjustsImageSizeForAccessibilityContentSizeCategory"] = .bool(true) }
+        if element.bool("springLoaded") ?? false { object["UISpringLoaded"] = .bool(true) }
         if element.bool("insetsLayoutMarginsFromSafeArea") == false { object["UIViewInsetsLayoutMarginsFromSafeArea"] = .integer(0) }
         object["UIViewSemanticContentAttribute"] = .integer(try Self.lookup(element, "semanticContentAttribute", ["unspecified": 0, "playback": 1, "spatial": 2, "forceLeftToRight": 3, "forceRightToLeft": 4]) ?? 0)
         object["UIViewLargeContentStoredProperties"] = .null
@@ -313,6 +317,7 @@ extension NibBuilder {
         case "navigationItem":
             object = NibObject("UINavigationItem")
             if let id = element.id { objects[id] = object }
+            if let none = element.children.first(where: { $0.name == "nil" && $0.attributes["key"] == "title" }) { none.ignoreAll() }
             if let title = element["title"], !title.isEmpty {
                 object["UITitle"] = localized(title, element, "title")
                 object["UIAttributedTitle"] = .object(NibObject("NSAttributedString", [("NSString", object["UITitle"]!), ("NSAttributes", .dictionary([]))]))
