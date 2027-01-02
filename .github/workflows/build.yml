@@ -27,7 +27,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-${{ github.ref }}-${{ inputs.prova }}-${{ inputs.progetto }}
+  # Quelle avviate a mano non si annullano a vicenda.
+  group: build-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
   cancel-in-progress: true
 
 # GitHub ha pochi Mac con Xcode 27: dopo 15 minuti senza trovarne uno libero rinuncia, e qui si riprova. Se invece un Mac c'era, l'errore è vero e ripetere non serve.
