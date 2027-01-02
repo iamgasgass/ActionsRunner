@@ -66,6 +66,11 @@ jobs:
           export ONDEVICE_FRONTEND="$(xcrun -f swift-frontend)" ONDEVICE_FRONTEND_SDK="$(xcrun --sdk macosx --show-sdk-path)"
           # Si eseguono tutti, anche se i primi trovano un problema.
           swift test --package-path Packages/OnDeviceKit --skip PythonTests --skip ProgramRunnerTests || code=$?
+          # Se il processo è caduto, dove: il registro dei test non lo dice. macOS scrive il rapporto dopo qualche secondo.
+          if [ -n "${code:-}" ]; then
+            for _ in $(seq 20); do ls ~/Library/Logs/DiagnosticReports/swiftpm-testing* > /dev/null 2>&1 && break; sleep 1; done
+            for report in ~/Library/Logs/DiagnosticReports/swiftpm-testing*; do [ -f "$report" ] && python3 -I OnDevice/riferimento/crash.py "$report"; done || true
+          fi
           # L'uscita di un programma è quella di tutto il processo: insieme agli altri test ne raccoglierebbe i messaggi.
           swift test --package-path Packages/OnDeviceKit --skip-build --filter ProgramRunnerTests || code=$?
           ONDEVICE_ALONE=1 swift test --package-path Packages/OnDeviceKit --skip-build --filter ProcessTableTests || code=$?
