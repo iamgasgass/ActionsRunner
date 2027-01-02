@@ -196,8 +196,8 @@ import Testing
             let shell = ShellInterpreter(files: ShellFiles(root: root, shadow: root, writable: [root], temporary: root), folder: root, environment: [:])
             return try shell.run(try ShellParser.parse("while true; do :; done"), streams: ShellStreams(input: ShellInput(), output: ShellOutput(), error: ShellOutput()))
         }
-        try await Task.sleep(for: .milliseconds(50))
-        task.cancel()
+        // Da un thread a parte: con tanti test insieme le attività aspettano il loro turno, e il ciclo finirebbe prima.
+        Thread { usleep(50_000); task.cancel() }.start()
         await #expect(throws: CancellationError.self) { _ = try await task.value }
     }
 
