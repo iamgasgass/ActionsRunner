@@ -355,7 +355,7 @@ struct BuildJob {
             let interface = work.appendingPathComponent("interfaces/\(name)", isDirectory: true)
             binaryFlags += module.binaries.flatMap(\.importFlags)
             let needsInterface = modules[index...].contains { !$0.target.files.native.isEmpty }
-            let search = try headers.searchArguments(for: module.target, generated: needsInterface ? interface : nil)
+            let search = try headers.searchArguments(for: module.target, generated: needsInterface ? interface : nil, system: BuildArgs.otherHeaders(env))
             if !module.target.files.swift.isEmpty {
                 let seesHeaders = headers.areVisible(to: module.options)
                 var clangFlags = (seesHeaders ? search : []).flatMap { ["-Xcc", $0] } + module.paths.flatMap { ["-Xcc", $0] }

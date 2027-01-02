@@ -164,18 +164,20 @@ final class ShellFiles {
     }
 
     /// Copia un file o una cartella intera. I file già presenti nella cartella di arrivo restano.
-    func copy(_ from: URL, to: URL) throws -> Bool {
+    /// - isNew: con la data di adesso, come fa `cp`: `make` e `find -newer` guardano quella.
+    func copy(_ from: URL, to: URL, isNew: Bool = false) throws -> Bool {
         guard let source = locate(from) else { return false }
         if ProjectPaths.isDirectory(source) {
             let names = list(from)
             guard try makeFolder(to, parents: false) || isFolder(to) else { return false }
-            for name in names { guard try copy(from.appendingPathComponent(name), to: to.appendingPathComponent(name)) else { return false } }
+            for name in names { guard try copy(from.appendingPathComponent(name), to: to.appendingPathComponent(name), isNew: isNew) else { return false } }
             return true
         }
         guard !isFolder(to), let target = try target(to) else { return false }
         if target.path == source.path { return true }
         let temporary = target.deletingLastPathComponent().appendingPathComponent(".copia-\(UUID().uuidString)")
         try fm.copyItem(at: source.resolvingSymlinksInPath(), to: temporary)
+        if isNew { try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: temporary.path) }
         if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
         try fm.moveItem(at: temporary, to: target)
         return true

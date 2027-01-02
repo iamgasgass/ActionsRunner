@@ -97,7 +97,7 @@ public enum BuildArgs {
     static func systemHeaders(_ env: BuildEnvironment) -> String { env.resourceDir + "/sdk-headers" }
 
     /// Gli header di sistema che l'SDK scaricato non contiene, come `pthread.h`. Si cercano per ultimi: con un SDK completo non servono.
-    private static func otherHeaders(_ env: BuildEnvironment) -> [String] {
+    static func otherHeaders(_ env: BuildEnvironment) -> [String] {
         env.triple.contains("-ios") ? ["-idirafter", systemHeaders(env)] : []
     }
 

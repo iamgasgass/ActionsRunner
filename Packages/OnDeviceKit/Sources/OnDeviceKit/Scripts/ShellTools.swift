@@ -149,10 +149,10 @@ enum ShellTools {
 
     private static func cp(_ a: [String], _ shell: ShellInterpreter, _ streams: ShellStreams) throws -> Int32 {
         let (flags, _, rest) = try options("cp", a, flags: "rRfpavnLPHcX")
-        return try copy("cp", rest, shell, streams, recursive: !flags.isDisjoint(with: "rRa"), keeps: flags.contains("n"))
+        return try copy("cp", rest, shell, streams, recursive: !flags.isDisjoint(with: "rRa"), keeps: flags.contains("n"), isNew: flags.isDisjoint(with: "pa"))
     }
 
-    private static func copy(_ name: String, _ rest: [String], _ shell: ShellInterpreter, _ streams: ShellStreams, recursive: Bool, keeps: Bool) throws -> Int32 {
+    private static func copy(_ name: String, _ rest: [String], _ shell: ShellInterpreter, _ streams: ShellStreams, recursive: Bool, keeps: Bool, isNew: Bool) throws -> Int32 {
         guard rest.count > 1, let last = rest.last else { return 64 }
         let files = shell.files, target = shell.url(last)
         guard rest.count == 2 || files.isFolder(target) else { return fail(name, last, streams, "Not a directory") }
@@ -167,7 +167,7 @@ enum ShellTools {
             if keeps, files.exists(place), !files.isFolder(source) { continue }
             guard !(place.path + "/").hasPrefix(source.path + "/") else { code = fail(name, path, streams, "are identical (not copied)"); continue }
             if last.hasSuffix("/"), !files.isFolder(source), !files.isFolder(target) { code = fail(name, last, streams, "directory does not exist"); continue }
-            if try !files.copy(source, to: place) { code = fail(name, last, streams) }
+            if try !files.copy(source, to: place, isNew: isNew) { code = fail(name, last, streams) }
         }
         return code
     }

@@ -157,7 +157,7 @@ private enum PythonThread {
         turn.lock()
         // Una compilazione annullata può aver lasciato un programma che sta ancora finendo.
         let limit = Date().addingTimeInterval(20)
-        while isBusy { if Task.isCancelled { turn.unlock(); throw CancellationError() }; guard turn.wait(until: min(limit, Date().addingTimeInterval(0.25))) || Date() < limit else { turn.unlock(); throw ShellUnsupported(detail: "python3 finché non riapri l'app: un programma di prima non si è fermato") } }
+        while isBusy { if Cancellation.isRequested { turn.unlock(); throw CancellationError() }; guard turn.wait(until: min(limit, Date().addingTimeInterval(0.25))) || Date() < limit else { turn.unlock(); throw ShellUnsupported(detail: "python3 finché non riapri l'app: un programma di prima non si è fermato") } }
         isBusy = true
         turn.unlock()
         let done = DispatchSemaphore(value: 0), result = State()
@@ -174,7 +174,7 @@ private enum PythonThread {
         thread.start()
         var stopped: Date?
         while done.wait(timeout: .now() + 0.25) == .timedOut {
-            guard Task.isCancelled else { continue }
+            guard Cancellation.isRequested else { continue }
             interrupt()
             // Chi aspetta la rete può non accorgersene subito: non si fa aspettare chi ha premuto Interrompi.
             if let stopped, Date().timeIntervalSince(stopped) > 5 { throw CancellationError() }
@@ -195,7 +195,7 @@ extension ShellFiles {
         // La base si copia intera, che sull'iPhone non costa quasi nulla; poi si aggiunge ciò che è cambiato.
         func fill(_ source: URL, _ target: URL) throws {
             for name in list(source) where name != ".DS_Store" {
-                try Task.checkCancellation()
+                try Cancellation.check()
                 let url = source.appendingPathComponent(name), to = target.appendingPathComponent(name)
                 guard let found = locate(url), !writable.contains(where: { ProjectPaths.canonical($0) == ProjectPaths.canonical(url) }) else { continue }
                 if ProjectPaths.isDirectory(found) { try fm.createDirectory(at: to, withIntermediateDirectories: true); try fill(url, to) } else { try fm.copyItem(at: found.resolvingSymlinksInPath(), to: to) }

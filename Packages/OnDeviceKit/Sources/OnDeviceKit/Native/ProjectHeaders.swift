@@ -81,15 +81,15 @@ struct ProjectHeaders {
         if (try? String(contentsOf: file, encoding: .utf8)) != text { try text.write(to: file, atomically: true, encoding: .utf8) }
     }
 
-    /// Argomenti di clang con cui `target` trova gli header. `generated`: la cartella con la sua interfaccia Objective-C.
-    func searchArguments(for target: ProjectTarget, generated: URL?) throws -> [String] {
+    /// Argomenti di clang con cui `target` trova gli header. `generated`: la cartella con la sua interfaccia Objective-C;
+    /// `system`: dove stanno gli header di sistema cercati per ultimi, che vengono comunque prima di quelli che il progetto non elenca.
+    func searchArguments(for target: ProjectTarget, generated: URL?, system: [String]) throws -> [String] {
         guard !isEmpty else { return [] }
         var entries: [(name: String, path: String)] = target.files.headers.map { ($0.lastPathComponent, $0.path) }
         // Gli header di un altro framework si leggono dal suo modulo, o le stesse dichiarazioni arriverebbero due volte.
         for library in libraries where library.target.name != target.name {
             entries += library.headers.map { ($0.lastPathComponent, "\(library.target.productName)/\($0.lastPathComponent)") }
         }
-        entries += all.map { ($0.lastPathComponent, $0.path) }
         // `Modulo/X.h` verso un header non pubblico.
         for library in libraries {
             let shown = Set(library.headers)
@@ -98,6 +98,10 @@ struct ProjectHeaders {
         entries += target.files.headers.filter { header in !libraries.contains { $0.headers.contains(header) } }.map { ("\(target.productName)/\($0.lastPathComponent)", $0.path) }
         let map = folder.appendingPathComponent("\(target.moduleName).hmap")
         try HeaderMap.data(entries).write(to: map)
-        return ["-iquote", map.path, "-I", map.path] + (generated.map { ["-I", $0.path] } ?? []) + ["-F", frameworks.path]
+        // Gli altri header del repository valgono solo se non se ne trova uno altrove: la mappa non distingue le maiuscole, e il `String.h`
+        // di una libreria prenderebbe il posto di `<string.h>`.
+        let others = folder.appendingPathComponent("altri.hmap")
+        try HeaderMap.data(all.map { ($0.lastPathComponent, $0.path) }).write(to: others)
+        return ["-iquote", map.path, "-I", map.path] + system + ["-idirafter", others.path] + (generated.map { ["-I", $0.path] } ?? []) + ["-F", frameworks.path]
     }
 }

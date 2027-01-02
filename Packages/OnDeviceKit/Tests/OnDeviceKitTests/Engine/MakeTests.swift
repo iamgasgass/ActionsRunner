@@ -140,7 +140,7 @@ import Testing
     }
     private static func contents(_ root: URL) -> [String: String] { Dictionary(FileTree.allFiles(in: root).map { ($0.0, (try? String(contentsOf: $0.1, encoding: .utf8)) ?? "?") }, uniquingKeysWith: { a, _ in a }) }
     private static func clean(_ text: String) -> String {
-        text.replacingOccurrences(of: "`", with: "'").replacingOccurrences(of: "/usr/bin/make", with: "make").replacingOccurrences(of: #"make\[\d+\]"#, with: "make", options: .regularExpression).replacingOccurrences(of: #"\[Makefile:\d+: "#, with: "[", options: .regularExpression)
+        text.replacingOccurrences(of: #"/Applications/\S*/usr/bin/make"#, with: "make", options: .regularExpression).replacingOccurrences(of: "`", with: "'").replacingOccurrences(of: "/usr/bin/make", with: "make").replacingOccurrences(of: #"make\[\d+\]"#, with: "make", options: .regularExpression).replacingOccurrences(of: #"\[Makefile:\d+: "#, with: "[", options: .regularExpression)
     }
 
     private static func mine(_ root: URL, _ arguments: [String]) throws -> Outcome {
@@ -174,8 +174,45 @@ import Testing
         #endif
     }
 
+    /// `make` si ferma; qui prima si chiudeva l'app, perché finiva lo spazio del thread.
+    @Test(arguments: ["X = $(X) b\na: ; echo $(X)", "X = $(Y)\nY = $(Z)\nZ = a $(X)\na: ; echo $(X)", "f = $(call g,$(1))\ng = $(X)\nX = $(call f,1)\na: ; echo $(X)"]) func stopsAtVariablesThatContainThemselves(_ make: String) throws {
+        let temp = try TempProject()
+        #expect(try Self.mine(try Self.write(temp, make), []).code == 2)
+    }
+
+    /// Da un thread delle attività in background, che ha poco spazio.
+    @Test func deepScriptsDoNotRunOutOfStack() async throws {
+        let temp = try TempProject(), root = try Self.write(temp, "N ?= 0\nf = $(if $(word $(1),$(L)),$(call f,$(words x $(wordlist 1,$(1),$(L)))),$(1))\nL = \(String(repeating: "x ", count: 60))\na: ; @echo $(call f,1)")
+        #expect(try Self.mine(root, []).output == "61\n")
+        // Una funzione che richiama se stessa si ferma con un messaggio.
+        let files = ShellFiles(root: root, shadow: root, writable: [root], temporary: root), shell = ShellInterpreter(files: files, folder: root, environment: [:])
+        #expect(throws: ShellUnsupported.self) { try shell.run(try ShellParser.parse("f() { if true; then for x in a; do f; done; fi; }; f"), streams: ShellStreams(input: ShellInput(), output: ShellOutput(), error: ShellOutput())) }
+    }
+
+    /// Chi interrompe la compilazione ferma anche uno script su un thread a parte.
+    @Test func cancellingStopsAScript() async throws {
+        let temp = try TempProject(), root = temp.root
+        let task = Task.detached {
+            let shell = ShellInterpreter(files: ShellFiles(root: root, shadow: root, writable: [root], temporary: root), folder: root, environment: [:])
+            return try shell.run(try ShellParser.parse("while true; do :; done"), streams: ShellStreams(input: ShellInput(), output: ShellOutput(), error: ShellOutput()))
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+    }
+
+    /// `cp` dà la data di adesso, `cp -p` tiene quella vecchia: `make` decide da lì che cosa rifare.
+    @Test func copiesHaveTodaysDate() throws {
+        let temp = try TempProject(["a": "a"]), root = temp.root, old = Date(timeIntervalSinceNow: -10_000), fm = FileManager.default
+        try fm.setAttributes([.modificationDate: old], ofItemAtPath: root.appendingPathComponent("a").path)
+        let shell = ShellInterpreter(files: ShellFiles(root: root, shadow: root, writable: [root], temporary: root), folder: root, environment: [:])
+        #expect(try shell.run(try ShellParser.parse("cp a b"), streams: ShellStreams(input: ShellInput(), output: ShellOutput(), error: ShellOutput())) == 0)
+        let date = try #require(try fm.attributesOfItem(atPath: root.appendingPathComponent("b").path)[.modificationDate] as? Date)
+        #expect(abs(date.timeIntervalSinceNow) < 60)
+    }
+
     @Test func saysWhatItCannotRead() throws {
-        for make in ["VPATH = src\na: ; true", "a:: b\n\ttrue", ".ONESHELL:\na: ; true", "vpath %.c src\na: ; true", "a: $(guile 1)\n", "ifeq (a,b)\na: ; true", "X = $(X) b\na: ; echo $(X)"] {
+        for make in ["VPATH = src\na: ; true", "a:: b\n\ttrue", ".ONESHELL:\na: ; true", "vpath %.c src\na: ; true", "a: $(guile 1)\n", "ifeq (a,b)\na: ; true"] {
             let temp = try TempProject(), root = try Self.write(temp, make)
             #expect(throws: ShellUnsupported.self, "\(make)") { try Self.mine(root, []) }
         }

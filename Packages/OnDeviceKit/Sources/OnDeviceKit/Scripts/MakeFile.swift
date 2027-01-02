@@ -33,6 +33,8 @@ final class MakeFile {
     /// Vero quando il file si legge soltanto per sapere che cosa sa creare: `$(shell)` non esegue niente.
     private let isDry: Bool
     private var depth = 0
+    /// Le variabili di cui si sta calcolando il valore.
+    private var open = Set<String>()
 
     init(shell: ShellInterpreter, streams: ShellStreams, isDry: Bool = false) {
         self.shell = shell; self.streams = streams; self.isDry = isDry
@@ -299,7 +301,14 @@ final class MakeFile {
             if name.count == 2, let kind = name.last, kind == "D" || kind == "F", let base = variables[String(name.first!)] { return Self.split(base.text).map { kind == "D" ? Self.folder($0, slash: false) : Self.name($0) }.joined(separator: " ") }
             return ""
         }
-        return variable.isSimple || variable.origin == .automatic ? variable.text : try expand(variable.text)
+        return variable.isSimple || variable.origin == .automatic ? variable.text : try opening(name) { try expand(variable.text) }
+    }
+
+    /// Una variabile che contiene se stessa non finirebbe mai: `make` si ferma.
+    private func opening(_ name: String, _ body: () throws -> String) throws -> String {
+        guard open.insert(name).inserted else { throw MakeStop(message: "Recursive variable `\(name)' references itself (eventually).  Stop.") }
+        defer { open.remove(name) }
+        return try body()
     }
 
     private func reference(_ inner: String) throws -> String {

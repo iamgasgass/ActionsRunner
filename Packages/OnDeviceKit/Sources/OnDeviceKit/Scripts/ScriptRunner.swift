@@ -116,7 +116,7 @@ final class ScriptRunner {
     }
 
     @discardableResult private func run(_ script: BuildScript, target: ProjectTarget, products: URL, executable: URL?) throws -> Bool {
-        try Task.checkCancellation()
+        try Cancellation.check()
         guard isWanted(script) else { report(.log("Script \"\(script.name)\" saltato: serve solo per gli archivi.")); return false }
         guard !(script.text ?? "?").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         report(.log("Eseguo lo script \"\(script.name)\" di \(target.name)…"))

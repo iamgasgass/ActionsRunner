@@ -177,10 +177,10 @@ final class RustToolchain: @unchecked Sendable {
             let end = table.wait(number, options: WNOHANG)
             if end.result != 0 {
                 let output = reader.finish(), messages = messages.finish()
-                if Task.isCancelled { throw CancellationError() }
+                if Cancellation.isRequested { throw CancellationError() }
                 return Outcome(code: end.status & 0x7F == 0 ? end.status >> 8 & 0xFF : 128 + end.status & 0x7F, output: output, messages: messages)
             }
-            if Task.isCancelled { table.stop() }
+            if Cancellation.isRequested { table.stop() }
             usleep(20_000)
         }
     }

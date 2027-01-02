@@ -47,7 +47,7 @@ enum ProgramRunner {
         let name = file.lastPathComponent
         func unsupported(_ why: String) -> ShellUnsupported { ShellUnsupported(detail: "il programma \(name) (\(why))") }
         guard isAvailable else { throw unsupported("serve un processore arm64") }
-        while !lock.lock(before: Date().addingTimeInterval(0.25)) { try Task.checkCancellation() }
+        while !lock.lock(before: Date().addingTimeInterval(0.25)) { try Cancellation.check() }
         defer { lock.unlock() }
 
         let program: ProgramImages
@@ -64,9 +64,9 @@ enum ProgramRunner {
 
         path = file.path
         let result = try inside(folder: folder, environment: environment, files: names.map(\.path), arguments: [file.path] + arguments) { count, words in
-            odrun_run(image, count, words, words + Int(count) + 1, { _ in Task.isCancelled }, nil)
+            odrun_run(image, count, words, words + Int(count) + 1, { _ in Cancellation.isRequested }, nil)
         }
-        try Task.checkCancellation()
+        try Cancellation.check()
         let output = (try? Data(contentsOf: names[1])) ?? Data()
         var error = (try? Data(contentsOf: names[2])) ?? Data()
         switch Int(result.status) {

@@ -119,7 +119,9 @@ final class ShellInterpreter {
         return copy
     }
 
-    func run(_ script: ShellNode, arguments: [String] = [], streams: ShellStreams) throws -> Int32 {
+    func run(_ script: ShellNode, arguments: [String] = [], streams: ShellStreams) throws -> Int32 { try DeepStack.run { try self.start(script, arguments, streams) } }
+
+    private func start(_ script: ShellNode, _ arguments: [String], _ streams: ShellStreams) throws -> Int32 {
         self.arguments = arguments
         do { status = try execute(script, streams) } catch let flow as Flow {
             switch flow {
@@ -153,7 +155,7 @@ final class ShellInterpreter {
     private func step() throws {
         steps += 1
         guard steps < 2_000_000, level < 60 else { throw ShellUnsupported(detail: "un ciclo senza fine") }
-        if steps % 256 == 0 { try Task.checkCancellation() }
+        if steps % 256 == 0 { try Cancellation.check() }
     }
 
     private func tolerating<T>(_ body: () throws -> T) rethrows -> T { tolerance += 1; defer { tolerance -= 1 }; return try body() }
@@ -845,7 +847,7 @@ final class ShellInterpreter {
     }
 
     /// Un comando avviato da un altro, come fanno `find -exec` e `xargs`.
-    func child(_ words: [String], _ streams: ShellStreams) throws -> Int32 { try child().command(words, streams) }
+    func child(_ words: [String], _ streams: ShellStreams) throws -> Int32 { try DeepStack.run { try self.child().command(words, streams) } }
 
     private func command(_ words: [String], _ streams: ShellStreams) throws -> Int32 {
         guard let first = words.first else { return 0 }
@@ -876,7 +878,7 @@ final class ShellInterpreter {
     }
 
     private func compile(_ compiler: CompilerCommands, _ name: String, _ rest: [String], _ streams: ShellStreams) throws -> Int32 {
-        try Task.checkCancellation()
+        try Cancellation.check()
         // Per il Mac manca l'SDK: compilare per l'iPhone al suo posto darebbe un risultato sbagliato.
         if zip(rest, rest.dropFirst()).contains(where: { ["--sdk", "-sdk"].contains($0) && $1.hasPrefix("macosx") }) { throw ShellUnsupported(detail: "\((name as NSString).lastPathComponent) per il Mac") }
         let answer = compiler.run([name] + rest, folder: folder)

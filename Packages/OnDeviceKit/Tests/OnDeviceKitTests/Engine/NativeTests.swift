@@ -104,6 +104,30 @@ import Testing
     }
 
     /// Rilegge la mappa come fa clang.
+    /// Il `String.h` di una libreria nel repository (libplist) non deve prendere il posto di `<string.h>`, ma un header del repository si trova lo stesso.
+    @Test func headersOfTheRepositoryNeverHideTheSystemOnes() async throws {
+        #if os(macOS) || os(Linux)
+        let setup = try BuildTests.Setup(try TempProject([
+            "project.yml": #"{"name": "App", "targets": {"App": {"type": "application", "platform": "iOS", "sources": ["App"], "settings": {"base": {"PRODUCT_BUNDLE_IDENTIFIER": "it.prova.app"}}}}}"#,
+            "App/App.swift": "@main struct App {}", "App/uno.c": "#include <string.h>\n#include <mio.h>\n#include <suo.h>\nunsigned long uno(void) { return strlen(\"a\") + MIO + SUO; }\n", "App/mio.h": "#define MIO 1\n",
+            "terzi/plist/String.h": "#error preso quello sbagliato\n", "terzi/suo.h": "#define SUO 2\n"]))
+        _ = try await setup.build()
+        let arguments = try #require(setup.fake.native.first { $0.value(after: "-c")?.hasSuffix("/uno.c") == true })
+        let search = zip(arguments, arguments.dropFirst()).filter { ["-I", "-iquote", "-idirafter"].contains($0.0) && $0.1.hasSuffix(".hmap") }.flatMap { [$0.0, $0.1] }
+        #expect(search.count == 6)
+        let clang = ["/usr/bin/clang"].first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let clang else { return }
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: clang)
+        process.arguments = ["-fsyntax-only"] + search + [setup.temp.root.appendingPathComponent("App/uno.c").path]
+        process.standardError = pipe
+        try process.run()
+        let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0, "\(text)")
+        #endif
+    }
+
     @Test func writesHeaderMaps() throws {
         let entries: [(name: String, path: String)] = (0..<200).map { (name: "Header\($0).h", path: "/progetto/cartella \($0 % 7)/Header\($0).h") } + [("header1.H", "/doppio"), ("Solo.h", "Nucleo/Solo.h")]
         let data = HeaderMap.data(entries)

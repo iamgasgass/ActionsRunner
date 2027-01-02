@@ -18,7 +18,9 @@ final class MakeTool {
 
     static let fileNames = ["GNUmakefile", "makefile", "Makefile"]
 
-    static func run(_ arguments: [String], _ shell: ShellInterpreter, _ streams: ShellStreams) throws -> Int32 {
+    static func run(_ arguments: [String], _ shell: ShellInterpreter, _ streams: ShellStreams) throws -> Int32 { try DeepStack.run { try start(arguments, shell, streams) } }
+
+    private static func start(_ arguments: [String], _ shell: ShellInterpreter, _ streams: ShellStreams) throws -> Int32 {
         var goals: [String] = [], values: [(String, String)] = [], folder: String?, name: String?, flags = Set<Character>(), words = arguments[...]
         while let word = words.popFirst() {
             switch word {
@@ -73,7 +75,7 @@ final class MakeTool {
     /// Come va chiamato `make` nella cartella `folder` per creare `url`, se il suo Makefile ha una regola apposta. Non esegue niente.
     static func goal(for url: URL, in folder: URL, files: ShellFiles, environment: [String: String]) -> String? {
         let shell = ShellInterpreter(files: files, folder: folder, environment: environment), ignored = ShellStreams(input: ShellInput(), output: ShellOutput(), error: ShellOutput())
-        guard let file = try? load(nil, values: [], shell, ignored, isDry: true) else { return nil }
+        guard let file = try? DeepStack.run({ try load(nil, values: [], shell, ignored, isDry: true) }) else { return nil }
         let wanted = ProjectPaths.canonical(url)
         return file.rules.first { rule in !rule.recipe.isEmpty && rule.targets.contains { ProjectPaths.canonical(shell.url($0)) == wanted } }?.targets.first
     }
@@ -123,7 +125,7 @@ final class MakeTool {
         if let result = done[key] { return result }
         if path.contains(key) { streams.error.write("make: Circular \(path.last ?? "") <- \(target) dependency dropped.\n"); return false }
         guard path.count < 200 else { throw ShellUnsupported(detail: "make: una catena di regole senza fine") }
-        try Task.checkCancellation()
+        try Cancellation.check()
         path.append(key)
         defer { path.removeLast() }
 

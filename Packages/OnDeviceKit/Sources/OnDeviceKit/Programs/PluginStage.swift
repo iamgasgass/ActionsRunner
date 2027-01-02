@@ -34,7 +34,7 @@ struct PluginStage {
     mutating func run(_ tasks: [PackageBuildPlan.PluginTask]) async throws {
         for task in tasks {
             guard let target = task.target, let package = graph.byID[target.package], done.insert(task).inserted else { continue }
-            try Task.checkCancellation()
+            try Cancellation.check()
             let input = try PluginInput.package(target, in: graph), files = try await run(task.plugin, on: target.target, id: target.package.id + (target.isHost ? "*" : ""), input: input, root: package.directory)
             generated[target, default: .init()].sources += files.sources
             generated[target, default: .init()].resources += files.resources
@@ -118,7 +118,7 @@ struct PluginStage {
         var wanted: [URL] = [], kept = Set<String>()
         // Chi legge ciò che un altro comando scrive viene dopo di lui.
         for command in try ordered(commands, plugin: plugin) {
-            try Task.checkCancellation()
+            try Cancellation.check()
             let outputs = command.outputs.map { URL(fileURLWithPath: $0) }, folder = command.folder.map { URL(fileURLWithPath: $0, isDirectory: true) }
             for url in outputs + [folder].compactMap({ $0 }) where !ProjectPaths.isInside(url, root: output) { throw OnDeviceError("Il plugin \(plugin) vuole scrivere fuori dalla sua cartella: \(url.lastPathComponent).") }
             let stamp = try key(of: command, tools: tools), mark = stamps.appendingPathComponent(stamp)
