@@ -11,6 +11,8 @@ public struct BuildWorkflow: Equatable, Sendable {
     let job: Node
     /// L'indice del passaggio che compila l'app.
     let buildStep: Int
+    /// I valori predefiniti di ciò che si può scegliere avviandolo a mano.
+    var inputs: [String: String] = [:]
 
     static let requestPath = ".github/actionsrunner/request.json"
     static let collectorPath = ".github/actionsrunner/collect.py"
@@ -27,11 +29,23 @@ public struct BuildWorkflow: Equatable, Sendable {
             for (_, job) in (file["jobs"]?.dictionary ?? [:]).sorted(by: { $0.key < $1.key }) where isMac(job["runs-on"]) {
                 for (index, step) in (job["steps"]?.array ?? []).enumerated() {
                     guard let run = step["run"]?.string, let score = score(run, root: root), score > best?.score ?? 0 else { continue }
-                    best = (score, BuildWorkflow(path: path, environment: file["env"], defaults: file["defaults"], job: job, buildStep: index))
+                    best = (score, BuildWorkflow(path: path, environment: file["env"], defaults: file["defaults"], job: job, buildStep: index, inputs: inputs(of: file)))
                 }
             }
         }
         return best?.workflow
+    }
+
+    private static func inputs(of file: Node) -> [String: String] {
+        // In YAML `on` senza virgolette è un valore booleano.
+        let triggers = file["on"] ?? file["true"] ?? file["YES"]
+        var result: [String: String] = [:]
+        for trigger in ["workflow_call", "workflow_dispatch"] {
+            for (name, input) in triggers?[trigger]?["inputs"]?.dictionary ?? [:] {
+                if let value = Self.text(input["default"]) { result[name] = value } else if result[name] == nil { result[name] = "" }
+            }
+        }
+        return result
     }
 
     private static func isMac(_ runsOn: Node?) -> Bool {
@@ -52,7 +66,7 @@ public struct BuildWorkflow: Equatable, Sendable {
         let lines = script.replacingOccurrences(of: #"\\\r?\n"#, with: " ", options: .regularExpression).split(whereSeparator: \.isNewline)
             .filter { !$0.drop { $0 == " " || $0 == "\t" }.hasPrefix("#") }
         for line in lines {
-            let words = line.split { " \t\"'()|;&<>`".contains($0) }.map(String.init)
+            let words = line.split { " \t\"'()|;&<>`@".contains($0) }.map(String.init)
             if let index = words.firstIndex(where: { $0 == "xcodebuild" || $0.hasSuffix("/xcodebuild") }), !(index > 0 && ["-v", "echo", "which", "type"].contains(words[index - 1])) {
                 let rest = words[(index + 1)...]
                 // Senza argomenti riconoscibili basta che ne arrivino da una variabile: `xcodebuild "${ARGS[@]}"`.
@@ -82,16 +96,101 @@ public struct BuildWorkflow: Equatable, Sendable {
     /// Crea un archivio, e non soltanto l'app.
     var isArchiving: Bool { steps[buildStep]["run"]?.string?.range(of: #"\barchive\b"#, options: .regularExpression) != nil }
 
+    private static func text(_ node: Node?) -> String? { if case .bool(let v)? = node { v ? "true" : "false" } else { node?.string } }
+
+    /// Sostituisce `${{ inputs.nome || 'valore' }}` quando il risultato si può sapere; altrimenti nil.
+    func resolve(_ text: String, _ variables: [String: String], unknown: String? = nil) -> String? {
+        var out = "", rest = Substring(text)
+        while let open = rest.range(of: "${{") {
+            guard let close = rest[open.upperBound...].range(of: "}}") else { return nil }
+            out += rest[..<open.lowerBound]
+            guard let value = evaluate(String(rest[open.upperBound..<close.lowerBound]), variables) ?? unknown else { return nil }
+            out += value
+            rest = rest[close.upperBound...]
+        }
+        return out + rest
+    }
+
+    /// Il primo valore non vuoto di `a || b || 'c'`. Ciò che non si conosce (segreti, variabili del repository) conta solo se non c'è un'alternativa.
+    private func evaluate(_ expression: String, _ variables: [String: String]) -> String? {
+        guard !expression.contains("&&"), !expression.contains("("), !expression.contains("==") else { return nil }
+        var result: String?
+        for term in expression.components(separatedBy: "||").map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            let parts = term.split(separator: ".", maxSplits: 1).map(String.init)
+            if term.count >= 2, term.hasPrefix("'"), term.hasSuffix("'") { return String(term.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'") }
+            guard parts.count == 2 else { return ["true", "false"].contains(term) || Double(term) != nil ? term : nil }
+            let value: String? = switch parts[0] {
+            case "inputs": inputs[parts[1]]
+            case "env": variables[parts[1]]
+            case "matrix": Self.text(job["strategy"]?["matrix"]?[parts[1]]?.array?.first) ?? Self.text(job["strategy"]?["matrix"]?["include"]?.array?.first?[parts[1]])
+            default: term.hasPrefix("github.event.inputs.") ? inputs[String(term.dropFirst(20))] : nil
+            }
+            if let value { if value.isEmpty { result = "" } else { return value } }
+        }
+        return result
+    }
+
     /// Le variabili d'ambiente con un valore scritto nel workflow. Quelle calcolate da GitHub qui non si possono conoscere.
     var variables: [String: String] {
         var result: [String: String] = [:]
         for level in [environment, job["env"]] + steps.prefix(buildStep + 1).map({ $0["env"] }) {
             for (name, value) in level?.dictionary ?? [:] {
-                let text: String? = if case .bool(let v) = value { v ? "true" : "false" } else { value.string }
-                if let text, !text.contains("${{") { result[name] = text }
+                if let text = Self.text(value).flatMap({ resolve($0, result) }) { result[name] = text }
             }
         }
         return result
+    }
+
+    /// Il comando che compila l'app, cercato anche negli script e nel Makefile del progetto.
+    func command(in root: URL, sdkVersion: String? = nil) -> XcodeCommand? {
+        var shell = ShellText(variables, sdkVersion: sdkVersion)
+        // Il progetto può stare in una sottocartella della copia di GitHub.
+        let checkout = steps.lazy.compactMap { $0["uses"]?.string?.hasPrefix("actions/checkout@") == true && $0["with"]?["repository"] == nil ? $0["with"]?["path"]?.string : nil }.first
+        func folder(_ step: Node) -> String {
+            let text = [step["working-directory"], job["defaults"]?["run"]?["working-directory"], defaults?["run"]?["working-directory"]].lazy.compactMap { $0?.string }.first ?? ""
+            let clean = (resolve(text, shell.variables) ?? "").replacingOccurrences(of: "${{ github.workspace }}", with: "")
+            let parts = clean.split(separator: "/").filter { $0 != "." }.map(String.init), prefix = (checkout ?? "").split(separator: "/").map(String.init)
+            return (parts.starts(with: prefix) ? Array(parts.dropFirst(prefix.count)) : parts).joined(separator: "/")
+        }
+        for step in steps.prefix(buildStep) { if let run = step["run"]?.string.flatMap({ resolve($0, shell.variables, unknown: ShellText.unknown) }) { _ = shell.commands(in: run) } }
+        let step = steps[buildStep]
+        guard let run = step["run"]?.string.flatMap({ resolve($0, shell.variables, unknown: ShellText.unknown) }) else { return nil }
+        return Self.command(in: run, shell: shell, folder: folder(step), root: root)
+    }
+
+    private static func command(in text: String, shell: ShellText, folder start: String, root: URL, depth: Int = 0, isMakefile: Bool = false) -> XcodeCommand? {
+        var shell = shell, folder = start, best: (score: Int, command: XcodeCommand)?
+        func join(_ path: String) -> String {
+            let url = root.appendingPathComponent(folder).appendingPathComponent(path).standardizedFileURL
+            return ProjectPaths.isInside(url, root: root) ? ProjectPaths.canonical(url) == ProjectPaths.canonical(root) ? "" : ProjectPaths.relative(url, to: root) : folder
+        }
+        for words in shell.commands(in: text, isMakefile: isMakefile) {
+            if words.first == "cd", words.count == 2, !words[1].contains(ShellText.unknown), !words[1].hasPrefix("/") { folder = join(words[1]); continue }
+            if let index = words.firstIndex(where: { $0 == "xcodebuild" || $0.hasSuffix("/xcodebuild") }), index == 0 || !["-v", "echo", "which", "type"].contains(words[index - 1]) {
+                let rest = Array(words[(index + 1)...])
+                guard !rest.contains(where: notBuilding.contains), !rest.contains("analyze") else { continue }
+                let command = XcodeCommand(rest, folder: folder), place = rest.joined(separator: " ").lowercased()
+                let score = (command.isArchiving ? 2 : 0) + (place.contains("simulator") ? 0 : 4) + (command.scheme == nil && command.target == nil ? 0 : 1)
+                if score > best?.score ?? -1 { best = (score, command) }
+                continue
+            }
+            guard depth < 3 else { continue }
+            for (index, word) in words.enumerated() {
+                let isMake = word == "make"
+                guard isMake || ["sh", "bash", "zsh", "command"].contains((word as NSString).pathExtension) else { continue }
+                var place = folder
+                if isMake, let at = words.firstIndex(of: "-C"), at + 1 < words.count { place = join(words[at + 1]) }
+                // Anche `"$GITHUB_WORKSPACE/scripts/x.sh"`: conta la parte dopo la variabile.
+                let path = isMake ? (place.isEmpty ? "" : place + "/") + "Makefile" : word.contains(ShellText.unknown) ? String(word.drop { $0 != "/" }.dropFirst()) : join(word)
+                let file = root.appendingPathComponent(path)
+                guard ProjectPaths.isInside(file, root: root), let data = try? Data(contentsOf: file), data.count < 1 << 20 else { continue }
+                // `NOME=valore ./script.sh` e `make NOME=valore`.
+                var inner = shell
+                _ = inner.commands(in: (isMake ? words[(index + 1)...] : words[..<index]).filter { $0.range(of: #"\A[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression) != nil && !$0.contains(" ") }.joined(separator: "\n"))
+                if let found = command(in: String(decoding: data, as: UTF8.self), shell: inner, folder: place, root: root, depth: depth + 1, isMakefile: isMake), best == nil { best = (0, found) }
+            }
+        }
+        return best?.command
     }
 
     /// I comandi `pip install` dei passaggi che precedono la compilazione, con la cartella in cui si eseguono.

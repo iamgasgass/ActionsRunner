@@ -90,7 +90,8 @@ final class OnDeviceEngine {
 
     /// - prepared: falso per leggere il progetto com'è, senza i file creati su GitHub.
     nonisolated static func loader(for project: Project, prepared: Bool = true) -> ProjectLoader {
-        ProjectLoader(root: project.repoURL, prepared: prepared ? project.prepared : nil) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
+        let sdks = SDKLocator(sdkRoot: SDKLocator.defaultRoot(), bundleResources: Bundle.main.resourceURL ?? Bundle.main.bundleURL)
+        return ProjectLoader(root: project.repoURL, prepared: prepared ? project.prepared : nil, sdkVersion: sdks.sdkVersion(for: SDKManager.sdkName)) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
     }
 
     func start(_ project: Project, source: AppProject.Source?, target: String, configuration: String) {

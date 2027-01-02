@@ -96,7 +96,17 @@ struct InfoPlistBuilder {
             if target.infoProperties.isEmpty { warn("\(path) non esiste: uso i valori predefiniti.") }
             return [:]
         }
-        guard let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+        var content = data
+        if settings.isTrue("INFOPLIST_PREPROCESS"), let text = String(data: data, encoding: .utf8) {
+            var preprocessor = PlistPreprocessor(definitions: settings.words("INFOPLIST_PREPROCESSOR_DEFINITIONS") + settings.words("INFOPLIST_OTHER_PREPROCESSOR_FLAGS").filter { $0.hasPrefix("-D") })
+            func include(_ name: String) -> String? {
+                [url.deletingLastPathComponent(), sourceRoot].map { $0.appendingPathComponent(name) }.first { ProjectPaths.isInside($0, root: root) && FileManager.default.fileExists(atPath: $0.path) }
+                    .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+            }
+            if let header = settings["INFOPLIST_PREFIX_HEADER"], !header.isEmpty, let text = include(header) { _ = try preprocessor.process(text, include: include) }
+            content = Data(try preprocessor.process(text, include: include).utf8)
+        }
+        guard let info = try? PropertyListSerialization.propertyList(from: content, format: nil) as? [String: Any] else {
             throw OnDeviceError("\(path) non è un file plist valido.")
         }
         return expandAll(info, settings)

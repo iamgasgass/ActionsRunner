@@ -9,6 +9,8 @@ struct BinaryReference: Equatable, Sendable {
     var alternatives: [URL] = []
     /// Da collegare tutta, anche ciò che nessuno usa.
     var isWhole = false
+    /// Solo copiata nell'app: la apre il codice quando serve, o il modulo che la importa.
+    var isOnlyEmbedded = false
     var name: String { url.lastPathComponent }
 }
 
@@ -30,6 +32,9 @@ struct ResolvedBinary: Equatable, Sendable {
     let binary: URL
     /// Da copiare in `Frameworks/` quando il codice è dinamico.
     var embed: URL?
+
+    /// Com'è per il linker una libreria che il progetto si limita a copiare: se manca, l'app parte lo stesso.
+    var onlyEmbedded: [String] { embed == nil ? [] : (importFlags.first == "-F" ? importFlags : []) + ["-weak_library", binary.path] }
 
     /// Cambia quando cambia la libreria, senza leggerla tutta: può pesare centinaia di MB.
     var stamp: String { ([binary.path, ToolchainInfo.fileStamp(binary)] + headerStamps).joined(separator: "|") }

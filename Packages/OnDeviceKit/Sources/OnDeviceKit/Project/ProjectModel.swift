@@ -218,6 +218,19 @@ struct TargetFiles: Sendable {
         if ProjectPaths.isDirectory(url) { addFolder(url, as: name, root: root) } else { addResource(url, as: name) }
     }
 
+    /// `EXCLUDED_SOURCE_FILE_NAMES` e `INCLUDED_SOURCE_FILE_NAMES`: modelli sul nome del file o sul suo percorso.
+    mutating func exclude(_ excluded: [String], including included: [String], from base: URL) {
+        guard !excluded.isEmpty else { return }
+        func matcher(_ patterns: [String]) -> (URL) -> Bool {
+            let globs = patterns.map { (glob: Glob($0), isPath: $0.contains("/"), isAbsolute: $0.hasPrefix("/")) }
+            return { url in globs.contains { $0.glob.matches(!$0.isPath ? url.lastPathComponent : $0.isAbsolute ? url.path : ProjectPaths.relative(url, to: base)) } }
+        }
+        let isExcluded = matcher(excluded), isIncluded = matcher(included)
+        func isOut(_ url: URL) -> Bool { isExcluded(url) && !isIncluded(url) }
+        for list in [\TargetFiles.swift, \.assetCatalogs, \.native, \.uncompilable, \.interfaces, \.dataModels] { self[keyPath: list].removeAll(where: isOut) }
+        resources.removeAll { isOut($0.url) }
+    }
+
     mutating func addPublicHeader(_ url: URL) { append(url, to: \.publicHeaders) }
 
     private mutating func append(_ url: URL, to list: WritableKeyPath<TargetFiles, [URL]>) {

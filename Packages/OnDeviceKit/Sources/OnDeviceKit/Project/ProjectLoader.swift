@@ -7,20 +7,38 @@ public struct ProjectLoader: Sendable {
     private let root: URL
     private let overlay: URL?
     private let parseYAML: YAMLParser
+    /// L'SDK con cui si compilerà: alcuni script scelgono le opzioni in base a ciò che contiene.
+    private let sdkVersion: String?
+    private let memo = Memo()
+
+    /// Ciò che vale per tutte le letture: i file del progetto non cambiano mentre si legge.
+    private final class Memo: @unchecked Sendable {
+        private let lock = NSLock()
+        private var candidates: [AppProject.Source]?, workflow: BuildWorkflow??, build: GitHubBuild??
+        func value<T>(_ key: ReferenceWritableKeyPath<Memo, T?>, _ make: () -> T) -> T {
+            if let known = lock.withLock({ self[keyPath: key] }) { return known }
+            let value = make()
+            lock.withLock { self[keyPath: key] = value }
+            return value
+        }
+        static let candidates = \Memo.candidates, workflow = \Memo.workflow, build = \Memo.build
+    }
 
     /// - prepared: i file creati su GitHub per questo progetto.
-    public init(root: URL, prepared: PreparedStore? = nil, parseYAML: @escaping YAMLParser) {
-        self.root = root.standardizedFileURL; self.parseYAML = parseYAML
+    public init(root: URL, prepared: PreparedStore? = nil, sdkVersion: String? = nil, parseYAML: @escaping YAMLParser) {
+        self.root = root.standardizedFileURL; self.parseYAML = parseYAML; self.sdkVersion = sdkVersion
         overlay = prepared.flatMap { $0.manifest == nil || !ProjectPaths.isDirectory($0.files) ? nil : $0.files }
     }
 
     /// I file di progetto trovati, dal più vicino alla radice. Vuoto: si useranno i sorgenti sciolti.
-    public func candidates() -> [AppProject.Source] {
+    public func candidates() -> [AppProject.Source] { memo.value(Memo.candidates, findCandidates) }
+
+    private func findCandidates() -> [AppProject.Source] {
         var found: [(depth: Int, order: Int, source: AppProject.Source)] = []
         for (relative, url) in FileTree.items(in: root, root: root, where: { !Self.isSkipped($0) }) {
             let depth = relative.split(separator: "/").count
             guard depth <= 5 else { continue }
-            if url.pathExtension == "xcodeproj", FileManager.default.fileExists(atPath: url.appendingPathComponent("project.pbxproj").path) {
+            if url.pathExtension == "xcodeproj", ["project.pbxproj", "project.xcproj"].contains(where: { FileManager.default.fileExists(atPath: url.appendingPathComponent($0).path) }) {
                 found.append((depth, 0, .xcodeProject(relative)))
             } else if ["project.yml", "project.yaml"].contains(url.lastPathComponent),
                       let text = try? String(contentsOf: url, encoding: .utf8), text.contains("targets") {
@@ -30,11 +48,19 @@ public struct ProjectLoader: Sendable {
         return found.sorted { ($0.depth, $0.order) < ($1.depth, $1.order) }.map(\.source)
     }
 
-    /// Legge `source`, o il primo progetto trovato che contiene un'app per iOS.
+    /// Che cosa compila GitHub, se un workflow del progetto lo dice.
+    public func gitHubBuild() -> GitHubBuild? {
+        memo.value(Memo.build) { workflow()?.command(in: root, sdkVersion: sdkVersion).flatMap { GitHubBuildFinder(root: root, candidates: candidates(), parse: parseYAML).find($0) } }
+    }
+
+    private func workflow() -> BuildWorkflow? { memo.value(Memo.workflow) { BuildWorkflow.find(in: root, parse: parseYAML) } }
+
+    /// Legge `source`; senza, quello che compila GitHub o il primo progetto trovato che contiene un'app per iOS.
     public func load(_ source: AppProject.Source? = nil, configuration: String) throws -> AppProject {
         if let source { return try read(source, configuration: configuration) }
         var firstError: Error?
-        for candidate in candidates() {
+        let all = candidates(), preferred = gitHubBuild().map { [$0.source] } ?? []
+        for candidate in preferred + all.filter({ !preferred.contains($0) }) {
             do {
                 let project = try read(candidate, configuration: configuration)
                 if !project.apps.isEmpty { return project }
@@ -44,11 +70,18 @@ public struct ProjectLoader: Sendable {
     }
 
     private func read(_ source: AppProject.Source, configuration: String) throws -> AppProject {
-        let workflow = BuildWorkflow.find(in: root, parse: parseYAML)
-        var project = try read(source, configuration: configuration, variables: workflow?.variables ?? [:])
+        let workflow = workflow(), build = gitHubBuild().flatMap { $0.source == source ? $0 : nil }
+        // "Release" qui vuol dire ottimizzata: se GitHub usa una configurazione con un altro nome, le impostazioni sono le sue.
+        let isDebug = configuration.lowercased().contains("debug"), name = build?.configuration.flatMap { $0.lowercased().contains("debug") == isDebug ? $0 : nil } ?? configuration
+        var project = try read(source, configuration: name, variables: workflow?.variables ?? [:])
+        if let settings = build?.settings, !settings.isEmpty { for index in project.targets.indices { project.targets[index].settings.push(settings, configuration: name) } }
         project.workflow = workflow
         project.runner = BuildWorkflow.runner(in: root, parse: parseYAML)
         project.overlay = overlay
+        for index in project.targets.indices {
+            let settings = project.targets[index].settings
+            project.targets[index].files.exclude(settings.words("EXCLUDED_SOURCE_FILE_NAMES"), including: settings.words("INCLUDED_SOURCE_FILE_NAMES"), from: settings["SRCROOT"].map { URL(fileURLWithPath: $0) } ?? root)
+        }
         project.addLinkedLibraries()
         return project
     }

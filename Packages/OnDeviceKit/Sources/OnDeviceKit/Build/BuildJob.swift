@@ -87,6 +87,7 @@ struct BuildJob {
             module.binaries = try target.binaries.compactMap { reference in
                 guard let url = request.project.locate(reference, store: request.binaries) else { return nil }
                 var binary = try ResolvedBinary(url, platform: request.platform)
+                if reference.isOnlyEmbedded { binary.linkArguments = binary.onlyEmbedded }
                 if reference.isWhole { binary.linkArguments = ["-force_load", binary.binary.path] }
                 return binary
             }

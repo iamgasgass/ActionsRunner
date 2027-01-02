@@ -1,6 +1,6 @@
 import Foundation
 
-/// Legge target, file, impostazioni e pacchetti da `project.pbxproj`.
+/// Legge target, file, impostazioni e pacchetti da `project.pbxproj`, o da `project.xcproj` (`XcodeJSONProject`).
 struct XcodeProjectReader {
     private let objects: [String: Node]
     private let project: Node
@@ -14,10 +14,15 @@ struct XcodeProjectReader {
     private var parents: [String: String] = [:]
 
     init(project file: URL, root: URL, overlay: URL? = nil, configuration: String) throws {
-        let data = try Data(contentsOf: file.appendingPathComponent("project.pbxproj"))
-        guard data.count < 64 << 20 else { throw OnDeviceError("project.pbxproj è troppo grande.") }
-        let tree = try OpenStepParser.parse(String(decoding: data, as: UTF8.self))
-        guard let objects = tree["objects"]?.dictionary, let id = tree["rootObject"]?.string, let project = objects[id] else {
+        let json = file.appendingPathComponent("project.xcproj"), isJSON = FileManager.default.fileExists(atPath: json.path)
+        let data = try Data(contentsOf: isJSON ? json : file.appendingPathComponent("project.pbxproj"))
+        guard data.count < 64 << 20 else { throw OnDeviceError("\(file.lastPathComponent) è troppo grande.") }
+        let tree: (objects: [String: Node]?, root: String?)
+        if isJSON { tree = try XcodeJSONProject.translate(String(decoding: data, as: UTF8.self), base: file.deletingLastPathComponent().standardizedFileURL) } else {
+            let old = try OpenStepParser.parse(String(decoding: data, as: UTF8.self))
+            tree = (old["objects"]?.dictionary, old["rootObject"]?.string)
+        }
+        guard let objects = tree.objects, let id = tree.root, let project = objects[id] else {
             throw OnDeviceError("\(file.lastPathComponent) non contiene un progetto valido.")
         }
         self.objects = objects
@@ -61,6 +66,7 @@ struct XcodeProjectReader {
             case "PBXSourcesBuildPhase": isCompiled = true; refs.forEach { add($0, to: &result, asResource: false) }
             case "PBXResourcesBuildPhase": refs.forEach { add($0, to: &result, asResource: true) }
             case "PBXHeadersBuildPhase": refs.forEach { addHeader($0, to: &result) }
+            case "PBXCopyFilesBuildPhase" where phase["dstSubfolderSpec"]?.string == "10": refs.forEach { embed($0, in: &result) }
             case "PBXCopyFilesBuildPhase":
                 // Nella cartella dell'app (1) o tra le risorse (7), che su iOS è la stessa. Framework ed estensioni si inseriscono da sé.
                 guard ["1", "7"].contains(phase["dstSubfolderSpec"]?.string), !(phase["runOnlyForDeploymentPostprocessing"]?.bool ?? false) else { break }
@@ -75,11 +81,14 @@ struct XcodeProjectReader {
         }
         for productID in target["packageProductDependencies"]?.strings ?? [] { addProduct(productID, to: &result) }
         for dependencyID in target["dependencies"]?.strings ?? [] {
-            guard let dependency = objects[dependencyID] else { continue }
+            guard let dependency = objects[dependencyID], appliesToIOS(dependency) else { continue }
             if let other = dependency["target"]?.string.flatMap({ objects[$0] })?["name"]?.string { result.dependencies.append(other) }
             if let productID = dependency["productRef"]?.string { addProduct(productID, to: &result) }
         }
-        addSynchronizedFolders(targetID: id, owned: target["fileSystemSynchronizedGroups"]?.strings ?? [], to: &result)
+        addSynchronizedFolders(targetID: id, phases: target["buildPhases"]?.strings ?? [], owned: target["fileSystemSynchronizedGroups"]?.strings ?? [], to: &result)
+        // Quelle anche collegate sono già nell'elenco.
+        let linked = Set(result.binaries.filter { !$0.isOnlyEmbedded }.map(\.url))
+        result.binaries.removeAll { $0.isOnlyEmbedded && linked.contains($0.url) }
         return result
     }
 
@@ -104,8 +113,11 @@ struct XcodeProjectReader {
         default:
             guard let url = url(of: id) else { return }
             let type = reference["lastKnownFileType"]?.string ?? reference["explicitFileType"]?.string ?? ""
+            let prepared = type == "folder" && !FileManager.default.fileExists(atPath: url.path) ? overlay.flatMap { ProjectPaths.prepared(url, root: root, overlay: $0) } : nil
             if type == "folder", ProjectPaths.isDirectory(url) {
                 target.files.addFolder(url, as: url.lastPathComponent, root: root)
+            } else if let prepared, let overlay, ProjectPaths.isDirectory(prepared) {
+                target.files.addFolder(prepared, as: url.lastPathComponent, root: overlay)
             } else {
                 add(url, to: &target, asResource: asResource)
                 if !asResource, let flags = buildFile["settings"]?["COMPILER_FLAGS"]?.string { target.files.flags[url.standardizedFileURL] = BuildSettings.split(flags) }
@@ -114,10 +126,26 @@ struct XcodeProjectReader {
     }
 
     private func copy(_ buildFile: Node, into folder: String, of target: inout ProjectTarget) {
-        guard appliesToIOS(buildFile), let url = buildFile["fileRef"]?.string.flatMap({ url(of: $0) }), ProjectPaths.isInside(url, root: root) else { return }
+        guard appliesToIOS(buildFile), let url = buildFile["fileRef"]?.string.flatMap({ url(of: $0) }) else { return }
+        copy(url, into: folder, of: &target)
+    }
+
+    private func copy(_ url: URL, into folder: String, of target: inout ProjectTarget) {
+        guard ProjectPaths.isInside(url, root: root) else { return }
         if FileManager.default.fileExists(atPath: url.path) { target.files.copy(url, into: folder, root: root) } else if let overlay, let prepared = ProjectPaths.prepared(url, root: root, overlay: overlay) {
             target.files.copy(prepared, into: folder, root: overlay)
         } else { target.missing.append(url) }
+    }
+
+    /// "Embed Frameworks". I framework degli altri target e dei pacchetti si inseriscono da sé.
+    private func embed(_ buildFile: Node, in target: inout ProjectTarget) {
+        guard appliesToIOS(buildFile), let url = buildFile["fileRef"]?.string.flatMap({ url(of: $0) }) else { return }
+        embed(url, in: &target)
+    }
+
+    private func embed(_ url: URL, in target: inout ProjectTarget) {
+        guard TargetFiles.binary.contains(url.pathExtension.lowercased()), !target.binaries.contains(where: { $0.url == url }) else { return }
+        target.binaries.append(BinaryReference(url: url, isOnlyEmbedded: true))
     }
 
     private func addHeader(_ buildFile: Node, to target: inout ProjectTarget) {
@@ -178,29 +206,39 @@ struct XcodeProjectReader {
     }
 
     /// Cartelle sincronizzate di Xcode 16: ogni file che contengono appartiene al target, salvo le eccezioni.
-    private func addSynchronizedFolders(targetID: String, owned: [String], to target: inout ProjectTarget) {
+    private func addSynchronizedFolders(targetID: String, phases: [String], owned: [String], to target: inout ProjectTarget) {
         for (id, group) in objects.sorted(by: { $0.key < $1.key }) where group["isa"]?.string == "PBXFileSystemSynchronizedRootGroup" {
-            var listed: Set<String> = [], visible: Set<String> = [], flags: [String: String] = [:]
+            var listed: Set<String> = [], visible: Set<String> = [], flags: [String: String] = [:], others: Set<String> = [], placed: [(phase: Node, members: [String])] = []
             for exceptionID in group["exceptions"]?.strings ?? [] {
-                guard let set = objects[exceptionID], set["target"]?.string == targetID else { continue }
+                guard let set = objects[exceptionID] else { continue }
+                // File destinati a una fase precisa, invece che a quella adatta al loro tipo.
+                let phase = set["buildPhase"]?.string
+                guard phase.map(phases.contains) ?? (set["target"]?.string == targetID) else { continue }
+                for (path, platforms) in set["platformFiltersByRelativePath"]?.dictionary ?? [:] where !appliesToIOS(.dictionary(["platformFilters": platforms])) { others.insert(path) }
+                if let phase { placed.append((objects[phase] ?? .null, set["membershipExceptions"]?.strings ?? [])); continue }
                 listed.formUnion(set["membershipExceptions"]?.strings ?? [])
                 visible.formUnion((set["publicHeaders"]?.strings ?? []) + (set["privateHeaders"]?.strings ?? []))
                 flags.merge((set["additionalCompilerFlagsByRelativePath"]?.dictionary ?? [:]).compactMapValues(\.string)) { $1 }
             }
             // Per chi possiede la cartella le eccezioni sono file esclusi, per gli altri target sono i file inclusi.
             let isOwner = owned.contains(id)
-            guard isOwner || !listed.isEmpty, let folder = url(of: id) else { continue }
+            guard isOwner || !listed.isEmpty || !placed.isEmpty, let folder = url(of: id) else { continue }
             let explicit = group["explicitFolders"]?.strings ?? []
-            func isListed(_ path: String) -> Bool { listed.contains(path) || listed.contains { path.hasPrefix($0 + "/") } }
+            func contains(_ set: Set<String>, _ path: String) -> Bool { set.contains(path) || set.contains { path.hasPrefix($0 + "/") } }
+            let special = Set(placed.flatMap(\.members)).union(others)
+            func isMember(_ path: String) -> Bool { contains(listed, path) != isOwner && !contains(special, path) }
+            for (phase, members) in placed {
+                for path in members where !contains(others, path) { place(folder.appendingPathComponent(path).standardizedFileURL, in: phase, of: &target) }
+            }
             for (relative, url) in FileTree.items(in: folder, root: root) {
                 if explicit.contains(where: { relative.hasPrefix($0 + "/") }) { continue }
-                guard isListed(relative) != isOwner else { continue }
+                guard isMember(relative) else { continue }
                 target.files.add(url, root: root)
                 if visible.contains(relative) { target.files.addPublicHeader(url) }
                 if let words = flags[relative] { target.files.flags[url.standardizedFileURL] = BuildSettings.split(words) }
             }
             if let overlay, let prepared = ProjectPaths.prepared(folder, root: root, overlay: overlay) {
-                for (relative, url) in FileTree.items(in: prepared, root: overlay) where isListed(relative) != isOwner {
+                for (relative, url) in FileTree.items(in: prepared, root: overlay) where isMember(relative) {
                     if !FileManager.default.fileExists(atPath: folder.appendingPathComponent(relative).path) { target.files.add(url, root: overlay) }
                 }
             }
@@ -208,6 +246,22 @@ struct XcodeProjectReader {
                 target.folders.append(folder)
                 for path in explicit { target.files.addFolder(folder.appendingPathComponent(path), as: (path as NSString).lastPathComponent, root: root) }
             }
+        }
+    }
+
+    /// Un file di una cartella sincronizzata assegnato a una fase precisa.
+    private func place(_ url: URL, in phase: Node, of target: inout ProjectTarget) {
+        switch phase["isa"]?.string {
+        case "PBXSourcesBuildPhase": add(url, to: &target, asResource: false)
+        case "PBXResourcesBuildPhase": add(url, to: &target, asResource: true)
+        case "PBXFrameworksBuildPhase": target.binaries.append(BinaryReference(url: url))
+        case "PBXCopyFilesBuildPhase":
+            switch phase["dstSubfolderSpec"]?.string {
+            case "10": embed(url, in: &target)
+            case "1", "7": copy(url, into: target.settings.expand(phase["dstPath"]?.string ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/")), of: &target)
+            default: break
+            }
+        default: break
         }
     }
 
@@ -232,6 +286,8 @@ struct XcodeProjectReader {
         result.push(ProjectDefaults.settings(target: name, project: projectName, directory: base, configuration: configuration), configuration: configuration)
         for owner in [project, target] {
             guard let config = chosenConfiguration(of: owner) else { continue }
+            // Le condizioni `[config=…]` si riferiscono al nome vero, che può essere "Debug Dev".
+            let configuration = config["name"]?.string ?? configuration
             if let file = config["baseConfigurationReference"]?.string.flatMap({ url(of: $0) }) {
                 result.push(BuildSettings.xcconfig(at: file, root: root, overlay: overlay), configuration: configuration)
             } else if let anchor = config["baseConfigurationReferenceAnchor"]?.string.flatMap({ url(of: $0) }),

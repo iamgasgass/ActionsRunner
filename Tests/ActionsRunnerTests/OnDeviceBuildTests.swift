@@ -647,7 +647,7 @@ final class OnDeviceBuildTests: XCTestCase {
     private func build(_ platform: BuildPlatform, _ configuration: String, project: URL? = nil, target: String = "Demo", prepared: PreparedStore? = nil, binaries: BinaryStore? = nil) async throws -> BuildOutput {
         let toolchain = try XCTUnwrap(ToolchainBridge.toolchain)
         let layout = try OnDeviceTestSupport.layout()
-        let loader = ProjectLoader(root: project ?? work.appendingPathComponent("repo"), prepared: prepared) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
+        let loader = ProjectLoader(root: project ?? work.appendingPathComponent("repo"), prepared: prepared, sdkVersion: SDKCatalog.iphoneos[0].sdkVersion) { OnDeviceKit.Node(try YAMLLoader.load($0)) }
         let started = Date()
         let builder = ProjectBuilder(toolchain: toolchain, layout: layout, folders: BuildFolders(root: work.appendingPathComponent("cache")),
                                      source: GitHubPackageSource(token: nil), compilerID: "test") { event in

@@ -24,10 +24,19 @@ struct LocalBuildView: View {
     @State private var confirmsIncomplete = false
     /// Aumenta a ogni lettura del progetto, per aggiornare ciò che ne dipende.
     @State private var revision = 0
-    @AppStorage("ondevice.configuration") private var configuration = "Debug"
+    /// Quella scelta per questo progetto; finché non si sceglie vale quella di GitHub.
+    @State private var configuration: String
+    @State private var loadedConfiguration = ""
     @Environment(\.scenePhase) private var phase
 
     private struct Removal { let items: [BuildLeftover]; let thenBuilds: Bool }
+
+    init(project: Project) {
+        self.project = project
+        _configuration = State(initialValue: Self.chosenConfiguration(project) ?? UserDefaults.standard.string(forKey: "ondevice.configuration") ?? "Debug")
+    }
+
+    private static func chosenConfiguration(_ project: Project) -> String? { UserDefaults.standard.string(forKey: "ondevice.configuration.\(project.id.uuidString)") }
 
     var body: some View {
         let model = engine.model(for: project)
@@ -65,7 +74,8 @@ struct LocalBuildView: View {
         } message: { removal in
             Text((removal.items.count == 1 ? removal.items[0].detail : removal.items.map(\.title).joined(separator: ", ") + ".") + " I file del progetto non si toccano.")
         }
-        .task(id: configuration) { await load() }
+        .task { await load() }
+        .onChange(of: configuration) { _, new in if isLoading || new != loadedConfiguration { Task { await load() } } }
         // Solo provando si scopre che uno script o un'azione qui non si possono creare.
         .onChange(of: model.isRunning) { _, isRunning in if !isRunning { revision += 1 } }
         .onAppear {
@@ -101,7 +111,10 @@ struct LocalBuildView: View {
                 GlassDetailRow(title: "File Swift", value: "\(app.swiftFileCount)", symbol: "swift")
                 if app.nativeFileCount > 0 { GlassDetailRow(title: "File C, C++ e Objective-C", value: "\(app.nativeFileCount)", symbol: "chevron.left.forwardslash.chevron.right") }
             }
-            Picker("Configurazione", selection: $configuration) {
+            Picker("Configurazione", selection: Binding(get: { configuration }, set: { new in
+                UserDefaults.standard.set(new, forKey: "ondevice.configuration.\(project.id.uuidString)")
+                configuration = new
+            })) {
                 Text("Debug").tag("Debug")
                 Text("Release").tag("Release")
             }
@@ -314,18 +327,26 @@ struct LocalBuildView: View {
     private func load() async {
         isLoading = true
         loadError = nil
-        let project = project, wanted = source, configuration = configuration
-        let result = await Task.detached(priority: .userInitiated) { () -> ([AppProject.Source], Result<AppProject, Error>) in
-            let loader = OnDeviceEngine.loader(for: project)
-            return (loader.candidates(), Result { try loader.load(wanted, configuration: configuration) })
+        let project = project, wanted = source, current = configuration, isChosen = Self.chosenConfiguration(project) != nil
+        let result = await Task.detached(priority: .userInitiated) { () -> ([AppProject.Source], Result<AppProject, Error>, GitHubBuild?, String) in
+            // Si parte da ciò che compila GitHub: stesso progetto, stessa app, stessa configurazione.
+            let loader = OnDeviceEngine.loader(for: project), build = loader.gitHubBuild()
+            let configuration = isChosen ? current : build?.configuration.map { $0.lowercased().contains("debug") ? "Debug" : "Release" } ?? current
+            return (loader.candidates(), Result { try loader.load(wanted, configuration: configuration) }, build, configuration)
         }.value
-        guard !Task.isCancelled else { return }
+        // Nel frattempo è stata scelta un'altra configurazione: la sta già leggendo un'altra chiamata.
+        guard !Task.isCancelled, configuration == current else { return }
+        loadedConfiguration = result.3
+        configuration = result.3
         sources = result.0
         switch result.1 {
         case .success(let value):
             loaded = value
             revision += 1
-            if !value.apps.contains(where: { $0.name == target }) { target = value.apps.first?.name ?? "" }
+            if !value.apps.contains(where: { $0.name == target }) {
+                let preferred = result.2.flatMap { $0.source == value.source ? $0.target : nil }
+                target = value.apps.first { $0.name == preferred }?.name ?? value.apps.first?.name ?? ""
+            }
             if value.apps.isEmpty { loadError = "Il progetto non contiene un'app per iOS." }
         case .failure(let error):
             loaded = nil

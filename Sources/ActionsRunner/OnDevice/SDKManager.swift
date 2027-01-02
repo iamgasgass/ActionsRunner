@@ -8,7 +8,7 @@ import OnDeviceKit
 final class SDKManager {
     enum Activity: Equatable { case none, downloading, importing, preparing }
 
-    static let sdkName = "iphoneos"
+    nonisolated static let sdkName = "iphoneos"
 
     private(set) var activity = Activity.none
     private(set) var completed = 0

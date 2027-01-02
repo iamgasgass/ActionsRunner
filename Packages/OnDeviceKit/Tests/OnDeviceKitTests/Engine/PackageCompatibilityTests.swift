@@ -220,6 +220,24 @@ private final class RemotePackages: PackageSource, @unchecked Sendable {
         }
     }
 
+    /// Che cosa si legge dai progetti delle cartelle in `ONDEVICE_READ`, separate da `:`, e che cosa ne compila GitHub.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_READ"] != nil)) func readsRealProjects() throws {
+        for folder in ProcessInfo.processInfo.environment["ONDEVICE_READ"]!.split(separator: ":").map(String.init) {
+            let loader = ProjectLoader(root: URL(fileURLWithPath: folder), sdkVersion: "27.2") { try TempProject.parse($0) }
+            print("LETTO == \((folder as NSString).lastPathComponent) GitHub: \(loader.gitHubBuild().map { "\($0)" } ?? "non si sa")")
+            for source in loader.candidates() {
+                let start = Date()
+                do {
+                    let project = try loader.load(source, configuration: "Release")
+                    print("LETTO \(Date().timeIntervalSince(start)) s \(source)\(project.packages.isEmpty ? "" : " pacchetti \(project.packages.map(\.name))")")
+                    for target in project.targets where target.kind != .other {
+                        print("LETTO   \(target.kind) \(target.name) \(target.bundleIdentifier ?? "-") v\(target.settings["MARKETING_VERSION"] ?? "-") swift \(target.files.swift.count) c \(target.files.native.count) risorse \(target.files.resources.count) cataloghi \(target.files.assetCatalogs.count) script \(target.scripts.count) prodotti \(target.products.map(\.name)) dipende \(target.dependencies) binari \(target.binaries.map(\.name)) framework \(target.frameworks + target.weakFrameworks) librerie \(target.systemLibraries) mancano \(target.missing.map(\.lastPathComponent)) config \(target.missingConfigurations.map(\.lastPathComponent))")
+                    }
+                } catch { print("LETTO \(source) ERRORE \(OnDeviceError.describe(error))") }
+            }
+        }
+    }
+
     /// Un progetto vero con i suoi pacchetti, scaricati da Internet; il compilatore è finto. `ONDEVICE_REAL`: cartella, `ONDEVICE_REAL_TARGET`: app.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_REAL"] != nil)) func plansARealProject() async throws {
         let environment = ProcessInfo.processInfo.environment, temp = try TempProject(), fm = FileManager.default

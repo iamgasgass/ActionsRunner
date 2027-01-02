@@ -15,7 +15,8 @@ struct BuildSettings: Sendable {
         for (key, value) in values.sorted(by: { $0.key < $1.key }) where key.contains("[") {
             let parts = key.split(separator: "[").map(String.init)
             let holds = parts.dropFirst().allSatisfy { Self.holds(String($0.drop { $0 == "]" }.prefix { $0 != "]" }), configuration: configuration) }
-            if holds { level[parts[0]] = value }
+            // `$(inherited)` comprende il valore senza condizioni scritto accanto.
+            if holds { level[parts[0]] = level[parts[0]].map { value.replacingOccurrences(of: "$(inherited)", with: $0) } ?? value }
         }
         levels.append(level)
     }
@@ -102,7 +103,7 @@ struct BuildSettings: Sendable {
         case "lower": return value.lowercased()
         case "upper": return value.uppercased()
         case "rfc1034identifier": return String(value.map { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == ".") ? $0 : "-" })
-        case "c99extidentifier", "identifier": return moduleName(value)
+        case "c99extidentifier", "identifier": return value.isEmpty ? "" : moduleName(value)
         case "base": return ((value as NSString).lastPathComponent as NSString).deletingPathExtension
         case "file": return (value as NSString).lastPathComponent
         case "dir": return (value as NSString).deletingLastPathComponent

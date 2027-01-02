@@ -182,7 +182,8 @@ Apri un progetto e tocca **Compila sul dispositivo**. I compilatori (Swift 6.4.2
 Objective-C, Rust 1.101) e il linker girano dentro l'app: il codice non lascia l'iPhone. Il motore GitHub resta com'è, i due sono indipendenti.
 
 1. **Impostazioni → Motore sul dispositivo**: installa l'SDK di iOS (una volta sola).
-2. Nel progetto, **Compila sul dispositivo** → scegli app e configurazione → **Compila**.
+2. Nel progetto, **Compila sul dispositivo** → scegli app e configurazione → **Compila**. Se il progetto ha un workflow
+   che crea l'app, sono già scelti il progetto, l'app e la configurazione che compila GitHub.
 3. **Installa in LiveContainer**, oppure **Condividi l'IPA**.
 
 L'IPA non è firmato: lo firma chi lo installa. Il riquadro **Ultimo IPA compilato**, con data, versione e dimensione, resta
@@ -233,8 +234,12 @@ l'identificativo completo dell'app, non con uno generico (`PREFISSO.*`).
 
 ### Cosa si può compilare
 
-Progetti `.xcodeproj` e XcodeGen, app di Swift Playgrounds e cartelle con un file `@main`, con framework
+Progetti `.xcodeproj` (anche nel formato `project.xcproj` di Xcode 27) e XcodeGen, app di Swift Playgrounds e cartelle con un file `@main`, con framework
 interni e pacchetti Swift, locali o su GitHub, GitLab e Bitbucket (versione, branch o commit completo).
+
+Del workflow del progetto l'app legge il comando `xcodebuild`, anche dentro script e Makefile: le impostazioni scritte
+lì (per esempio `SWIFT_ACTIVE_COMPILATION_CONDITIONS=…`) valgono anche sull'iPhone. Quelle che dipendono da
+qualcosa che si conosce solo durante l'esecuzione su GitHub si saltano.
 
 | Elemento | Sul dispositivo |
 | --- | --- |
