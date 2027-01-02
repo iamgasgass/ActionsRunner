@@ -213,6 +213,15 @@ import Testing
         let request = try project.preparationRequest(for: target, binaries: nil, platform: .device)
         #expect(request.files == ["build/ios/libmotore.a"] && request.headers == ["ios/deps/include"] && request.alternatives?["build/ios/libmotore.a"]?.contains("ios/deps/lib/libmotore.a") == true)
 
+        // Su GitHub la libreria può finire in un altro dei posti indicati: la raccolta la trova, e con lei i suoi header.
+        let mac = try TempProject(["build/ios/vuoto": "", "ios/deps/include/slirp/slirp.h": "int s;", "ios/deps/include/note.txt": "x"]), out = try TempProject()
+        try mac.write("ios/deps/lib/libmotore.a", PreparationTests.machO(1))
+        for file in try project.preparationFiles(for: "App", binaries: nil) { try mac.write(file.path, file.text) }
+        _ = try PreparationTests.run("git", ["init", "-q"], in: mac.root, temp: out.root)
+        let collected = try PreparationTests.run("python3", ["-I", ".github/actionsrunner/collect.py", ".github/actionsrunner/request.json", out.root.appendingPathComponent("esito").path], in: mac.root, temp: out.root)
+        #expect(collected.code == 0, "\(collected.output)")
+        #expect(Set(FileTree.allFiles(in: out.root.appendingPathComponent("esito/files")).map(\.0)) == ["build/ios/libmotore.a", "ios/deps/include/slirp/slirp.h"])
+
         setup.fake.object = PreparationTests.machO(1)
         func compiled() -> [String] { setup.fake.native.flatMap { $0 }.filter { $0.hasSuffix(".c") }.map { ($0 as NSString).lastPathComponent } }
         do { _ = try await setup.build() } catch { Issue.record("\(error) \(setup.events.warnings)"); return }

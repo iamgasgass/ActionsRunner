@@ -253,6 +253,7 @@ interni e pacchetti Swift, locali o su GitHub, GitLab e Bitbucket (versione, bra
 | Pacchetti di Python (`pip install`, `requirements.txt`, `python3 -m venv`, quelli installati dal workflow) | sì, se sono scritti tutti in Python; quelli con codice nativo (`numpy`, `Pillow`) no: iOS non carica librerie non firmate con l'app |
 | Storyboard e interfacce `.xib`, anche nei pacchetti Swift | sì, per gli elementi più usati; se ce n'è uno che il motore non sa tradurre, l'app lo dice e propone GitHub |
 | Librerie in Rust, create da uno script che usa `cargo` | sì: `rustc` e `cargo` sono dentro all'app e gli script del progetto li usano lì. Il framework di un progetto vero è stato compilato su un iPhone; `ring` e `aws-lc-sys` sono provati nel simulatore. La prima volta è lenta, poi si riusa il risultato. Le librerie che richiedono CMake si preparano su GitHub |
+| Librerie in C, C++ e Objective-C collegate con `-l` (`OTHER_LDFLAGS`) | sì, se sono nel progetto o se il suo `Makefile` ha una regola che le crea: `make`, `clang`, `ar` e `libtool` li esegue il motore, e si rifà solo ciò che è cambiato. Se ne manca una che si crea in altro modo (`configure`, CMake, Meson), l'app la nomina prima di compilare e propone GitHub |
 | App per Apple Watch, App Clip | no: l'app si compila senza, oppure si preparano su GitHub |
 | C, C++, Objective-C, Objective-C++ e assembly, anche insieme a Swift | sì, nell'app, nei framework, nelle estensioni e nei pacchetti |
 | Swift che usa direttamente classi e contenitori di C++ (`objcxx`, `.interoperabilityMode(.Cxx)`) | sì, anche nei pacchetti |
@@ -275,7 +276,7 @@ immagini e colori creati dal motore si confrontano con quelli compilati da Xcode
 ### App complete: la preparazione su GitHub
 
 Alcune parti si creano solo su un Mac: ciò che producono gli script che usano programmi non disponibili
-sull'iPhone (CMake, per esempio), gli elementi di storyboard e `.xib` che il motore non sa tradurre. Se al progetto ne servono, l'app le elenca e propone:
+sull'iPhone (`configure`, CMake, Meson, l'SDK del Mac), gli elementi di storyboard e `.xib` che il motore non sa tradurre. Se al progetto ne servono, l'app le elenca e propone:
 
 - **Prepara con GitHub**: carica una copia del progetto nel repository che scegli, nel branch `actionsrunner-frameworks`. Un Mac esegue i passaggi del
   workflow del progetto fino alla compilazione, saltando quelli che pubblicano, e al termine l'app importa il

@@ -41,7 +41,7 @@ import Testing
     }
     private static func plist(_ values: [String: Any]) throws -> Data { try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0) }
 
-    @discardableResult private static func run(_ tool: String, _ arguments: [String], in folder: URL, temp: URL) throws -> (code: Int32, output: String) {
+    @discardableResult static func run(_ tool: String, _ arguments: [String], in folder: URL, temp: URL) throws -> (code: Int32, output: String) {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = [tool] + arguments

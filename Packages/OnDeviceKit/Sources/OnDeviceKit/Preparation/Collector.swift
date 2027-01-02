@@ -42,8 +42,10 @@ enum Collector {
 
 
     # 1. I file indicati dal progetto. Se non sono al loro posto si cercano per nome, come fa ActionsRunner.
-    missing = []
-    for path in filter(inside, request["files"]):
+    missing, headers = [], set(filter(inside, request.get("headers", [])))
+    for index, path in enumerate(request["files"]):
+        if not inside(path):
+            continue
         places = [path] + [other for other in request.get("alternatives", {}).get(path, []) if inside(other)]
         source = next((p for p in (os.path.join(root, place) for place in places) if os.path.exists(p)), os.path.join(root, path))
         if not os.path.exists(source):
@@ -51,13 +53,20 @@ enum Collector {
             extension = os.path.splitext(name)[1]
             source = next((p for p in walk(root, extension) if os.path.basename(p) == name), None) if extension in (".xcframework", ".framework") else None
         if source:
+            # Una libreria dinamica al posto di una statica tiene il suo nome.
+            if os.path.splitext(source)[1] != os.path.splitext(path)[1]:
+                path = request["files"][index] = os.path.relpath(source, root)
             copy(source, os.path.join(out, "files", path))
+            # `deps/lib/libx.a`: i suoi header stanno in `deps/include`.
+            folder = os.path.dirname(os.path.relpath(source, root))
+            if os.path.basename(folder) == "lib" and inside(folder):
+                headers.add(os.path.join(os.path.dirname(folder), "include"))
             print("file:", path)
         else:
             missing.append(path)
 
     # Gli header delle librerie appena raccolte.
-    for folder in filter(inside, request.get("headers", [])):
+    for folder in sorted(headers):
         for path, _, files in os.walk(os.path.join(root, folder)):
             for name in files:
                 if os.path.splitext(name)[1] in (".h", ".hpp", ".hh", ".hxx", ".inc", ".modulemap", ".apinotes"):

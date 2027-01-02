@@ -497,7 +497,8 @@ struct BuildJob {
                                        weakFrameworks: weak.filter(Self.isPlain), isExtension: isExtension, env: env)
         let result = tools.link(arguments, label: "link")
         guard result.succeeded, FileManager.default.fileExists(atPath: executable.path) else {
-            report(.log(result.log))
+            // Questi due framework contengono solo header: che qui manchino non c'entra con l'errore.
+            report(.log(result.log.split(separator: "\n").filter { line in !["UIUtilities", "CoreAudioTypes"].contains { line.hasSuffix("auto-linked framework not found for -framework \($0)") } }.joined(separator: "\n")))
             report(.leftovers([BuildLeftover("File collegati di \(app.name)", "Si ricompila l'app; i pacchetti restano.", [executable.deletingLastPathComponent(), work.appendingPathComponent("system-libraries")] + modules.flatMap { products.folders(of: $0.target.moduleName) })].filter(\.exists)))
             let line = result.log.split(whereSeparator: \.isNewline).first { $0.contains("error:") } ?? "vedi il log."
             throw BuildFailure.linker(line.replacingOccurrences(of: "ld64.lld: error: ", with: "").replacingOccurrences(of: "error: ", with: ""))
