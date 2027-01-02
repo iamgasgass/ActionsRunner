@@ -23,7 +23,7 @@ extension NibBuilder {
         return try system(type: element?["type"] ?? "system", weight: element?["weight"], size: size)
     }
 
-    private static let styleSizes = ["Title0": 31.0, "Title1": 25, "Title2": 19, "Title3": 17, "Headline": 14, "Subhead": 12, "Body": 14, "Callout": 13, "Footnote": 12, "Caption1": 11, "Caption2": 11].reduce(into: [:]) { $0["UICTFontTextStyle" + $1.key] = $1.value }
+    static let styleSizes = ["Title0": 31.0, "Title1": 25, "Title2": 19, "Title3": 17, "Headline": 14, "Subhead": 12, "Body": 14, "Callout": 13, "Footnote": 12, "Caption1": 11, "Caption2": 11].reduce(into: [:]) { $0["UICTFontTextStyle" + $1.key] = $1.value }
 
     /// Le misure degli stili di testo quando chi usa il telefono non le ha cambiate.
     private static let realSizes = ["Title0": 34.0, "Title1": 28, "Title2": 22, "Title3": 20, "Headline": 17, "Subhead": 15, "Body": 17, "Callout": 16, "Footnote": 13, "Caption1": 12, "Caption2": 11].reduce(into: [:]) { $0["UICTFontTextStyle" + $1.key] = $1.value }

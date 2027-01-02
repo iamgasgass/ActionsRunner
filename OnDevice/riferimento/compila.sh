@@ -13,8 +13,12 @@ for n in ruotata grande; do sips -s format jpeg sorgente.png --out "foto.xcasset
 python3 -I "$here/ruota.py" foto.xcassets/ruotata.imageset/a.jpg; sips -Z 2000 foto.xcassets/grande.imageset/a.jpg > /dev/null
 esegui() { # nome sorgente argomenti…
   local name="$1" source="$2"; shift 2; mkdir -p "$out/car/$name"
-  xcrun actool --compile "$out/car/$name" --platform iphoneos --minimum-deployment-target 17.0 --target-device iphone --target-device ipad --development-region en \
-    --output-format human-readable-text --output-partial-info-plist "$out/car/$name/parziale.plist" "$@" "$source" > "$out/car/$name.log" 2>&1 || true
+  # Ogni tanto actool si blocca da solo su un file valido: si riprova.
+  for _ in 1 2 3; do
+    xcrun actool --compile "$out/car/$name" --platform iphoneos --minimum-deployment-target 17.0 --target-device iphone --target-device ipad --development-region en \
+      --output-format human-readable-text --output-partial-info-plist "$out/car/$name/parziale.plist" "$@" "$source" > "$out/car/$name.log" 2>&1 || true
+    [ -f "$out/car/$name/Assets.car" ] && break
+  done
   [ -f "$out/car/$name/Assets.car" ] || { echo "actool non ha compilato $name:"; cut -c1-400 "$out/car/$name.log"; return 1; }
 }
 jobs=()

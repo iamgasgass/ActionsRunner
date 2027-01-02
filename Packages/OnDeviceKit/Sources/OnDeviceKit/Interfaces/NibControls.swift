@@ -194,7 +194,7 @@ extension NibBuilder {
             try paint(item, "titleColor", made, "UITitleColor")
             try paint(item, "titleShadowColor", made, "UIShadowColor")
             if let title = item.child("attributedTitle") { let text = try formatted(title, in: .other); if !text.text.isEmpty { made["UIAttributedTitle"] = text.value } }
-            if let symbol = item.child("preferredSymbolConfiguration") { made["UIPreferredSymbolConfiguration"] = try self.symbol(symbol) }
+            if let symbol = item.child("preferredSymbolConfiguration") { made["UIImageSymbolConfiguration"] = try self.symbol(symbol) }
             if !made.values.isEmpty { content.append((number(state.value), .object(made))) }
         }
         if !content.isEmpty { object["UIButtonStatefulContent"] = .dictionary(content, mutable: true) }

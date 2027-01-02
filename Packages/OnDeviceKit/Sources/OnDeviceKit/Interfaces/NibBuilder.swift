@@ -241,11 +241,28 @@ final class NibBuilder {
     func symbol(_ element: Element) throws -> NibValue? {
         let configuration = NibObject("UIImageSymbolConfiguration")
         let scales = ["default": -1, "small": 1, "medium": 2, "large": 3], weights = ["unspecified": 0, "ultraLight": 1, "thin": 2, "light": 3, "regular": 4, "medium": 5, "semibold": 6, "bold": 7, "heavy": 8, "black": 9]
-        if let text = element["symbolScale"] ?? element["scale"] { guard let scale = scales[text] else { throw InterfaceUnsupported(detail: "la scala \(text)") }; if scale > 0 { configuration["UISymbolScale"] = .integer(scale) } }
+        if let text = element["symbolScale"] ?? element["scale"] { guard let scale = scales[text] else { throw InterfaceUnsupported(detail: "la scala \(text)") }; if scale > 0 || element.attributes["configurationType"] == "font" { configuration["UISymbolScale"] = .integer(scale) } }
         if element.name != "imageReference", let text = element["renderingMode"], text != "default" { throw InterfaceUnsupported(detail: "il modo \(text) dei simboli") }
         element.ignore("configurationType")
         if let size = element.number("pointSize") { configuration["UIPointSize"] = .float(Float(size)) }
         if let text = element["weight"] { guard let weight = weights[text] else { throw InterfaceUnsupported(detail: "il peso \(text)") }; if weight > 0 { configuration["UISymbolWeight"] = .integer(weight) } }
+        // Del carattere contano lo stile o la misura, e il peso se non ce n'è uno scritto apposta.
+        if let font = element.child("fontDescription") {
+            font.ignore("key")
+            var weight = font["weight"] ?? "regular"
+            if let style = font["style"] {
+                guard Self.styleSizes[style] != nil else { throw InterfaceUnsupported(detail: "lo stile \(style) dei simboli") }
+                configuration["UITextStyle"] = string(style)
+                if style == "UICTFontTextStyleHeadline" { weight = "semibold" }
+            } else {
+                let type = font["type"] ?? "system"
+                guard font.attributes["name"] == nil, ["system", "boldSystem"].contains(type) else { throw InterfaceUnsupported(detail: "il carattere \(font.attributes["name"] ?? type) dei simboli") }
+                configuration["UIPointSize"] = .float(Float(font.number("pointSize") ?? 17))
+                if type == "boldSystem" { weight = "bold" }
+            }
+            guard let value = weights[weight] else { throw InterfaceUnsupported(detail: "il peso \(weight)") }
+            if configuration["UISymbolWeight"] == nil { configuration["UISymbolWeight"] = .integer(value) }
+        }
         return configuration.values.isEmpty ? nil : .object(configuration)
     }
 }
