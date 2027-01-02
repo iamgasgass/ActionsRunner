@@ -6,7 +6,13 @@ struct LinkerOptions: Equatable, Sendable {
     var frameworks: [String] = []
     var weakFrameworks: [String] = []
     var flags: [String] = []
+    /// Librerie indicate con il loro percorso.
+    var files: [(path: String, isWhole: Bool)] = []
     var ignored: [String] = []
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.libraries == b.libraries && a.frameworks == b.frameworks && a.weakFrameworks == b.weakFrameworks && a.flags == b.flags && a.ignored == b.ignored && a.files.elementsEqual(b.files) { $0 == $1 }
+    }
 
     init(_ words: [String] = []) {
         var rest = words.filter { $0 != "-Xlinker" }.flatMap { $0.hasPrefix("-Wl,") ? $0.dropFirst(4).split(separator: ",").map(String.init) : [$0] }[...]
@@ -16,6 +22,8 @@ struct LinkerOptions: Equatable, Sendable {
             case "-weak_framework": if let name = rest.popFirst() { weakFrameworks.append(name) }
             case "-ObjC", "-all_load", "-dead_strip": flags.append(word)
             case "$(inherited)", "-no_warn_duplicate_libraries": continue
+            case "-force_load", "-load_hidden": if let path = rest.popFirst() { files.append((path, word == "-force_load")) }
+            case _ where !word.hasPrefix("-") && ["a", "dylib", "framework"].contains((word as NSString).pathExtension): files.append((word, false))
             case _ where word.hasPrefix("-weak-l"): libraries.append(String(word.dropFirst(7)))
             case _ where word.hasPrefix("-l"): libraries.append(String(word.dropFirst(2)))
             default: ignored.append(word)
@@ -43,6 +51,21 @@ struct SystemLibraries: Sendable {
 
     private static let versions = ["c++": "libc++.1", "c++abi": "libc++abi", "resolv": "libresolv.9", "iconv": "libiconv.2", "bz2": "libbz2.1.0", "sqlite3": "libsqlite3",
                                    "z": "libz.1", "objc": "libobjc.A", "charset": "libcharset.1", "xml2": "libxml2.2", "ncurses": "libncurses.5.4"]
+
+    /// Le altre che si possono collegare in un'app per iOS.
+    private static let others: Set<String> = ["System", "c", "m", "dl", "pthread", "info", "proc", "dbm", "poll", "rpcsvc", "util", "gcc_s", "compression", "archive", "icucore", "ate", "AppleArchive", "exslt", "xslt", "tidy",
+                                              "lzma", "curses", "form", "panel", "edit", "readline", "bsm", "sandbox", "network", "cache", "dispatch", "xpc", "notify", "Block", "unwind", "sysdiagnose", "MobileGestalt"]
+
+    /// Vero per `z`, `sqlite3.0`, `c++.1`… e per tutto ciò che questo iPhone ha in `/usr/lib`.
+    static func isKnown(_ name: String) -> Bool {
+        let plain = name.range(of: #"(\.[0-9]+)+$"#, options: .regularExpression).map { String(name[..<$0.lowerBound]) } ?? name
+        if versions[name] != nil || versions[plain] != nil || others.contains(plain) || name.hasPrefix("system_") || name.hasPrefix("clang_rt") { return true }
+        #if canImport(Darwin)
+        return isPlain(name) && dlopen("/usr/lib/lib\(name).dylib", RTLD_LAZY) != nil
+        #else
+        return false
+        #endif
+    }
 
     static func library(_ name: String) -> Library {
         let file = (versions[name] ?? "lib\(name)") + ".dylib"

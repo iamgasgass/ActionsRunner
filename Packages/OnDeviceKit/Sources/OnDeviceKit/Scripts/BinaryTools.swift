@@ -61,6 +61,22 @@ enum BinaryTools {
         return 0
     }
 
+    /// I nomi dei simboli esterni, uno per riga: le altre forme mostrano indirizzi che qui non si leggono.
+    static func nm(_ arguments: [String], _ shell: ShellInterpreter, _ streams: ShellStreams) throws -> Int32 {
+        let (flags, _, files) = try ShellTools.options("nm", arguments, flags: "gUjuA")
+        guard flags.contains("j"), flags.contains("g") || flags.contains("u"), !flags.contains("A") else { throw ShellUnsupported(detail: "nm senza -gj") }
+        var code: Int32 = 0
+        for path in files {
+            guard let data = shell.files.read(shell.url(path)) else { code = ShellTools.fail("nm", path, streams); continue }
+            let file = MachOFile(data: data)
+            guard file.hasArm64 else { code = ShellTools.fail("nm", path, streams, "The file was not recognized as a valid object file"); continue }
+            if files.count > 1 { streams.output.write("\n\(path):\n") }
+            let symbols = file.symbols()
+            for name in (flags.contains("U") ? symbols.defined : flags.contains("u") ? symbols.undefined : symbols.defined.union(symbols.undefined)).sorted() { streams.output.write(name + "\n") }
+        }
+        return code
+    }
+
     static func lipo(_ arguments: [String], _ shell: ShellInterpreter, _ streams: ShellStreams) throws -> Int32 {
         var inputs: [String] = [], output: String?, action = "", thin = "", words = arguments[...]
         while let word = words.popFirst() {

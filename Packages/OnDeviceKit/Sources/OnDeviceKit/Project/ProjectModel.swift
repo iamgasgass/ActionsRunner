@@ -24,6 +24,9 @@ public struct AppProject: Sendable {
     /// File creati o cambiati dagli script di questa compilazione, con gli stessi percorsi.
     var scripted: URL?
 
+    /// Librerie create dal motore con il Makefile del progetto in questa compilazione: dove dovrebbero stare, e dove sono.
+    var made: [String: URL] = [:]
+
     /// La cartella a cui appartiene un file: il progetto, i file preparati o quelli degli script.
     func owner(of url: URL) -> URL { [scripted, overlay].compactMap { $0 }.first { ProjectPaths.isInside(url, root: $0) } ?? root }
 
@@ -41,18 +44,19 @@ public struct AppProject: Sendable {
     }
 
     func missingBinaries(in used: [ProjectTarget], store: BinaryStore?) -> [MissingBinary] {
-        let names = used.flatMap(\.binaries).filter { locate($0, store: store) == nil }.map(\.name)
-        return names.reduce(into: []) { list, name in
-            if !list.contains(where: { $0.name == name }) { list.append(MissingBinary(name: name, recipe: BinaryRecipe.find(for: name, in: root))) }
+        used.flatMap(\.binaries).filter { locate($0, store: store) == nil }.reduce(into: []) { list, binary in
+            if !list.contains(where: { $0.name == binary.name }) { list.append(MissingBinary(name: binary.name, recipe: BinaryRecipe.find(for: binary, in: root))) }
         }
     }
 
     /// Prima il file del progetto, poi il più recente tra quello preparato su GitHub e quello importato a mano.
     func locate(_ binary: BinaryReference, store: BinaryStore?) -> URL? {
-        if let created = ProjectPaths.prepared(binary.url, root: root, overlay: scripted) { return created }
-        if FileManager.default.fileExists(atPath: binary.url.path), ProjectPaths.isInside(binary.url, root: root) { return binary.url }
+        if let made = made[ProjectPaths.canonical(binary.url)] { return made }
+        let places = [binary.url] + binary.alternatives
+        if let created = places.lazy.compactMap({ ProjectPaths.prepared($0, root: root, overlay: scripted) }).first { return created }
+        if let own = places.first(where: { FileManager.default.fileExists(atPath: $0.path) && ProjectPaths.isInside($0, root: root) }) { return own }
         let imported = AssetName.isPlainName(binary.name) ? store?.url(binary.name) : nil
-        guard let overlay, let prepared = ProjectPaths.prepared(binary.url, root: root, overlay: overlay) else { return imported }
+        guard let overlay, let prepared = places.lazy.compactMap({ ProjectPaths.prepared($0, root: root, overlay: overlay) }).first else { return imported }
         if let imported, let date = store?.date(binary.name), date > PreparedStore(folder: overlay.deletingLastPathComponent()).date ?? .distantPast { return imported }
         return prepared
     }

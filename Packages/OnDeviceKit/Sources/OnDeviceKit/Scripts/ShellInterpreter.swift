@@ -811,6 +811,7 @@ final class ShellInterpreter {
             while let first = words.first, let equal = first.firstIndex(of: "="), !first.hasPrefix("-") { shell.variables[String(first[..<equal])] = [String(first[first.index(after: equal)...])]; shell.exported.insert(String(first[..<equal])); words.removeFirst() }
             return try shell.command(Array(words), streams)
         case "xcrun", "/usr/bin/xcrun":
+            if let compiler = files.compiler { return try compile(compiler, name, rest, streams) }
             // Serve soltanto a dire dove sono gli strumenti di Apple, che qui non ci sono.
             guard rest.contains("--show-sdk-path"), let sdk = value("SDKROOT") else { throw ShellUnsupported(detail: "xcrun \(rest.first { !$0.hasPrefix("-") } ?? "")") }
             streams.output.write(sdk + "\n")
@@ -855,7 +856,7 @@ final class ShellInterpreter {
     private func place(_ name: String) throws -> String? {
         if name.contains("/") { return files.isExecutable(url(name)) || ShellTools.isKnown(name) ? name : nil }
         if functions[name] != nil || (Self.builtins.contains(name) && name != "xcrun") { return name }
-        if ShellTools.isKnown(name) || files.rust != nil && RustCommands.names.contains(name) { return "/usr/bin/\(name)" }
+        if ShellTools.isKnown(name) || files.rust != nil && RustCommands.names.contains(name) || files.compiler != nil && CompilerCommands.names.contains(name) { return "/usr/bin/\(name)" }
         if let found = search(name) { return found.path }
         // Senza un controllo di stile l'app è la stessa. Per gli altri, dire che mancano cambierebbe il risultato.
         guard ShellTools.isHarmless(name) else { throw ShellUnsupported(detail: "il comando \(name)") }
@@ -864,6 +865,7 @@ final class ShellInterpreter {
 
     private func external(_ name: String, _ rest: [String], _ streams: ShellStreams) throws -> Int32 {
         if let rust = files.rust, RustCommands.names.contains((name as NSString).lastPathComponent) { return try rust.run((name as NSString).lastPathComponent, rest, self, streams) }
+        if let compiler = files.compiler, CompilerCommands.isKnown(name), !["uname", "xcrun"].contains((name as NSString).lastPathComponent) { return try compile(compiler, name, rest, streams) }
         if let code = try ShellTools.run(name, rest, self, streams) { return code }
         // Uno script del progetto, riconosciuto dalla prima riga.
         if name.contains("/"), files.locate(url(name)).map(ProjectPaths.isDirectory) == false { return try child().script(name, rest, streams, isCommand: true) }
@@ -871,6 +873,16 @@ final class ShellInterpreter {
         if let found = search(name) { return try child().script(found.path, rest, streams, isCommand: true) }
         // Uno strumento che si installa a parte, o uno di Apple: non si può sapere che cosa avrebbe fatto.
         throw ShellUnsupported(detail: "il comando \((name as NSString).lastPathComponent)")
+    }
+
+    private func compile(_ compiler: CompilerCommands, _ name: String, _ rest: [String], _ streams: ShellStreams) throws -> Int32 {
+        try Task.checkCancellation()
+        // Per il Mac manca l'SDK: compilare per l'iPhone al suo posto darebbe un risultato sbagliato.
+        if zip(rest, rest.dropFirst()).contains(where: { ["--sdk", "-sdk"].contains($0) && $1.hasPrefix("macosx") }) { throw ShellUnsupported(detail: "\((name as NSString).lastPathComponent) per il Mac") }
+        let answer = compiler.run([name] + rest, folder: folder)
+        streams.output.write(answer.output)
+        streams.error.write(answer.error)
+        return answer.code
     }
 
     private func script(_ path: String, _ rest: [String], _ streams: ShellStreams, isCommand: Bool = false) throws -> Int32 {

@@ -55,7 +55,7 @@ struct ClangOptions: Equatable, Sendable {
 
 extension ClangOptions {
     /// Traduce le impostazioni di Xcode.
-    init(settings: BuildSettings, configuration: String, sourceRoot: URL, root: URL, sdk: String, warn: (String) -> Void) {
+    init(settings: BuildSettings, configuration: String, sourceRoot: URL, root: URL, sdk: String, others: [URL] = [], warn: (String) -> Void) {
         self.init()
         func isOff(_ key: String) -> Bool { settings[key].map { !Node.isTrue($0) } ?? false }
         let level = settings["GCC_OPTIMIZATION_LEVEL"].flatMap { ["0", "1", "2", "3", "s", "z", "fast"].contains($0) ? $0 : nil }
@@ -89,7 +89,7 @@ extension ClangOptions {
         common += filter.apply(settings.words("WARNING_CFLAGS"), warn: warn)
         c += filter.apply(settings.words("OTHER_CFLAGS"), warn: warn)
         cxx += filter.apply(settings["OTHER_CPLUSPLUSFLAGS"] == nil ? settings.words("OTHER_CFLAGS") : settings.words("OTHER_CPLUSPLUSFLAGS"), warn: warn)
-        search = Self.searchPaths(settings: settings, sourceRoot: sourceRoot, root: root, sdk: sdk)
+        search = Self.searchPaths(settings: settings, sourceRoot: sourceRoot, root: root, sdk: sdk, others: others)
     }
 
     static func standard(_ value: String?) -> String? {
@@ -101,27 +101,32 @@ extension ClangOptions {
         (path.hasPrefix("/") ? URL(fileURLWithPath: path) : folder.appendingPathComponent(path)).standardizedFileURL
     }
 
+    /// - others: le cartelle con i file creati dagli script e quelli preparati su GitHub, che stanno al posto di quelle del progetto.
+    ///
     /// Solo le cartelle che esistono: le impostazioni ne elencano spesso alcune create da Xcode o da CocoaPods.
-    static func searchPaths(settings: BuildSettings, sourceRoot: URL, root: URL, sdk: String) -> [String] {
+    static func searchPaths(settings: BuildSettings, sourceRoot: URL, root: URL, sdk: String, others: [URL] = []) -> [String] {
         var result: [String] = [], seen = Set<String>()
-        for (key, flag) in [("USER_HEADER_SEARCH_PATHS", "-iquote"), ("HEADER_SEARCH_PATHS", "-I"), ("SYSTEM_HEADER_SEARCH_PATHS", "-isystem"),
+        for (key, flag) in [("SWIFT_INCLUDE_PATHS", "-I"), ("USER_HEADER_SEARCH_PATHS", "-iquote"), ("HEADER_SEARCH_PATHS", "-I"), ("SYSTEM_HEADER_SEARCH_PATHS", "-isystem"),
                             ("FRAMEWORK_SEARCH_PATHS", "-F"), ("SYSTEM_FRAMEWORK_SEARCH_PATHS", "-iframework")] {
             for word in settings.words(key) {
-                for folder in folders(word, sourceRoot: sourceRoot, root: root, sdk: sdk) where seen.insert(flag + folder).inserted { result += [flag, folder] }
+                for folder in folders(word, sourceRoot: sourceRoot, root: root, sdk: sdk, others: others) where seen.insert(flag + folder).inserted { result += [flag, folder] }
             }
         }
         return result
     }
 
     /// `cartella/**` vale per la cartella e tutte quelle che contiene.
-    private static func folders(_ word: String, sourceRoot: URL, root: URL, sdk: String) -> [String] {
+    static func folders(_ word: String, sourceRoot: URL, root: URL, sdk: String, others: [URL]) -> [String] {
         let isRecursive = word.hasSuffix("/**"), path = isRecursive ? String(word.dropLast(3)) : word
         // `$(SDKROOT)` si espande in "iphoneos".
         let folder = path.hasPrefix("iphoneos/") ? URL(fileURLWithPath: sdk).appendingPathComponent(String(path.dropFirst(9))) : url(path, from: sourceRoot)
-        guard !path.isEmpty, ProjectPaths.isDirectory(folder) else { return [] }
-        guard isRecursive, ProjectPaths.isInside(folder, root: root) else { return [folder.path] }
-        let inner = Set(FileTree.items(in: folder, root: root) { !ProjectLoader.isSkipped($0) }.map { $0.1.deletingLastPathComponent().path })
-        return [folder.path] + inner.subtracting([folder.path]).sorted()
+        guard !path.isEmpty else { return [] }
+        return ([(folder, root)] + others.compactMap { other in ProjectPaths.prepared(folder, root: root, overlay: other).map { ($0, other) } }).flatMap { (folder, root) -> [String] in
+            guard ProjectPaths.isDirectory(folder) else { return [] }
+            guard isRecursive, ProjectPaths.isInside(folder, root: root) else { return [folder.path] }
+            let inner = Set(FileTree.items(in: folder, root: root) { !ProjectLoader.isSkipped($0) }.map { $0.1.deletingLastPathComponent().path })
+            return [folder.path] + inner.subtracting([folder.path]).sorted()
+        }
     }
 
     /// Lascia passare le opzioni che cambiano il risultato della compilazione. Le altre scriverebbero file altrove, chiederebbero

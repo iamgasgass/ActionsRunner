@@ -36,6 +36,7 @@ final class FakeToolchain: @unchecked Sendable {
     /// Un sorgente C che non si compila, e gli header che risultano inclusi da tutti.
     var failSource: String?
     var nativeHeaders: [String] = []
+    var object = Data("oggetto".utf8)
     var native: [[String]] { lock.withLock { nativeRecorded } }
     var nativeFiles: [String] { native.compactMap { $0.value(after: "-c").map { ($0 as NSString).lastPathComponent } } }
     var calls: [[String]] { lock.withLock { recorded } }
@@ -75,7 +76,7 @@ final class FakeToolchain: @unchecked Sendable {
                     return 1
                 }
                 let output = args.value(after: "-o")!
-                try? Data("oggetto".utf8).write(to: URL(fileURLWithPath: output))
+                try? object.write(to: URL(fileURLWithPath: output))
                 if let rule = args.value(after: "-MF") {
                     let headers = nativeHeaders.map { $0.replacingOccurrences(of: " ", with: "\\ ") }.joined(separator: " \\\n  ")
                     try? Data("x.o: \(source.replacingOccurrences(of: " ", with: "\\ ")) \(headers)\n".utf8).write(to: URL(fileURLWithPath: rule))

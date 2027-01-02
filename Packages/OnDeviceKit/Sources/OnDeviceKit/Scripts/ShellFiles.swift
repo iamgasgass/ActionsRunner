@@ -21,6 +21,8 @@ final class ShellFiles {
     var pythonSteps: [String] = []
     /// `cargo` e `rustup`, quando lo script crea una libreria in Rust.
     var rust: RustCommands?
+    /// `clang`, `ar`, `libtool`… quando si lavora su una copia del progetto: leggono e scrivono i file dove sono davvero.
+    var compiler: CompilerCommands?
     /// I sistemi per cui cargo non ha compilato, e i file che ne sarebbero derivati.
     var skippedTargets = Set<String>(), skippedOutputs = Set<String>()
     private let fm = FileManager.default

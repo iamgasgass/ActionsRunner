@@ -163,9 +163,8 @@ public enum BuildFailure: MessageDescribing, Equatable {
             "\(files.count == 1 ? "Manca" : "Mancano") \(files.prefix(5).joined(separator: ", "))\(files.count > 5 ? ", …" : ""). Se li crea uno script del progetto, preparali su GitHub."
         case .linker(let detail): "Collegamento non riuscito: \(detail)"
         case .missingBinaries(let missing):
-            "\(missing.count == 1 ? "Manca" : "Mancano") \(missing.map(\.name).joined(separator: ", ")): \(missing.count == 1 ? "non è" : "non sono") nel progetto. "
-                + (missing.allSatisfy { $0.recipe != nil } ? "Si \(missing.count == 1 ? "crea" : "creano") una volta sola su GitHub, oppure si \(missing.count == 1 ? "importa" : "importano") da uno zip."
-                   : "\(missing.count == 1 ? "Importalo" : "Importali") da uno zip.")
+            "\(missing.count == 1 ? "Manca" : "Mancano") \(missing.prefix(8).map(\.name).joined(separator: ", "))\(missing.count > 8 ? " e altri \(missing.count - 8)" : ""): \(missing.count == 1 ? "non è" : "non sono") nel progetto. "
+                + "Si \(missing.count == 1 ? "prepara" : "preparano") una volta sola su GitHub (\"Prepara con GitHub\" nella schermata di compilazione) e poi \(missing.count == 1 ? "resta" : "restano") nell'app, oppure si \(missing.count == 1 ? "importa" : "importano") da uno zip."
         }
     }
 }
@@ -214,8 +213,9 @@ public struct ProjectBuilder: Sendable {
         let logs = work.appendingPathComponent("logs", isDirectory: true)
         try? FileManager.default.removeItem(at: logs)
         try buildRecipes(request, app: app, work: work, logs: logs)
-        // Gli script vengono per primi: possono creare i sorgenti.
         var request = request
+        request.project.made = try makeLibraries(request, app: app, work: work, logs: logs)
+        // Gli script vengono per primi: possono creare i sorgenti.
         let scripts = try ScriptRunner(request: request, work: work, report: report)
         let used = try ([app] + request.project.extensions(of: app).filter(\.canBeCompiledHere)).flatMap { try request.project.libraries(for: $0) + [$0] }.reduce(into: [ProjectTarget]()) { list, next in if !list.contains(where: { $0.name == next.name }) { list.append(next) } }
         scripts.skipFinalScripts(of: used.filter { $0.kind == .library })
@@ -247,12 +247,12 @@ public struct ProjectBuilder: Sendable {
 
     /// Crea i framework che il progetto ricava da codice Rust: quelli che mancano, e quelli creati qui da sorgenti che poi sono cambiati.
     private func buildRecipes(_ request: BuildRequest, app: ProjectTarget, work: URL, logs: URL) throws {
-        guard let store = request.binaries, RustRuntime.isAvailable else { return }
+        guard let store = request.binaries else { return }
         let project = request.project, used = try ([app] + project.extensions(of: app).filter(\.canBeCompiledHere)).flatMap { try project.libraries(for: $0) + [$0] }
         var seen = Set<String>()
         for binary in used.flatMap(\.binaries) where seen.insert(binary.name).inserted {
             let place = project.locate(binary, store: store), old = store.source(of: binary.name)
-            guard place == nil || old != nil && place == store.url(binary.name), let recipe = BinaryRecipe.find(for: binary.name, in: project.root), RecipeRunner.canRun(recipe) else { continue }
+            guard place == nil || old != nil && place == store.url(binary.name), let recipe = BinaryRecipe.find(for: binary, in: project.root), recipe.goal == nil, RecipeRunner.canRun(recipe) else { continue }
             let source = RecipeRunner.fingerprint(recipe, in: project.root), path = ProjectPaths.relative(binary.url, to: project.root), missing = binary
             guard place == nil || old != source else { continue }
             try Task.checkCancellation()
@@ -278,6 +278,40 @@ public struct ProjectBuilder: Sendable {
             }
             report(.log("\(missing.name) è pronto: resta per le prossime compilazioni."))
         }
+    }
+
+    /// Crea le librerie in C che il progetto ricava con `make`. Si fa a ogni compilazione, come con Xcode: se i sorgenti non sono cambiati non c'è niente da rifare.
+    /// Quella preparata su GitHub vale solo se qui non ci si riesce.
+    private func makeLibraries(_ request: BuildRequest, app: ProjectTarget, work: URL, logs: URL) throws -> [String: URL] {
+        let project = request.project, used = try ([app] + project.extensions(of: app).filter(\.canBeCompiledHere)).flatMap { try project.libraries(for: $0) + [$0] }
+        var made: [String: URL] = [:], wanted: [(binary: BinaryReference, recipe: BinaryRecipe, goal: String)] = [], seen = Set<String>()
+        for binary in used.flatMap(\.binaries) where seen.insert(ProjectPaths.canonical(binary.url)).inserted {
+            let place = project.locate(binary, store: request.binaries)
+            // Una libreria che fa parte del progetto è quella giusta, e così una importata a mano.
+            if let place, project.overlay.map({ ProjectPaths.isInside(place, root: $0) }) != true { continue }
+            if let recipe = BinaryRecipe.find(for: binary, in: project.root), let goal = recipe.goal { wanted.append((binary, recipe, goal)) } else if place == nil { return [:] }
+        }
+        guard !wanted.isEmpty else { return [:] }
+        let env = try layout.environment(platform: request.platform, sdkVersion: request.sdkVersion, minOS: DeploymentTarget.minimum, moduleCaches: folders.moduleCaches, compilerID: compilerID), tools = try ToolRunner(toolchain: toolchain, logs: logs)
+        let commands = CompilerCommands(env: env, clang: { tools.clang([$0], label: "make-c").first ?? ToolResult(exitCode: 1, log: "") }, link: { tools.link($0, label: "make-link") }, scratch: work.appendingPathComponent("make-tmp", isDirectory: true))
+        for (binary, recipe, goal) in wanted {
+            try Task.checkCancellation()
+            report(.log("Creo \(binary.name) con make…"))
+            BuildMarker.write(project: app.name, step: binary.name, in: folders)
+            let runner = RecipeRunner(root: project.root, work: work.appendingPathComponent("make/\(SourceDigest.compute(files: [], salt: [recipe.script]).prefix(12))", isDirectory: true), commands: commands, report: report)
+            do {
+                let url = try runner.make(recipe, goal: goal, prepared: [project.overlay].compactMap { $0 })
+                _ = try ResolvedBinary(url, platform: request.platform)
+                made[ProjectPaths.canonical(binary.url)] = url
+            } catch is CancellationError { throw CancellationError() } catch {
+                let reason = OnDeviceError.describe(error), hasOld = project.locate(binary, store: request.binaries) != nil
+                report(.warning("\(binary.name) non si è creata con make: \(reason)" + (hasOld ? "\nUso quella preparata su GitHub: se hai cambiato i suoi sorgenti, preparala di nuovo." : "")))
+                guard !hasOld else { continue }
+                request.prepared?.markScripts((request.prepared?.failedScripts ?? []).union([RecipeRunner.key(recipe, in: project.root), ScriptRunner.key(missing: ProjectPaths.relative(binary.url, to: project.root))]))
+                throw BuildFailure.missingBinaries([MissingBinary(name: binary.name, recipe: recipe)])
+            }
+        }
+        return made
     }
 
     /// Traduce in anticipo i moduli di sistema più usati, che altrimenti rallentano di minuti la prima compilazione.

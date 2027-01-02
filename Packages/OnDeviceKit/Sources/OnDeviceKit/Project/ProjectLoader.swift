@@ -49,6 +49,7 @@ public struct ProjectLoader: Sendable {
         project.workflow = workflow
         project.runner = BuildWorkflow.runner(in: root, parse: parseYAML)
         project.overlay = overlay
+        project.addLinkedLibraries()
         return project
     }
 

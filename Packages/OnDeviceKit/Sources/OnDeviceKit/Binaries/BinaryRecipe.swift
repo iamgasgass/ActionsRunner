@@ -9,10 +9,36 @@ public struct BinaryRecipe: Equatable, Sendable {
     public let usesRust: Bool
     /// Variabili con cui lo script produce solo ciò che serve all'iPhone.
     let environment: [String: String]
+    /// Il bersaglio da chiedere a `make`, quando a creare la libreria è il Makefile indicato in `script`.
+    var goal: String?
 
     public static let branch = "actionsrunner-frameworks"
     public static let artifact = "actionsrunner-frameworks"
     public static let workflowPath = ".github/workflows/actionsrunner-frameworks.yml"
+
+    /// Il Makefile con una regola apposta per questa libreria, oppure lo script che la crea.
+    static func find(for binary: BinaryReference, in root: URL) -> BinaryRecipe? {
+        make(for: [binary.url] + binary.alternatives, in: root) ?? find(for: binary.name, in: root)
+    }
+
+    private static func make(for places: [URL], in root: URL) -> BinaryRecipe? {
+        let top = ProjectPaths.canonical(root)
+        for place in places where place.pathExtension == "a" && ProjectPaths.canonical(place).hasPrefix(top + "/") {
+            // La cartella della libreria di solito non c'è ancora: si guarda in quelle che la contengono.
+            var folder = place.deletingLastPathComponent()
+            while (ProjectPaths.canonical(folder) + "/").hasPrefix(top + "/") {
+                if let name = MakeTool.fileNames.first(where: { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }) {
+                    let nowhere = root.appendingPathComponent(".nessuna")
+                    let files = ShellFiles(root: root, shadow: nowhere, writable: [], temporary: nowhere)
+                    if let goal = MakeTool.goal(for: place, in: folder, files: files, environment: RecipeRunner.environment) {
+                        return BinaryRecipe(script: ProjectPaths.relative(folder.appendingPathComponent(name), to: root), usesRust: false, environment: [:], goal: goal)
+                    }
+                }
+                folder.deleteLastPathComponent()
+            }
+        }
+        return nil
+    }
 
     static func find(for name: String, in root: URL) -> BinaryRecipe? {
         guard isPlain(name) else { return nil }

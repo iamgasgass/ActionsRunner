@@ -3,6 +3,12 @@ import Foundation
 /// Un framework o una libreria già compilata, come la indica il progetto.
 struct BinaryReference: Equatable, Sendable {
     let url: URL
+    /// Come la chiamano le impostazioni del linker (`motore` per `-lmotore`), quando arriva da lì.
+    var linkedAs: String?
+    /// Gli altri posti in cui il linker la cercherebbe.
+    var alternatives: [URL] = []
+    /// Da collegare tutta, anche ciò che nessuno usa.
+    var isWhole = false
     var name: String { url.lastPathComponent }
 }
 

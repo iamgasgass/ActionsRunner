@@ -36,7 +36,7 @@ import Testing
     ]
 
     /// Un Mach-O arm64 minimo: 6 = libreria dinamica, 2 = eseguibile.
-    private static func machO(_ type: UInt32) -> Data {
+    static func machO(_ type: UInt32) -> Data {
         [0xFEED_FACF, 0x0100_000C, 0, type, 0, 0, 0, 0].reduce(into: Data()) { data, value in withUnsafeBytes(of: UInt32(value).littleEndian) { data.append(contentsOf: $0) } }
     }
     private static func plist(_ values: [String: Any]) throws -> Data { try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0) }

@@ -44,7 +44,8 @@ enum Collector {
     # 1. I file indicati dal progetto. Se non sono al loro posto si cercano per nome, come fa ActionsRunner.
     missing = []
     for path in filter(inside, request["files"]):
-        source = os.path.join(root, path)
+        places = [path] + [other for other in request.get("alternatives", {}).get(path, []) if inside(other)]
+        source = next((p for p in (os.path.join(root, place) for place in places) if os.path.exists(p)), os.path.join(root, path))
         if not os.path.exists(source):
             name = os.path.basename(path)
             extension = os.path.splitext(name)[1]
@@ -54,6 +55,15 @@ enum Collector {
             print("file:", path)
         else:
             missing.append(path)
+
+    # Gli header delle librerie appena raccolte.
+    for folder in filter(inside, request.get("headers", [])):
+        for path, _, files in os.walk(os.path.join(root, folder)):
+            for name in files:
+                if os.path.splitext(name)[1] in (".h", ".hpp", ".hh", ".hxx", ".inc", ".modulemap", ".apinotes"):
+                    source = os.path.join(path, name)
+                    copy(source, os.path.join(out, "files", os.path.relpath(source, root)))
+        print("header:", folder)
 
     for path in filter(inside, request["optional"]):
         if os.path.isfile(os.path.join(root, path)):

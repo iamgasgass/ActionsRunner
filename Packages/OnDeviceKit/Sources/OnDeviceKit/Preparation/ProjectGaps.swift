@@ -65,6 +65,10 @@ public struct PreparationRequest: Codable, Equatable, Sendable {
     var folders: [String]
     /// File utili ma non indispensabili, come una configurazione con dati privati.
     var optional: [String]
+    /// Gli altri posti in cui si può trovare un file di `files`.
+    var alternatives: [String: [String]]?
+    /// Cartelle di header creati insieme alle librerie.
+    var headers: [String]?
     /// I moduli che sul dispositivo si collegano nell'app, mentre con Xcode possono essere framework separati.
     var modules: [String]
     var companions: [String]
@@ -126,9 +130,9 @@ extension AppProject {
     /// I framework che si creano qui e che con questi sorgenti non sono riusciti. Il motivo può essere passeggero, o risolto da una versione nuova
     /// dell'app: non impediscono di riprovare.
     private func failedRecipes(_ parts: [(target: ProjectTarget, modules: [ProjectTarget])], binaries: BinaryStore?, failed: Set<String>) -> [String] {
-        guard RustRuntime.isAvailable, failed.contains(where: { $0.hasPrefix(RecipeRunner.keyPrefix) }) else { return [] }
+        guard failed.contains(where: { $0.hasPrefix(RecipeRunner.keyPrefix) }) else { return [] }
         return parts.flatMap(\.modules).flatMap(\.binaries).filter { binary in
-            guard locate(binary, store: binaries) == nil, let recipe = BinaryRecipe.find(for: binary.name, in: root), RecipeRunner.canRun(recipe) else { return false }
+            guard locate(binary, store: binaries) == nil, let recipe = BinaryRecipe.find(for: binary, in: root), RecipeRunner.canRun(recipe) else { return false }
             return failed.contains(RecipeRunner.key(recipe, in: root))
         }.map(\.name)
     }
@@ -138,7 +142,7 @@ extension AppProject {
         let libraries = modules.flatMap(\.binaries).filter { binary in
             guard locate(binary, store: binaries) == nil else { return false }
             // Ciò che si crea qui non manca.
-            return !(canCreate && RustRuntime.isAvailable && RecipeRunner.canRun(BinaryRecipe.find(for: binary.name, in: root)))
+            return !(canCreate && RecipeRunner.canRun(BinaryRecipe.find(for: binary, in: root)))
         }.map(\.url)
         return (libraries + modules.flatMap(\.missing)).map { ProjectPaths.relative($0, to: root) }.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
@@ -239,6 +243,8 @@ extension AppProject {
             target: target.name, product: target.productName, platform: platform.sdkName, files: missingFiles(parts, binaries: binaries, canCreate: false),
             folders: Set(modules.flatMap(\.folders).map { ProjectPaths.canonical($0) == ProjectPaths.canonical(root) ? "" : ProjectPaths.relative($0, to: root) }).sorted(),
             optional: Set(modules.flatMap(\.missingConfigurations).map { ProjectPaths.relative($0, to: root) }).sorted(),
+            alternatives: Dictionary(modules.flatMap(\.binaries).filter { !$0.alternatives.isEmpty }.map { (ProjectPaths.relative($0.url, to: root), $0.alternatives.map { ProjectPaths.relative($0, to: root) }) }, uniquingKeysWith: { first, _ in first }),
+            headers: Set(modules.flatMap(missingHeaderFolders)).sorted(),
             modules: Set(modules.filter { $0.kind == .library }.map(\.productName)).sorted(), companions: companions(of: target),
             app: describe(parts[0]), extensions: Dictionary(parts.dropFirst().map { ($0.target.wrapperName, describe($0)) }, uniquingKeysWith: { first, _ in first }))
     }

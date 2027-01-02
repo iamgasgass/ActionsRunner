@@ -9,6 +9,8 @@ struct BuildJob {
         var catalogs: [AssetCatalog] = []
         var generated: [URL] = []
         var binaries: [ResolvedBinary] = []
+        /// Le cartelle in cui cercare header e moduli, secondo le impostazioni.
+        var paths: [String] = []
         var linker = LinkerOptions()
         var clang = ClangOptions()
     }
@@ -82,8 +84,17 @@ struct BuildJob {
             // le estensioni nelle annotazioni di disponibilità: il collegamento la usa comunque.
             if isExtension, target.name == app.name, Self.sources(of: target, contain: "ApplicationExtension\\b") { module.options.flags.append("-application-extension") }
             if target.files.dataModels.contains(where: { !ResourceCompiler.supports($0) }), let prepared = request.prepared, reference?.part.resources == current.resources { module.generated = prepared.derivedSources(for: target) }
-            module.binaries = try target.binaries.compactMap { request.project.locate($0, store: request.binaries) }.map { try ResolvedBinary($0, platform: request.platform) }
+            module.binaries = try target.binaries.compactMap { reference in
+                guard let url = request.project.locate(reference, store: request.binaries) else { return nil }
+                var binary = try ResolvedBinary(url, platform: request.platform)
+                if reference.isWhole { binary.linkArguments = ["-force_load", binary.binary.path] }
+                return binary
+            }
             module.linker = LinkerOptions(target.settings.words("OTHER_LDFLAGS"))
+            // Quelle del progetto sono già tra i suoi framework.
+            let own = Set(target.binaries.compactMap(\.linkedAs))
+            module.linker.libraries.removeAll(where: own.contains)
+            for list in [\LinkerOptions.frameworks, \.weakFrameworks] { module.linker[keyPath: list].removeAll { own.contains("\($0).framework") } }
             if !module.linker.ignored.isEmpty { warn("\(target.name): opzioni del linker ignorate: \(module.linker.ignored.joined(separator: " ")).") }
             modules.append(module)
         }
@@ -93,9 +104,14 @@ struct BuildJob {
         if env.minOS.compare(wanted, options: .numeric) == .orderedDescending, env.minOS != wanted + ".0" {
             warn("Il progetto supporta iOS \(wanted), ma sul dispositivo la versione minima è iOS \(env.minOS).")
         }
+        let others = [project.scripted, project.overlay].compactMap { $0 }
+        for index in modules.indices {
+            let module = modules[index]
+            modules[index].paths = ClangOptions.searchPaths(settings: module.target.settings, sourceRoot: module.sourceRoot, root: project.root, sdk: env.sdk, others: others)
+        }
         for index in modules.indices where !modules[index].target.files.native.isEmpty {
             let module = modules[index], name = module.target.name
-            modules[index].clang = ClangOptions(settings: module.target.settings, configuration: request.configuration, sourceRoot: module.sourceRoot, root: project.root, sdk: env.sdk,
+            modules[index].clang = ClangOptions(settings: module.target.settings, configuration: request.configuration, sourceRoot: module.sourceRoot, root: project.root, sdk: env.sdk, others: others,
                                                 warn: { warn("\(name): \($0)") })
             modules[index].clang.perFile = module.target.files.flags
         }
@@ -321,7 +337,7 @@ struct BuildJob {
             let search = try headers.searchArguments(for: module.target, generated: needsInterface ? interface : nil)
             if !module.target.files.swift.isEmpty {
                 let seesHeaders = headers.areVisible(to: module.options)
-                var clangFlags = seesHeaders ? search.flatMap { ["-Xcc", $0] } : []
+                var clangFlags = (seesHeaders ? search : []).flatMap { ["-Xcc", $0] } + module.paths.flatMap { ["-Xcc", $0] }
                 if isLibrary, headers.hasUnderlyingModule(module.target) { clangFlags.append("-import-underlying-module") }
                 let print = try compileSwift(module, isLibrary: isLibrary, importPaths: &importPaths, clangFlags: binaryFlags + packages.appClangFlags + packages.appMacroFlags + clangFlags,
                                            interface: needsInterface ? interface : nil, salts: salts + (seesHeaders ? [headerDigest] : []))

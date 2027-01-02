@@ -174,6 +174,11 @@ public struct BuildWorkflow: Equatable, Sendable {
             ]))
         }
         for recipe in recipes {
+            if let goal = recipe.goal, !goal.hasPrefix("/") {
+                let folder = (recipe.script as NSString).deletingLastPathComponent
+                steps.append(step("Esegui make \(goal)", ["make -C \(quoted("./" + folder)) \(quoted(goal))"]))
+                continue
+            }
             let variables = recipe.environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value) " }.joined()
             steps.append(step("Esegui \(recipe.script)", ["\(variables)bash \(quoted("./" + recipe.script))"]))
         }

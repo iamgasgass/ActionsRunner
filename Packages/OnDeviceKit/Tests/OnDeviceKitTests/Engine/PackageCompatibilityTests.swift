@@ -209,6 +209,17 @@ private final class RemotePackages: PackageSource, @unchecked Sendable {
         }
     }
 
+    /// Scrive in `ONDEVICE_REAL_PREPARE` ciò che l'app aggiungerebbe al progetto per prepararlo su GitHub.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_REAL_PREPARE"] != nil)) func writesThePreparationOfARealProject() throws {
+        let environment = ProcessInfo.processInfo.environment, out = URL(fileURLWithPath: environment["ONDEVICE_REAL_PREPARE"]!)
+        let project = try ProjectLoader(root: URL(fileURLWithPath: environment["ONDEVICE_REAL"]!)) { try TempProject.parse($0) }.load(configuration: "Release")
+        for file in try project.preparationFiles(for: environment["ONDEVICE_REAL_TARGET"] ?? "App", binaries: nil) {
+            let url = out.appendingPathComponent(file.path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try file.text.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
     /// Un progetto vero con i suoi pacchetti, scaricati da Internet; il compilatore è finto. `ONDEVICE_REAL`: cartella, `ONDEVICE_REAL_TARGET`: app.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_REAL"] != nil)) func plansARealProject() async throws {
         let environment = ProcessInfo.processInfo.environment, temp = try TempProject(), fm = FileManager.default
