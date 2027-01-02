@@ -103,6 +103,11 @@ enum Tool {
         if Tool.path("llvm-objdump") != nil { #expect(try Tool.run("llvm-objdump", ["--macho", "--dylibs-used", output]).output.contains("/usr/lib/libc++.1.dylib")) }
     }
 
+    /// Sul Mac e sull'iPhone esistono, ma sono private: le porta il progetto.
+    @Test(arguments: ["ffi", "pcre2-8", "crypto", "ssl", "pcap", "glib-2.0"]) func privateSystemLibrariesBelongToTheProject(_ name: String) { #expect(!SystemLibraries.isKnown(name)) }
+
+    @Test(arguments: ["z", "c++", "sqlite3.0", "resolv.9", "iconv", "xml2", "System"]) func publicSystemLibrariesAreKnown(_ name: String) { #expect(SystemLibraries.isKnown(name)) }
+
     @Test func recognizesDynamicAndUniversalFiles() throws {
         func little(_ values: [UInt32]) -> Data { values.reduce(into: Data()) { data, value in withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } } }
         func big(_ values: [UInt32]) -> Data { values.reduce(into: Data()) { data, value in withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) } } }

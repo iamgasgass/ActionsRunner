@@ -54,17 +54,14 @@ struct SystemLibraries: Sendable {
 
     /// Le altre che si possono collegare in un'app per iOS.
     private static let others: Set<String> = ["System", "c", "m", "dl", "pthread", "info", "proc", "dbm", "poll", "rpcsvc", "util", "gcc_s", "compression", "archive", "icucore", "ate", "AppleArchive", "exslt", "xslt", "tidy",
-                                              "lzma", "curses", "form", "panel", "edit", "readline", "bsm", "sandbox", "network", "cache", "dispatch", "xpc", "notify", "Block", "unwind", "sysdiagnose", "MobileGestalt"]
+                                              "lzma", "curses", "form", "panel", "edit", "readline", "bsm", "sandbox", "network", "cache", "dispatch", "xpc", "notify", "Block", "unwind", "sysdiagnose", "MobileGestalt",
+                                              "extension", "ipsec", "langid", "mecabra", "termcap", "mx", "stdc++"]
 
-    /// Vero per `z`, `sqlite3.0`, `c++.1`… e per tutto ciò che questo iPhone ha in `/usr/lib`.
+    /// Vero per `z`, `sqlite3.0`, `c++.1`… Non basta che questo iPhone l'abbia in `/usr/lib`: lì ci sono anche librerie private
+    /// (`ffi`, `pcre2-8`) che Xcode non collega, e un progetto che le nomina porta la sua.
     static func isKnown(_ name: String) -> Bool {
         let plain = name.range(of: #"(\.[0-9]+)+$"#, options: .regularExpression).map { String(name[..<$0.lowerBound]) } ?? name
-        if versions[name] != nil || versions[plain] != nil || others.contains(plain) || name.hasPrefix("system_") || name.hasPrefix("clang_rt") { return true }
-        #if canImport(Darwin)
-        return isPlain(name) && dlopen("/usr/lib/lib\(name).dylib", RTLD_LAZY) != nil
-        #else
-        return false
-        #endif
+        return versions[name] != nil || versions[plain] != nil || others.contains(plain) || name.hasPrefix("system_") || name.hasPrefix("clang_rt")
     }
 
     static func library(_ name: String) -> Library {
