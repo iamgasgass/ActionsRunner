@@ -237,6 +237,11 @@ l'identificativo completo dell'app, non con uno generico (`PREFISSO.*`).
 Progetti `.xcodeproj` (anche nel formato `project.xcproj` di Xcode 27) e XcodeGen, app di Swift Playgrounds e cartelle con un file `@main`, con framework
 interni e pacchetti Swift, locali o su GitHub, GitLab e Bitbucket (versione, branch o commit completo).
 
+Si compilano insieme all'app anche i progetti inseriti nel suo, quelli dello stesso `.xcworkspace` e le librerie di
+**CocoaPods**. Se la cartella `Pods` non è nel repository la crea `pod install`, che gira solo su un Mac: l'app lo
+segnala e si prepara una volta [su GitHub](#app-complete-la-preparazione-su-github). I nomi dei file si cercano come sul Mac, senza distinguere
+maiuscole e minuscole.
+
 Del workflow del progetto l'app legge il comando `xcodebuild`, anche dentro script e Makefile: le impostazioni scritte
 lì (per esempio `SWIFT_ACTIVE_COMPILATION_CONDITIONS=…`) valgono anche sull'iPhone. Quelle che dipendono da
 qualcosa che si conosce solo durante l'esecuzione su GitHub si saltano.
