@@ -100,6 +100,14 @@ final class NibBuilder {
         return .object(NibObject("NSLocalizableString", [("NS.bytes", .data(Data(text.utf8))), ("NSKey", string("\(id).\(property)")), ("NSDev", string(text))]))
     }
 
+    /// La posizione di una vista. Xcode 8 la scriveva anche come distanza dai bordi (`frameInset`), con le misure accanto.
+    static func frame(_ element: Element) throws -> [Double]? {
+        if let frame = element.child("frame") { return try rect(frame) }
+        guard let inset = element.child("frameInset") else { return nil }
+        guard let width = inset.number("width"), let height = inset.number("height") else { throw InterfaceUnsupported(detail: "la posizione di \(element.name) come distanza dai bordi") }
+        return [inset.number("minX") ?? 0, inset.number("minY") ?? 0, width, height]
+    }
+
     static func rect(_ element: Element) throws -> [Double] {
         try ["x", "y", "width", "height"].map { key in
             guard let number = element.number(key) else { throw InterfaceUnsupported(detail: "la misura \(key) di \(element.name)") }

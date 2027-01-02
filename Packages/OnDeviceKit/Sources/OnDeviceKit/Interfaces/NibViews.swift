@@ -110,7 +110,7 @@ extension NibBuilder {
 
     private func base(_ element: Element, _ object: NibObject) throws {
         // Senza una misura Interface Builder ne mette una enorme, che i vincoli poi cambiano.
-        let frame = try element.child("frame").map(Self.rect) ?? [0, 0, 1000, 1000]
+        let frame = try Self.frame(element) ?? [0, 0, 1000, 1000]
         object["UIBounds"] = .doubles([0, 0, frame[2], frame[3]])
         object["UICenter"] = .doubles([frame[0] + frame[2] / 2, frame[1] + frame[3] / 2])
         if let children = element.first("subviews")?.children, !children.isEmpty {

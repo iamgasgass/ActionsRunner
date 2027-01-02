@@ -28,7 +28,7 @@ extension SwiftModuleOptions {
         if settings.isTrue("SWIFT_ENABLE_BARE_SLASH_REGEX"), languageMode < 6 { flags.append("-enable-bare-slash-regex") }
 
         if let header = settings["SWIFT_OBJC_BRIDGING_HEADER"], !header.isEmpty {
-            let url = header.hasPrefix("/") ? URL(fileURLWithPath: header) : sourceRoot.appendingPathComponent(header)
+            let url = ProjectPaths.onDisk(ClangOptions.url(header, from: sourceRoot), root: root)
             if ProjectPaths.isInside(url, root: root), FileManager.default.fileExists(atPath: url.path) {
                 bridgingHeader = url.standardizedFileURL.path
             } else { warn("Il bridging header \(header) non esiste.") }

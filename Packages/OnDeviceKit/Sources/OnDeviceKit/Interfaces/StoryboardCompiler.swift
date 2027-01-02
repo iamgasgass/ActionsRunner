@@ -341,7 +341,7 @@ final class StoryboardCompiler {
 
     /// Le barre dei contenitori: conta solo l'altezza a cui stanno.
     private static func place(_ bar: NibObject, _ element: Element, isWide: Bool) throws {
-        let frame = try element.child("frame").map(NibBuilder.rect) ?? [0, 0, 0, 0], width = isWide ? frame[2] : 0
+        let frame = try NibBuilder.frame(element) ?? [0, 0, 0, 0], width = isWide ? frame[2] : 0
         bar["UIBounds"] = .doubles([0, 0, width, 54])
         bar["UICenter"] = .doubles([isWide ? frame[0] + width / 2 : 0, frame[1] + 27])
     }

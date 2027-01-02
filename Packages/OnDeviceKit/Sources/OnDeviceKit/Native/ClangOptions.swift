@@ -70,7 +70,7 @@ extension ClangOptions {
         if settings.isTrue("GCC_CHAR_IS_UNSIGNED_CHAR") { common.append("-funsigned-char") }
         if settings.isTrue("GCC_WARN_INHIBIT_ALL_WARNINGS") { common.append("-w") }
         if let prefix = settings["GCC_PREFIX_HEADER"], !prefix.isEmpty {
-            let url = Self.url(prefix, from: sourceRoot)
+            let url = ProjectPaths.onDisk(Self.url(prefix, from: sourceRoot), root: root)
             if FileManager.default.fileExists(atPath: url.path) { common += ["-include", url.path] } else { warn("L'header di prefisso \(prefix) non esiste.") }
         }
 
@@ -119,7 +119,7 @@ extension ClangOptions {
     static func folders(_ word: String, sourceRoot: URL, root: URL, sdk: String, others: [URL]) -> [String] {
         let isRecursive = word.hasSuffix("/**"), path = isRecursive ? String(word.dropLast(3)) : word
         // `$(SDKROOT)` si espande in "iphoneos".
-        let folder = path.hasPrefix("iphoneos/") ? URL(fileURLWithPath: sdk).appendingPathComponent(String(path.dropFirst(9))) : url(path, from: sourceRoot)
+        let folder = path.hasPrefix("iphoneos/") ? URL(fileURLWithPath: sdk).appendingPathComponent(String(path.dropFirst(9))) : ProjectPaths.onDisk(url(path, from: sourceRoot), root: root)
         guard !path.isEmpty else { return [] }
         return ([(folder, root)] + others.compactMap { other in ProjectPaths.prepared(folder, root: root, overlay: other).map { ($0, other) } }).flatMap { (folder, root) -> [String] in
             guard ProjectPaths.isDirectory(folder) else { return [] }

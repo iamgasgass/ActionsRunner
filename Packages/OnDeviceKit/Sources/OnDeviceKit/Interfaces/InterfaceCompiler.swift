@@ -13,7 +13,8 @@ struct InterfaceCompiler {
         let type = document.root["type"] ?? ""
         guard type.contains("CocoaTouch"), document.root["targetRuntime"] ?? "iOS.CocoaTouch" == "iOS.CocoaTouch" || document.root["targetRuntime"] == "iOS.CocoaTouch.iPad" else { throw InterfaceUnsupported(detail: "un'interfaccia che non è per iOS") }
         document.root.ignore("version", "toolsVersion", "propertyAccessControl", "useAutolayout", "useTraitCollections", "useSafeAreas", "colorMatched", "launchScreen", "customObjectInstantitationMethod", "systemVersion", "variant", "synchronizeWithiPhone")
-        for name in ["device", "dependencies", "resources", "customFonts", "designables", "classes", "inferredMetricsTieBreakers", "simulatedMetricsContainer", "customization"] { document.root.children.filter { $0.name == name }.forEach { $0.ignoreAll() } }
+        for name in ["device", "dependencies", "resources", "customFonts", "designables", "classes", "inferredMetricsTieBreakers", "simulatedMetricsContainer", "customization", "accessibilityOverrides"] { document.root.children.filter { $0.name == name }.forEach { $0.ignoreAll() } }
+        document.root.ignoreDesign()
     }
 
     static func gesture(_ element: Element, _ builder: NibBuilder) throws -> NibObject {

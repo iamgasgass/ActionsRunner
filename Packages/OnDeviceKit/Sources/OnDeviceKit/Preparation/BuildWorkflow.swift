@@ -290,11 +290,17 @@ public struct BuildWorkflow: Equatable, Sendable {
         case .xcodeProject(let path): file = path
         case .files: break
         }
-        if let file {
+        var container = file.map { "-project \(quoted($0))" }
+        if let path = file, case let folder = (path as NSString).deletingLastPathComponent, FileManager.default.fileExists(atPath: project.root.appendingPathComponent(folder).appendingPathComponent("Podfile").path) {
+            steps.append(step("Installa le librerie di CocoaPods", ["command -v pod > /dev/null || brew install cocoapods", "cd \(quoted("./" + folder))", "pod install"]))
+            let workspace = (path as NSString).deletingPathExtension + ".xcworkspace"
+            container = "-workspace \(quoted(workspace))"
+        }
+        if file != nil, let container {
             var build = step("Compila l'app", [
-                "scheme=$(xcodebuild -project \(quoted(file)) -list -json | python3 -I -c 'import json, sys",
-                "names = json.load(sys.stdin)[\"project\"][\"schemes\"]", "print(sys.argv[1] if sys.argv[1] in names else names[0])' \(quoted(target)))",
-                "xcodebuild build -project \(quoted(file)) -scheme \"$scheme\" -configuration Release -sdk iphoneos -destination generic/platform=iOS \\",
+                "scheme=$(xcodebuild \(container) -list -json | python3 -I -c 'import json, sys",
+                "names = next(iter(json.load(sys.stdin).values()))[\"schemes\"]", "print(sys.argv[1] if sys.argv[1] in names else names[0])' \(quoted(target)))",
+                "xcodebuild build \(container) -scheme \"$scheme\" -configuration Release -sdk iphoneos -destination generic/platform=iOS \\",
                 "  -derivedDataPath \"$RUNNER_TEMP/DerivedData\" -skipMacroValidation -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO",
             ]).dictionary!
             build["continue-on-error"] = .bool(true)

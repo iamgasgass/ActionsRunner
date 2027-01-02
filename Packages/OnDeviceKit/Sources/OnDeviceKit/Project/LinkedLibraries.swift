@@ -8,13 +8,14 @@ import Foundation
 extension AppProject {
     mutating func addLinkedLibraries() {
         let produced = Set(targets.filter { $0.kind == .library }.flatMap { [$0.name, $0.productName, $0.moduleName] })
+        let pods = podFrameworks()
         for index in targets.indices {
-            let found = linkedLibraries(of: targets[index], produced: produced).filter { new in !targets[index].binaries.contains { ProjectPaths.canonical($0.url) == ProjectPaths.canonical(new.url) } }
+            let found = linkedLibraries(of: targets[index], produced: produced, podFrameworks: pods).filter { new in !targets[index].binaries.contains { ProjectPaths.canonical($0.url) == ProjectPaths.canonical(new.url) } }
             targets[index].binaries += found
         }
     }
 
-    private func linkedLibraries(of target: ProjectTarget, produced: Set<String>) -> [BinaryReference] {
+    private func linkedLibraries(of target: ProjectTarget, produced: Set<String>, podFrameworks: [(String, URL)]) -> [BinaryReference] {
         let options = LinkerOptions(target.settings.words("OTHER_LDFLAGS")), base = target.settings["SRCROOT"].map { URL(fileURLWithPath: $0) } ?? root
         var result: [BinaryReference] = []
         func exists(_ url: URL) -> Bool {
@@ -31,12 +32,33 @@ extension AppProject {
         for name in options.libraries { add(name, files: ["lib\(name).a", "lib\(name).dylib"], in: folders, isOwn: !SystemLibraries.isKnown(name) && !produced.contains(name) && !name.hasPrefix("swift")) }
         let frameworks = self.folders("FRAMEWORK_SEARCH_PATHS", of: target, base: base)
         for name in options.frameworks + options.weakFrameworks { add("\(name).framework", files: ["\(name).framework"], in: frameworks, isOwn: false) }
+        // I framework già pronti di CocoaPods: lì uno script li estrae dagli `.xcframework`, che si possono usare come sono.
+        for (name, url) in podFrameworks where !result.contains(where: { $0.linkedAs == "\(name).framework" || $0.linkedAs == name }) {
+            if options.frameworks.contains(name) || options.weakFrameworks.contains(name) { result.append(BinaryReference(url: url, linkedAs: "\(name).framework")) }
+            else if options.libraries.contains(name) { result.removeAll { $0.linkedAs == name }; result.append(BinaryReference(url: url, linkedAs: name)) }
+        }
         for file in options.files {
             let url = ClangOptions.url(file.path, from: base)
             guard ProjectPaths.canonical(url).hasPrefix(ProjectPaths.canonical(root) + "/") else { continue }
             result.append(BinaryReference(url: url, linkedAs: file.path, isWhole: file.isWhole))
         }
         return result
+    }
+
+    /// Gli `.xcframework` in `Pods`, con il nome del framework o della libreria che contengono.
+    private func podFrameworks() -> [(String, URL)] {
+        guard case .xcodeProject(let path) = source else { return [] }
+        let folder = root.appendingPathComponent(path).deletingLastPathComponent().appendingPathComponent("Pods")
+        let places = [(folder, root)] + (overlay.flatMap { other in ProjectPaths.prepared(folder, root: root, overlay: other).map { [($0, other)] } } ?? [])
+        guard let (real, base) = places.first(where: { ProjectPaths.isDirectory($0.0) }) else { return [] }
+        return FileTree.items(in: real, root: base).filter { $0.1.pathExtension == "xcframework" }.flatMap { _, url -> [(String, URL)] in
+            let slices = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+            let names = Set(slices.flatMap { (try? FileManager.default.contentsOfDirectory(atPath: $0.path)) ?? [] }.compactMap { name -> String? in
+                let file = name as NSString
+                return file.pathExtension == "framework" ? file.deletingPathExtension : file.pathExtension == "a" && file.hasPrefix("lib") ? String(file.deletingPathExtension.dropFirst(3)) : nil
+            })
+            return names.sorted().map { ($0, url) }
+        }
     }
 
     /// Le cartelle del progetto elencate in un'impostazione, anche se non esistono ancora. `cartella/**` comprende quelle che contiene.

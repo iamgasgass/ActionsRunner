@@ -136,8 +136,8 @@ struct BuildSettings: Sendable {
 
     /// Legge un `.xcconfig` seguendo gli `#include` senza uscire da `root`.
     static func xcconfig(at url: URL, root: URL, overlay: URL? = nil, depth: Int = 0) -> [String: String] {
-        guard depth < 8, ProjectPaths.isInside(url, root: root) else { return [:] }
-        let url = FileManager.default.fileExists(atPath: url.path) ? url : ProjectPaths.prepared(url, root: root, overlay: overlay) ?? url
+        guard depth < 8, ProjectPaths.isInside(url, root: root) || overlay.map({ ProjectPaths.isInside(url, root: $0) }) == true else { return [:] }
+        let own = ProjectPaths.onDisk(url, root: root), url = FileManager.default.fileExists(atPath: own.path) ? own : ProjectPaths.prepared(url, root: root, overlay: overlay) ?? url
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
         var result: [String: String] = [:]
         for raw in text.split(whereSeparator: \.isNewline) {
@@ -193,6 +193,21 @@ enum ProjectPaths {
         guard let overlay, canonical(url).hasPrefix(canonical(root) + "/") else { return nil }
         let other = overlay.appendingPathComponent(relative(url, to: root))
         return isInside(other, root: overlay) && FileManager.default.fileExists(atPath: other.path) ? other : nil
+    }
+
+    /// Il percorso come è scritto sul disco. Il Mac non distingue maiuscole e minuscole, l'iPhone sì: un progetto può indicare
+    /// `Pods/Rete.swift` e avere `pods/rete.swift`, o i file divisi fra le due cartelle. Se non c'è, resta com'è.
+    static func onDisk(_ url: URL, root: URL) -> URL {
+        let url = url.standardizedFileURL
+        guard !FileManager.default.fileExists(atPath: url.path), canonical(url).hasPrefix(canonical(root) + "/") else { return url }
+        func find(_ folder: URL, _ parts: ArraySlice<Substring>) -> URL? {
+            guard let part = parts.first else { return folder }
+            let exact = folder.appendingPathComponent(String(part)), rest = parts.dropFirst()
+            if FileManager.default.fileExists(atPath: exact.path), let found = find(exact, rest) { return found }
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return nil }
+            return names.sorted().lazy.filter { $0 != part && $0.compare(part, options: .caseInsensitive) == .orderedSame }.compactMap { find(folder.appendingPathComponent($0), rest) }.first
+        }
+        return find(root, relative(url, to: root).split(separator: "/")[...])?.standardizedFileURL ?? url
     }
 
     /// Percorso relativo a `root`, per i messaggi.

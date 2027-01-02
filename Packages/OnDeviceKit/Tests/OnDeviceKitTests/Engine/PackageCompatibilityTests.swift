@@ -252,3 +252,11 @@ private final class RemotePackages: PackageSource, @unchecked Sendable {
         _ = try result.get()
     }
 }
+
+/// `ONDEVICE_NIBS`: cartella di progetti; dice quali storyboard e `.xib` non si traducono e perché.
+@Suite struct InterfaceCompatibilityTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ONDEVICE_NIBS"] != nil)) func explainsInterfaces() throws {
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ONDEVICE_NIBS"]!)
+        for (path, url) in FileTree.items(in: root, root: root) where InterfaceFiles.extensions.contains(url.pathExtension.lowercased()) { print("NIB \(path): \(InterfaceFiles.problem(url) ?? "ok")") }
+    }
+}

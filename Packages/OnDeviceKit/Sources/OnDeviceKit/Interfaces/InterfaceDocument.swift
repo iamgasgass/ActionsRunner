@@ -27,6 +27,15 @@ struct InterfaceDocument {
         /// Un elemento che si può lasciare indietro con tutto il suo contenuto.
         func ignoreAll() { isUsed = true; used.formUnion(attributes.keys); children.forEach { $0.ignoreAll() } }
 
+        /// La posizione sul foglio di Interface Builder, le barre e le misure con cui disegna le schermate, e gli elenchi vuoti di Xcode 7.
+        func ignoreDesign() {
+            for item in children {
+                let isDesign = item.attributes["key"].map { ["canvasLocation", "customSize"].contains($0) || $0.hasPrefix("simulated") && $0.hasSuffix("Metrics") }
+                    ?? (item.name == "animations" && item.children.isEmpty || item.name == "nil" && item.attributes["name"] == "viewControllers")
+                if isDesign { item.ignoreAll() } else { item.ignoreDesign() }
+            }
+        }
+
         func all(_ name: String) -> [Element] { let found = children.filter { $0.name == name }; for item in found { item.isUsed = true }; return found }
         func first(_ name: String) -> Element? { let found = children.first { $0.name == name }; found?.isUsed = true; return found }
         /// Il figlio con `key="…"`, di qualunque tipo.

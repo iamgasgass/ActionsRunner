@@ -26,7 +26,7 @@ extension NibBuilder {
             try paint(element, "thumbTintColor", object, "UISwitchThumbTintColor")
             if let title = element["title"], !title.isEmpty { object["UISwitchTitle"] = localized(title, element, "title") }
             // Ha una dimensione sua: la cornice si rimette dopo averlo creato.
-            if let frame = element.child("frame") { set(object, "frame", value(rect: try Self.rect(frame))) }
+            if let frame = try Self.frame(element) { set(object, "frame", value(rect: frame)) }
         case "slider":
             if let value = element.number("value"), value != 0 { object["UIValue"] = .float(Float(value)) }
             if let value = element.number("minValue"), value != 0 { object["UIMinValue"] = .float(Float(value)) }
@@ -74,7 +74,7 @@ extension NibBuilder {
         case "datePicker":
             if let style = try Self.lookup(element, "style", ["automatic": 0, "wheels": 1, "compact": 2, "inline": 3]), style != 0 { object["UIPickerStyle"] = .integer(style); if style == 2 { object["UIContentHorizontalAlignment"] = .integer(5) }
                 // La ruota ha una dimensione sua.
-                if style == 1, let frame = try element.child("frame").map(Self.rect) { object["UIBounds"] = .doubles([0, 0, 320, 216]); object["UICenter"] = .doubles([frame[0] + 160, frame[1] + 108]) }
+                if style == 1, let frame = try Self.frame(element) { object["UIBounds"] = .doubles([0, 0, 320, 216]); object["UICenter"] = .doubles([frame[0] + 160, frame[1] + 108]) }
             }
             let mode = try Self.lookup(element, "datePickerMode", ["time": 0, "date": 1, "dateAndTime": 2, "countDownTimer": 3, "yearAndMonth": 4]) ?? 2
             if mode != 2 { object["UIDatePickerMode"] = .integer(mode) }
@@ -416,7 +416,7 @@ extension NibBuilder {
         object["UIContentConfigurationView"] = .null
         guard let item = element.child("contentView") else { throw InterfaceUnsupported(detail: "una cella senza contenuto") }
         item.ignore("tableViewCell")
-        let content = try view(item), frame = try element.child("frame").map(Self.rect) ?? [0, 0, 0, 0]
+        let content = try view(item), frame = try Self.frame(element) ?? [0, 0, 0, 0]
         // La riga che separa le celle, alta un punto.
         let line = NibObject("_UITableViewCellSeparatorView", [("UIBounds", .doubles([0, 0, frame[2] - 8, 1])), ("UICenter", .doubles([(frame[2] - 8) / 2 + 8, frame[3] - 0.5])), ("UIDeepDrawRect", .bool(true)), ("UIOpaque", .bool(true)), ("UIAutoresizeSubviews", .bool(true)),
                                                              ("UIViewSemanticContentAttribute", .integer(0)), ("UIViewLargeContentStoredProperties", .null)])
@@ -463,7 +463,7 @@ extension NibBuilder {
                   ("ibWantsMultisampling", .bool(element.bool("wantsMultisampling") ?? false)), ("ibPreferredRenderingAPI", .integer(0))])
         case "skView", "arskView":
             object["UIOpaque"] = .bool(true)
-            fill([("_version", .integer(1)), ("_frame", .doubles(try element.child("frame").map(Self.rect) ?? [0, 0, 0, 0])), ("_info", .dictionary([], mutable: true)), ("_scene", .null), ("_preferredFramesPerSecond", .integer(60)), ("_paused", .bool(false)), ("_asynchronous", .bool(true)),
+            fill([("_version", .integer(1)), ("_frame", .doubles(try Self.frame(element) ?? [0, 0, 0, 0])), ("_info", .dictionary([], mutable: true)), ("_scene", .null), ("_preferredFramesPerSecond", .integer(60)), ("_paused", .bool(false)), ("_asynchronous", .bool(true)),
                   ("_allowsTransparency", .bool(false)), ("_ignoresSiblingOrder", .bool(false)), ("_shouldCullNonVisibleNodes", .bool(true))])
         case "mtkView":
             fill([("MTKViewNumberColorPixelFormatsCoderKey", .integer(1)), ("MTKViewColorPixelFormatArrayCoderKey", .data(Data([80, 0, 0, 0, 0, 0, 0, 0]))), ("MTKViewDrawableAttachmentIndexCoderKey", .integer(0)), ("MTKViewColorPixelFormatCoderKey", .integer(80)), ("MTKViewDepthStencilPixelFormatCoderKey", .integer(252)),

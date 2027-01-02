@@ -143,4 +143,80 @@ import Testing
         #expect(try processor.process(text) == "a\nvalore NOMI\nb")
         #expect(throws: (any Error).self) { var other = PlistPreprocessor(definitions: []); return try other.process("#if 1") }
     }
+
+    // MARK: Altri progetti
+
+    private static func config(_ name: String, _ settings: String = "", base: String? = nil) -> String {
+        "L\(name) = {isa = XCConfigurationList; buildConfigurations = (R\(name));}; R\(name) = {isa = XCBuildConfiguration; name = Release; \(base.map { "baseConfigurationReference = \($0);" } ?? "") buildSettings = {\(settings)};};"
+    }
+
+    private static func project(_ body: String, targets: String, extra: String = "") -> String {
+        "// !$*UTF8*$!\n{objects = {P = {isa = PBXProject; buildConfigurationList = LP; mainGroup = G; targets = (\(targets)); \(extra)}; \(config("P", "SDKROOT = iphoneos;")) \(body)}; rootObject = P;}"
+    }
+
+    private static func library(_ id: String, _ name: String, product: String, type: String = "framework", file: String, dependencies: String = "") -> String {
+        "\(id) = {isa = PBXNativeTarget; name = \"\(name)\"; productType = \"com.apple.product-type.\(type)\"; productReference = O\(id); buildConfigurationList = L\(id); buildPhases = (S\(id)); dependencies = (\(dependencies));}; \(config(id, "PRODUCT_NAME = \"\(name.components(separatedBy: "-").last!)\";"))"
+            + "O\(id) = {isa = PBXFileReference; path = \"\(product)\"; sourceTree = BUILT_PRODUCTS_DIR;}; S\(id) = {isa = \(type == "bundle" ? "PBXResourcesBuildPhase" : "PBXSourcesBuildPhase"); files = (B\(id));}; B\(id) = {isa = PBXBuildFile; fileRef = F\(id);}; F\(id) = {isa = PBXFileReference; path = \"\(file)\"; sourceTree = \"<group>\";};"
+    }
+
+    /// Un progetto inserito in un altro, uno dello stesso workspace e una dipendenza che si deduce dal prodotto collegato.
+    @Test func followsTheOtherProjectsOfAnApp() throws {
+        let app = Self.project("""
+        A = {isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application"; buildConfigurationList = LA; buildPhases = (SA, FA, EA); dependencies = (DA);}; \(Self.config("A"))
+        SA = {isa = PBXSourcesBuildPhase; files = (BA);}; BA = {isa = PBXBuildFile; fileRef = WA;}; WA = {isa = PBXFileReference; path = App.swift; sourceTree = "<group>";};
+        FA = {isa = PBXFrameworksBuildPhase; files = (BU, BV, BW);}; BU = {isa = PBXBuildFile; fileRef = XU;}; BV = {isa = PBXBuildFile; fileRef = OI;}; BW = {isa = PBXBuildFile; fileRef = XW;};
+        EA = {isa = PBXCopyFilesBuildPhase; dstSubfolderSpec = 10; files = (BU);};
+        XU = {isa = PBXReferenceProxy; path = Uno.framework; remoteRef = C1; sourceTree = BUILT_PRODUCTS_DIR;}; XW = {isa = PBXFileReference; path = Due.framework; sourceTree = BUILT_PRODUCTS_DIR;};
+        DA = {isa = PBXTargetDependency; name = Uno; targetProxy = C2;}; C2 = {isa = PBXContainerItemProxy; containerPortal = Q; remoteInfo = Uno;};
+        Q = {isa = PBXFileReference; path = Uno/Uno.xcodeproj; sourceTree = "<group>";}; \(Self.library("I", "Interna", product: "Interna.framework", file: "Interna.swift"))
+        """, targets: "A, I", extra: "projectReferences = ({ProductGroup = GP; ProjectRef = Q;});")
+        let temp = try TempProject([
+            "App.xcodeproj/project.pbxproj": app, "App.swift": "@main struct A {}", "Interna.swift": "",
+            "Uno/Uno.xcodeproj/project.pbxproj": Self.project(Self.library("U", "Uno", product: "Uno.framework", file: "Uno.swift") + Self.library("E", "Esempio", product: "Esempio.app", type: "application", file: "E.swift"), targets: "U, E"), "Uno/Uno.swift": "", "Uno/E.swift": "",
+            "Due/Due.xcodeproj/project.pbxproj": Self.project(Self.library("D", "Due", product: "Due.framework", file: "Due.swift"), targets: "D"), "Due/Due.swift": "",
+            "App.xcworkspace/contents.xcworkspacedata": "<Workspace><FileRef location = \"group:App.xcodeproj\"></FileRef><Group location = \"group:Due\" name = \"x\"><FileRef location = \"group:Due.xcodeproj\"></FileRef></Group></Workspace>",
+        ])
+        let project = try temp.load("Release"), target = try #require(project.apps.first)
+        #expect(project.apps.map(\.name) == ["App"] && target.dependencies.sorted() == ["Due", "Interna", "Uno"] && target.binaries.isEmpty && target.missing.isEmpty)
+        #expect(try project.libraries(for: target).flatMap { $0.files.swift.map(\.lastPathComponent) }.sorted() == ["Due.swift", "Interna.swift", "Uno.swift"])
+    }
+
+    /// Le librerie di CocoaPods si compilano qui; se non ci sono, l'app dice che cosa manca.
+    @Test func compilesCocoaPods() throws {
+        let app = Self.project("""
+        A = {isa = PBXNativeTarget; name = App; productType = "com.apple.product-type.application"; buildConfigurationList = LA; buildPhases = (CK, SA, FA, CE, CR); dependencies = ();}; \(Self.config("A", base: "X"))
+        X = {isa = PBXFileReference; path = "Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig"; sourceTree = "<group>";};
+        SA = {isa = PBXSourcesBuildPhase; files = (BA);}; BA = {isa = PBXBuildFile; fileRef = WA;}; WA = {isa = PBXFileReference; path = App.swift; sourceTree = "<group>";};
+        FA = {isa = PBXFrameworksBuildPhase; files = (BU);}; BU = {isa = PBXBuildFile; fileRef = XU;}; XU = {isa = PBXFileReference; path = Pods_App.framework; sourceTree = BUILT_PRODUCTS_DIR;};
+        CK = {isa = PBXShellScriptBuildPhase; name = "[CP] Check Pods Manifest.lock"; shellScript = "exit 1";}; CE = {isa = PBXShellScriptBuildPhase; name = "[CP] Embed Pods Frameworks"; shellScript = "exit 1";};
+        CR = {isa = PBXShellScriptBuildPhase; name = "[CP] Copy Pods Resources"; inputFileListPaths = ("${PODS_ROOT}/Target Support Files/Pods-App/lista-${CONFIGURATION}.xcfilelist"); shellScript = "exit 1";};
+        """, targets: "A")
+        let pods = Self.project(Self.library("T", "Pods-App", product: "Pods_App.framework", file: "Pods-App-dummy.m", dependencies: "D1") + Self.library("K", "Rete", product: "Rete.framework", file: "Rete.swift", dependencies: "D2")
+            + Self.library("Z", "Rete-Immagini", product: "Immagini.bundle", type: "bundle", file: "foto.png") + "D1 = {isa = PBXTargetDependency; target = K;}; D2 = {isa = PBXTargetDependency; target = Z;};", targets: "T, K, Z")
+        let xcconfig = "PODS_ROOT = ${SRCROOT}/Pods\nOTHER_LDFLAGS = $(inherited) -ObjC -framework \"Rete\" -framework \"Pronto\""
+        let own = ["Podfile": "", "App.xcodeproj/project.pbxproj": app, "App.swift": "@main struct A {}"]
+        let temp = try TempProject(own.merging([
+            "Pods/Pods.xcodeproj/project.pbxproj": pods, "Pods/Pods-App-dummy.m": "", "Pods/Rete.swift": "", "Pods/foto.png": "x", "Pods/sciolta.json": "{}", "Pods/Pronto/Pronto.xcframework/ios-arm64/Pronto.framework/Info.plist": "",
+            "Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig": xcconfig, "Pods/Target Support Files/Pods-App/lista-Release.xcfilelist": "${PODS_ROOT}/sciolta.json\n${PODS_CONFIGURATION_BUILD_DIR}/Rete/Immagini.bundle",
+        ]) { $1 })
+        let project = try temp.load("Release"), target = try #require(project.apps.first)
+        #expect(target.dependencies == ["Pods-App"] && target.scripts.isEmpty && target.missing.isEmpty && target.files.resources.map(\.destination) == ["sciolta.json"])
+        #expect(target.binaries.map(\.name) == ["Pronto.xcframework"])
+        let libraries = try project.libraries(for: target)
+        #expect(libraries.map(\.name) == ["Rete", "Pods-App"] && libraries.first?.bundles.map(\.folder) == ["Immagini.bundle"] && libraries.first?.bundles.first?.files.resources.map(\.destination) == ["foto.png"])
+
+        let empty = try TempProject(own), lacking = try empty.load("Release")
+        #expect(lacking.apps.first?.missing.map(\.lastPathComponent) == ["Pods"] && lacking.gaps(for: "App", binaries: nil, prepared: nil).contains { $0.kind == .files && $0.names == ["Pods"] })
+        #expect(BuildWorkflow.standard(project: lacking, target: "App", recipes: [], runner: nil).contains("-workspace 'App.xcworkspace'"))
+    }
+
+    /// Il Mac non distingue maiuscole e minuscole nei nomi dei file.
+    @Test func findsFilesWrittenWithOtherCapitals() throws {
+        let temp = try TempProject(["Pods/a.txt": "", "pods/Rete/b.swift": "", "Esatto/C.swift": ""])
+        func found(_ path: String) -> String { ProjectPaths.relative(ProjectPaths.onDisk(temp.root.appendingPathComponent(path), root: temp.root), to: temp.root) }
+        #if os(Linux)
+        #expect(found("Pods/rete/B.swift") == "pods/Rete/b.swift" && found("PODS/A.txt") == "Pods/a.txt")
+        #endif
+        #expect(found("Esatto/C.swift") == "Esatto/C.swift" && found("Pods/manca.txt") == "Pods/manca.txt")
+    }
 }

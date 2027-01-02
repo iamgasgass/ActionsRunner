@@ -111,6 +111,14 @@ public struct ProjectTarget: Sendable, Identifiable {
     var binaries: [BinaryReference] = []
     /// Librerie di sistema aggiunte alla fase di collegamento, come `c++` o `z`.
     var systemLibraries: [String] = []
+    /// Prodotti di altri target che collega (`Alamofire.framework`), e i target di altri progetti da cui dipende.
+    var linkedProducts: [String] = []
+    var remoteDependencies: [String] = []
+    /// Cartelle `.bundle` di risorse create da altri target.
+    var bundles: [ResourceFolder] = []
+    var isResourceBundle = false
+
+    struct ResourceFolder: Sendable { let folder: String; let files: TargetFiles; let module: String }
 
     public var id: String { name }
     public var bundleIdentifier: String? { settings["PRODUCT_BUNDLE_IDENTIFIER"].flatMap { $0.isEmpty ? nil : $0 } }

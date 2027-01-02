@@ -147,7 +147,7 @@ struct XcodeGenReader {
         if let path = target["info"]?["path"]?.string, result.settings["INFOPLIST_FILE"] == nil {
             result.settings.pushDefaults(["INFOPLIST_FILE": path])
         }
-        for file in [spec, target].compactMap(configurationFile).map({ base.appendingPathComponent($0).standardizedFileURL }) where !FileManager.default.fileExists(atPath: file.path) {
+        for file in [spec, target].compactMap(configurationFile).map({ ProjectPaths.onDisk(base.appendingPathComponent($0), root: root) }) where !FileManager.default.fileExists(atPath: file.path) {
             result.missingConfigurations.append(file)
         }
         let sources = target["sources"]?.array ?? target["sources"].map { [$0] } ?? []
@@ -170,7 +170,7 @@ struct XcodeGenReader {
 
     private func addSource(_ source: Node, to target: inout ProjectTarget, infoPlist: String?) {
         guard let path = source.string ?? source["path"]?.string else { return }
-        let url = base.appendingPathComponent(path).standardizedFileURL
+        let url = ProjectPaths.onDisk(base.appendingPathComponent(path), root: root)
         let phase = source["buildPhase"]?.string
         let copy = source["buildPhase"]?["copyFiles"]
         guard phase != "none", source["buildPhase"]?.dictionary == nil || ["wrapper", "resources"].contains(copy?["destination"]?.string), ProjectPaths.isInside(url, root: root) else { return }
@@ -222,7 +222,7 @@ struct XcodeGenReader {
             let name = ((sdk as NSString).lastPathComponent as NSString).deletingPathExtension
             if dependency["weak"]?.bool ?? false { target.weakFrameworks.append(name) } else { target.frameworks.append(name) }
         } else if let binary = dependency["framework"]?.string {
-            target.binaries.append(BinaryReference(url: base.appendingPathComponent(binary).standardizedFileURL))
+            target.binaries.append(BinaryReference(url: ProjectPaths.onDisk(base.appendingPathComponent(binary), root: root)))
         } else if let name = dependency["carthage"]?.string {
             let file = (name as NSString).pathExtension.isEmpty ? name + ".xcframework" : name
             target.binaries.append(BinaryReference(url: base.appendingPathComponent("Carthage/Build/\(file)").standardizedFileURL))
@@ -292,14 +292,14 @@ struct XcodeGenReader {
         var result: [PackageReference] = []
         for (name, package) in (spec["packages"]?.dictionary ?? [:]).sorted(by: { $0.key < $1.key }) {
             if let path = package["path"]?.string {
-                result.append(.init(name: name, location: .local(base.appendingPathComponent(path).standardizedFileURL)))
+                result.append(.init(name: name, location: .local(ProjectPaths.onDisk(base.appendingPathComponent(path), root: root))))
                 continue
             }
             guard let url = package["url"]?.string ?? package["github"]?.string.map({ "https://github.com/\($0)" }) else { continue }
             result.append(.init(name: name, location: .remote(url: url, requirement: Self.requirement(package))))
         }
         for path in spec["localPackages"]?.strings ?? [] {
-            result.append(.init(name: (path as NSString).lastPathComponent, location: .local(base.appendingPathComponent(path).standardizedFileURL)))
+            result.append(.init(name: (path as NSString).lastPathComponent, location: .local(ProjectPaths.onDisk(base.appendingPathComponent(path), root: root))))
         }
         return result
     }

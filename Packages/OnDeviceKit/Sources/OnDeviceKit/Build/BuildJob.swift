@@ -74,6 +74,8 @@ struct BuildJob {
             }
         }
         current = try fingerprint(app)
+        // I target del progetto si collegano con i loro file, anche quando le impostazioni li nominano come librerie.
+        let compiled = Set(project.targets.filter { $0.kind == .library }.flatMap { [$0.productName, $0.moduleName] })
         for target in targets {
             try checkSupported(target)
             let sourceRoot = target.settings["SRCROOT"].map { URL(fileURLWithPath: $0) } ?? request.project.root
@@ -95,7 +97,8 @@ struct BuildJob {
             // Quelle del progetto sono già tra i suoi framework.
             let own = Set(target.binaries.compactMap(\.linkedAs))
             module.linker.libraries.removeAll(where: own.contains)
-            for list in [\LinkerOptions.frameworks, \.weakFrameworks] { module.linker[keyPath: list].removeAll { own.contains("\($0).framework") } }
+            module.linker.libraries.removeAll(where: compiled.contains)
+            for list in [\LinkerOptions.frameworks, \.weakFrameworks] { module.linker[keyPath: list].removeAll { own.contains("\($0).framework") || compiled.contains($0) } }
             if !module.linker.ignored.isEmpty { warn("\(target.name): opzioni del linker ignorate: \(module.linker.ignored.joined(separator: " ")).") }
             modules.append(module)
         }
@@ -257,6 +260,7 @@ struct BuildJob {
             modules[index].catalogs = modules[index].target.files.assetCatalogs.map { AssetCatalog($0, root: request.project.owner(of: $0)) }
         }
         try compileModelsAndShaders()
+        try convertBundles()
         // I framework interni sono nell'app: il catalogo è uno solo, e per i nomi uguali vale quello dell'app.
         let all = modules.reversed().flatMap(\.catalogs), settings = app.settings
         if all.isEmpty { return }
@@ -272,6 +276,22 @@ struct BuildJob {
             let target = modules[index].target
             guard let source = AssetSymbols.source(modules[index].catalogs, symbolExtensions: target.settings.isTrue("ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS")) else { continue }
             modules[index].generated.append(try ResourceCompiler.write(source, as: AssetSymbols.fileName, in: work.appendingPathComponent("generated/\(target.moduleName)", isDirectory: true)))
+        }
+    }
+
+    /// Le risorse dei target che producono un `.bundle`, con ciò che se ne ricava.
+    private mutating func convertBundles() throws {
+        for bundle in modules.flatMap(\.target.bundles).reduce(into: [ProjectTarget.ResourceFolder]()) { list, next in if !list.contains(where: { $0.folder == next.folder }) { list.append(next) } } {
+            let files = bundle.files, items = files.assetCatalogs + files.interfaces + files.dataModels + files.uncompilable
+            let plain = files.resources.map { (path: $0.destination, url: $0.url) }
+            var made: [(path: String, url: URL)] = []
+            if !items.isEmpty {
+                let output = try ResourceCompiler.compile(package: items, root: items.first.map { request.project.owner(of: $0) } ?? request.project.root, module: bundle.module, hasSwift: false, headers: [], sdk: URL(fileURLWithPath: env.sdk),
+                                                          minOS: env.minOS, platform: request.platform, into: work.appendingPathComponent("generated/\(bundle.folder)", isDirectory: true))
+                made = output.files
+                output.warnings.forEach(warn)
+            }
+            assets.files += (plain + made).map { ("\(bundle.folder)/\($0.path)", $0.url) }
         }
     }
 

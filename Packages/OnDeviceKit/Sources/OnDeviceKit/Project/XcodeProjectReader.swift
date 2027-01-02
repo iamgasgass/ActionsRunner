@@ -3,6 +3,7 @@ import Foundation
 /// Legge target, file, impostazioni e pacchetti da `project.pbxproj`, o da `project.xcproj` (`XcodeJSONProject`).
 struct XcodeProjectReader {
     private let objects: [String: Node]
+    private let file: URL
     private let project: Node
     /// Cartella che contiene il `.xcodeproj`.
     private let base: URL
@@ -26,6 +27,7 @@ struct XcodeProjectReader {
             throw OnDeviceError("\(file.lastPathComponent) non contiene un progetto valido.")
         }
         self.objects = objects
+        self.file = file
         self.project = project
         self.root = root
         self.overlay = overlay
@@ -41,11 +43,29 @@ struct XcodeProjectReader {
         var result = AppProject(source: .xcodeProject(path), root: root)
         result.packages = packages()
         result.name = projectName
-        for id in project["targets"]?.strings ?? [] {
-            guard let target = objects[id], ["PBXNativeTarget", "PBXAggregateTarget"].contains(target["isa"]?.string) else { continue }
-            result.targets.append(read(target, id: id))
-        }
+        let own = produced()
+        result.targets = own.map(\.target)
+        LinkedProjects(root: root, overlay: overlay, configuration: configuration).complete(&result, at: file, own: own, references: references())
         return result
+    }
+
+    /// I target del progetto con il file che producono.
+    func produced() -> [LinkedProjects.Produced] {
+        (project["targets"]?.strings ?? []).compactMap { id in
+            guard let target = objects[id], ["PBXNativeTarget", "PBXAggregateTarget"].contains(target["isa"]?.string) else { return nil }
+            let read = read(target, id: id)
+            let reference = target["productReference"]?.string.flatMap { objects[$0] }, type = target["productType"]?.string ?? ""
+            // Il formato nuovo non scrive il prodotto: si ricava dal nome.
+            let name: String? = (read.kind != .library ? nil : type.contains("library.static") ? "lib\(read.productName).a" : type.contains("library") ? "lib\(read.productName).dylib" : "\(read.productName).framework")
+            return .init(products: [reference?["path"]?.string, reference?["name"]?.string, name].compactMap { $0.map { ($0 as NSString).lastPathComponent } }, target: read)
+        }
+    }
+
+    /// I progetti inseriti in questo.
+    func references() -> [URL] {
+        let declared = (project["projectReferences"]?.array ?? []).compactMap { $0["ProjectRef"]?.string }
+        let files = objects.filter { $0.value["isa"]?.string == "PBXFileReference" && ($0.value["path"]?.string ?? "").hasSuffix(".xcodeproj") }.keys.sorted()
+        return (declared + files.filter { !declared.contains($0) }).compactMap { url(of: $0) }
     }
 
     // MARK: Target
@@ -53,6 +73,7 @@ struct XcodeProjectReader {
     private func read(_ target: Node, id: String) -> ProjectTarget {
         let name = target["name"]?.string ?? "App"
         var result = ProjectTarget(name: name, kind: target["isa"]?.string == "PBXAggregateTarget" ? .aggregate : Self.kind(target["productType"]?.string))
+        result.isResourceBundle = target["productType"]?.string == "com.apple.product-type.bundle"
         result.isExtensionKit = target["productType"]?.string == "com.apple.product-type.extensionkit-extension"
         result.settings = settings(of: target, name: name)
         for file in [project, target].compactMap({ chosenConfiguration(of: $0)?["baseConfigurationReference"]?.string.flatMap { url(of: $0) } }) {
@@ -66,7 +87,12 @@ struct XcodeProjectReader {
             case "PBXSourcesBuildPhase": isCompiled = true; refs.forEach { add($0, to: &result, asResource: false) }
             case "PBXResourcesBuildPhase": refs.forEach { add($0, to: &result, asResource: true) }
             case "PBXHeadersBuildPhase": refs.forEach { addHeader($0, to: &result) }
-            case "PBXCopyFilesBuildPhase" where phase["dstSubfolderSpec"]?.string == "10": refs.forEach { embed($0, in: &result) }
+            case "PBXCopyFilesBuildPhase" where ["10", "13"].contains(phase["dstSubfolderSpec"]?.string) || phase["dstPath"]?.string?.hasPrefix("$(EXTENSIONS_FOLDER_PATH)") == true:
+                for ref in refs where appliesToIOS(ref) {
+                    // Il prodotto di un altro target: Xcode lo compila anche se la dipendenza non è scritta.
+                    if let product = ref["fileRef"]?.string.flatMap({ objects[$0] }), product["sourceTree"]?.string == "BUILT_PRODUCTS_DIR", let path = product["path"]?.string { result.linkedProducts.append((path as NSString).lastPathComponent) }
+                    else if phase["dstSubfolderSpec"]?.string == "10" { embed(ref, in: &result) }
+                }
             case "PBXCopyFilesBuildPhase":
                 // Nella cartella dell'app (1) o tra le risorse (7), che su iOS è la stessa. Framework ed estensioni si inseriscono da sé.
                 guard ["1", "7"].contains(phase["dstSubfolderSpec"]?.string), !(phase["runOnlyForDeploymentPostprocessing"]?.bool ?? false) else { break }
@@ -83,6 +109,7 @@ struct XcodeProjectReader {
         for dependencyID in target["dependencies"]?.strings ?? [] {
             guard let dependency = objects[dependencyID], appliesToIOS(dependency) else { continue }
             if let other = dependency["target"]?.string.flatMap({ objects[$0] })?["name"]?.string { result.dependencies.append(other) }
+            else if let other = dependency["targetProxy"]?.string.flatMap({ objects[$0] })?["remoteInfo"]?.string ?? dependency["name"]?.string, dependency["productRef"] == nil { result.remoteDependencies.append(other) }
             if let productID = dependency["productRef"]?.string { addProduct(productID, to: &result) }
         }
         addSynchronizedFolders(targetID: id, phases: target["buildPhases"]?.strings ?? [], owned: target["fileSystemSynchronizedGroups"]?.strings ?? [], to: &result)
@@ -174,7 +201,7 @@ struct XcodeProjectReader {
         let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
         let isWeak = (buildFile["settings"]?["ATTRIBUTES"]?.strings ?? []).contains("Weak")
         switch reference["sourceTree"]?.string {
-        case "BUILT_PRODUCTS_DIR": break  // un altro target del progetto: arriva dalle dipendenze
+        case "BUILT_PRODUCTS_DIR": if !path.isEmpty { target.linkedProducts.append((path as NSString).lastPathComponent) }  // un altro target, anche di un altro progetto
         case "SDKROOT", "DEVELOPER_DIR":
             if path.hasSuffix(".framework") { if isWeak { target.weakFrameworks.append(name) } else { target.frameworks.append(name) } }
             else if let library = Self.systemLibrary(path) { target.systemLibraries.append(library) }
@@ -267,14 +294,16 @@ struct XcodeProjectReader {
 
     // MARK: Percorsi
 
-    private func url(of id: String, depth: Int = 0) -> URL? {
+    private func url(of id: String) -> URL? { place(of: id).map { ProjectPaths.onDisk($0, root: root) } }
+
+    private func place(of id: String, depth: Int = 0) -> URL? {
         guard depth < 64, let object = objects[id] else { return nil }
         let path = object["path"]?.string
         switch object["sourceTree"]?.string ?? "<group>" {
         case "<absolute>", "SDKROOT", "DEVELOPER_DIR", "BUILT_PRODUCTS_DIR": return nil
         case "SOURCE_ROOT": return base.appendingPathComponent(path ?? "").standardizedFileURL
         default:
-            let parent = parents[id].flatMap { url(of: $0, depth: depth + 1) } ?? base
+            let parent = parents[id].flatMap { place(of: $0, depth: depth + 1) } ?? base
             return path.map { parent.appendingPathComponent($0).standardizedFileURL } ?? parent
         }
     }
@@ -312,7 +341,7 @@ struct XcodeProjectReader {
         return reference["relativePath"]?.string.map { ($0 as NSString).lastPathComponent }
     }
 
-    private func packages() -> [PackageReference] {
+    func packages() -> [PackageReference] {
         var result: [PackageReference] = []
         for (_, object) in objects.sorted(by: { $0.key < $1.key }) {
             switch object["isa"]?.string {
