@@ -186,6 +186,7 @@ import Testing
     @Test(arguments: [("kind = branch; branch = \"lavoro/nuovo\";", VersionRequirement.reference("lavoro/nuovo")),
                       ("kind = revision; revision = 7167e5d4521d8c15cc2161d5d9e031bfb267da04;", .reference("7167e5d4521d8c15cc2161d5d9e031bfb267da04")),
                       ("kind = exactVersion; version = 1.2.3;", .exact(SemanticVersion(1, 2, 3))),
+                      ("kind = exactVersion; version = \"2.11.0-beta2\";", .exact(SemanticVersion(2, 11, 0, prerelease: ["beta2"]))),
                       ("kind = upToNextMajorVersion; minimumVersion = 1.2.3;", .upToNextMajor(from: SemanticVersion(1, 2, 3))),
                       ("kind = versionRange; minimumVersion = 1.0.0; maximumVersion = 1.5.0;", .range(SemanticVersion(1, 0, 0), upTo: SemanticVersion(1, 5, 0), inclusive: false))])
     func readsEveryPackageRequirementOfXcode(text: String, expected: VersionRequirement) throws {

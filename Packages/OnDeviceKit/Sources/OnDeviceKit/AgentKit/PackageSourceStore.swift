@@ -77,8 +77,9 @@ public struct PackageSourceStore: Sendable {
     /// The manifest SwiftPM would read from an extracted package.
     public func manifest(in directory: URL) throws -> PackageManifest {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        guard let file = ManifestSelector.select(from: names) else { throw PackageManifestError.unreadable("manca Package.swift") }
-        guard let text = try? String(contentsOf: directory.appendingPathComponent(file), encoding: .utf8) else {
+        func read(_ name: String) -> String? { try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8) }
+        guard let file = ManifestSelector.select(from: names, read: read) else { throw PackageManifestError.unreadable("manca Package.swift") }
+        guard let text = read(file) else {
             throw PackageManifestError.unreadable("Package.swift non è un file di testo")
         }
         var host = ManifestHost()

@@ -37,7 +37,16 @@ struct ManifestInterpreter {
 
     // MARK: Tools version
 
+    /// The version in `swift-tools-version`, even one newer than this compiler; nil when it can't be read.
+    static func declaredToolsVersion(of source: String) -> SemanticVersion? { (try? readToolsVersion(of: source))?.version }
+
     private static func toolsVersion(of source: String) throws -> SemanticVersion {
+        let (version, text) = try readToolsVersion(of: source)
+        guard version <= ManifestLimits.maxToolsVersion else { throw PackageManifestError.needsNewerSwift(tools: text) }
+        return version
+    }
+
+    private static func readToolsVersion(of source: String) throws -> (version: SemanticVersion, text: String) {
         // Di norma è la prima riga, ma qualche pacchetto ha un `import` prima.
         let comments = source.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("//") }
         guard let body = comments.map({ $0.dropFirst(2).trimmingCharacters(in: .whitespaces) }).first(where: { $0.hasPrefix("swift-tools-version") }) else {
@@ -49,11 +58,7 @@ struct ManifestInterpreter {
         let parts = digits.split(separator: ".").map { Int($0) }
         guard (1...3).contains(parts.count), !parts.contains(nil) else { throw PackageManifestError.unreadable("swift-tools-version non valida") }
         let n = parts.compactMap { $0 } + [0, 0]
-        let version = SemanticVersion(n[0], n[1], parts.count == 3 ? n[2] : 0)
-        guard version <= ManifestLimits.maxToolsVersion else {
-            throw PackageManifestError.needsNewerSwift(tools: parts.count >= 2 ? "\(n[0]).\(n[1])" : "\(n[0])")
-        }
-        return version
+        return (SemanticVersion(n[0], n[1], parts.count == 3 ? n[2] : 0), parts.count >= 2 ? "\(n[0]).\(n[1])" : "\(n[0])")
     }
 
     // MARK: Build
@@ -158,8 +163,7 @@ struct ManifestInterpreter {
         return .init(url: url, requirement: .versions(try requirement(spec)))
     }
 
-    /// A version literal. A pre-release or build suffix is dropped: only releases are ever picked, and every release of
-    /// `1.0.0` sorts above `1.0.0-beta`.
+    /// A version literal.
     private func version(_ e: ManifestValue?) throws -> SemanticVersion {
         // `"1.2.3"`, `Version("1.2.3")` e `Version(1, 2, 3)`.
         var text = ""
@@ -167,8 +171,7 @@ struct ManifestInterpreter {
             let numbers = node.fields.compactMap { if case .integer(let number) = $0.value { String(number) } else { nil } }
             text = numbers.count >= 3 ? numbers.prefix(3).joined(separator: ".") : try string(node.fields.first?.value)
         } else { text = try string(e) }
-        let core = String(text.prefix { $0 != "-" && $0 != "+" })
-        guard let v = SemanticVersion(tag: core) else { throw fail("versione non valida \(text)") }
+        guard text.filter({ $0 == "." }).count >= 2, let v = SemanticVersion(written: text) else { throw fail("versione non valida \(text)") }
         return v
     }
 

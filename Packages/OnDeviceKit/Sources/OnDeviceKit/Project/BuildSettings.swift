@@ -180,6 +180,13 @@ enum ProjectPaths {
         return path == base || path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
     }
 
+    /// Dove porta davvero `url`, scritto a partire da `root`; nil se esce da lì.
+    static func real(_ url: URL, root: URL) -> URL? {
+        let base = canonical(root.resolvingSymlinksInPath()), path = canonical(url.resolvingSymlinksInPath())
+        if path == base { return root }
+        return path.hasPrefix(base + "/") ? root.appendingPathComponent(String(path.dropFirst(base.count + 1))) : nil
+    }
+
     /// Lo stesso percorso tra i file preparati su GitHub, se lì esiste.
     static func prepared(_ url: URL, root: URL, overlay: URL?) -> URL? {
         guard let overlay, canonical(url).hasPrefix(canonical(root) + "/") else { return nil }

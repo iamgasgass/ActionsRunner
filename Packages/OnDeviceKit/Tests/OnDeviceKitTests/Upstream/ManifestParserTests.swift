@@ -292,7 +292,7 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         #expect(reqs[1] == .versions(.range(v("1.0.0"), upTo: v("2.0.0"), inclusive: false)))
         #expect(reqs[2] == .versions(.range(v("1.0.0"), upTo: v("1.5.0"), inclusive: true)))
         #expect(reqs[3] == .versions(.upToNextMinor(from: v("0.4.1"))))
-        #expect(reqs[4] == .versions(.upToNextMajor(from: v("2.0.0"))))
+        #expect(reqs[4] == .versions(.upToNextMajor(from: v("2.0.0-beta.1"))))
         #expect(reqs[5] == .versions(.upToNextMajor(from: v("1.0.0"))))
         let target = m.targets[0]
         #expect(target.path == "Source/Lexy" && target.sources == ["a.swift", "sub"] && target.exclude == ["x.swift"])
@@ -432,12 +432,21 @@ private func expectUnreadable(_ source: String, sourceLocation: SourceLocation =
         #expect(PackageManifest.moduleName(for: "Plain") == "Plain")
     }
 
-    @Test func manifestSelectionPicksTheHighestVersionedFileNotAboveTheCompiler() {
-        #expect(ManifestSelector.select(from: ["Package.swift", "Package@swift-5.9.swift", "Package@swift-6.5.swift"]) == "Package@swift-5.9.swift")
-        #expect(ManifestSelector.select(from: ["Package.swift", "Package@swift-5.9.swift", "Package@swift-6.0.swift", "Package@swift-4.2.swift"]) == "Package@swift-6.0.swift")
-        #expect(ManifestSelector.select(from: ["Package.swift", "Package@swift-6.5.swift"]) == "Package.swift")
-        #expect(ManifestSelector.select(from: ["Package@swift-5.swift", "README.md"]) == "Package@swift-5.swift")
-        #expect(ManifestSelector.select(from: ["README.md"]) == nil)
+    @Test func manifestSelectionFollowsSwiftPM() {
+        /// File con la versione degli strumenti che dichiarano.
+        func select(_ files: [String: String]) -> String? { ManifestSelector.select(from: files.keys.sorted()) { files[$0].map { "// swift-tools-version:\($0)" } } }
+        #expect(select(["Package.swift": "5.5", "Package@swift-5.9.swift": "5.9", "Package@swift-6.5.swift": "6.5"]) == "Package@swift-5.9.swift")
+        #expect(select(["Package.swift": "5.0", "Package@swift-5.9.swift": "5.9", "Package@swift-6.0.swift": "6.0", "Package@swift-4.2.swift": "4.2"]) == "Package@swift-6.0.swift")
+        // swift-nio-ssh: i file per i compilatori vecchi non vincono su quello principale, più nuovo.
+        #expect(select(["Package.swift": "5.9", "Package@swift-5.4.swift": "5.4", "Package@swift-5.5.swift": "5.5"]) == "Package.swift")
+        #expect(select(["Package.swift": "5.9", "Package@swift-5.5.swift": "5.9"]) == "Package.swift")
+        // Quello per questo compilatore vale comunque, e se il principale è troppo nuovo resta l'altro.
+        #expect(select(["Package.swift": "6.2", "Package@swift-6.4.swift": "5.0"]) == "Package@swift-6.4.swift")
+        #expect(select(["Package.swift": "6.2", "Package@swift-6.swift": "5.0"]) == "Package@swift-6.swift")
+        #expect(select(["Package.swift": "7.0", "Package@swift-6.1.swift": "6.1"]) == "Package@swift-6.1.swift")
+        #expect(select(["Package.swift": "5.0", "Package@swift-6.5.swift": "6.5"]) == "Package.swift")
+        #expect(select(["Package@swift-5.swift": "5.0", "README.md": ""]) == "Package@swift-5.swift")
+        #expect(select(["README.md": ""]) == nil)
     }
 
     // MARK: Hostile input

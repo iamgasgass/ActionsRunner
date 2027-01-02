@@ -294,11 +294,7 @@ enum PackageNames {
     }
 
     static func requirement(kind: String, minimum: String?, maximum: String?) -> PackageManifest.Dependency.Requirement {
-        func version(_ text: String?) -> SemanticVersion? {
-            guard var core = text.map({ String($0.prefix { $0 != "-" && $0 != "+" }) }) else { return nil }
-            while core.split(separator: ".").count < 3 { core += ".0" }
-            return SemanticVersion(tag: core)
-        }
+        func version(_ text: String?) -> SemanticVersion? { text.flatMap { SemanticVersion(written: $0) } }
         switch kind {
         case "branch", "revision": return .reference(minimum ?? "", isRevision: kind == "revision")
         default: break

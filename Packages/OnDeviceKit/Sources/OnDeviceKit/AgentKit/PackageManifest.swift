@@ -196,21 +196,28 @@ public struct PackageManifest: Equatable, Sendable {
     }
 }
 
-/// Chooses which manifest file SwiftPM would read: the highest `Package@swift-X[.Y].swift` not above the compiler,
-/// else `Package.swift`.
+/// Chooses which manifest file SwiftPM would read: the one named after this very compiler; else the highest
+/// `Package@swift-X[.Y].swift` not above it, but only when it asks for newer tools than `Package.swift` does.
 public enum ManifestSelector {
-    public static func select(from fileNames: [String]) -> String? {
+    /// - read: the text of a file, to compare the tools versions.
+    public static func select(from fileNames: [String], read: (String) -> String?) -> String? {
+        let current = ManifestLimits.maxToolsVersion
         var best: (version: SemanticVersion, name: String)?
         for name in fileNames {
             guard name.hasPrefix("Package@swift-"), name.hasSuffix(".swift") else { continue }
             let text = name.dropFirst("Package@swift-".count).dropLast(".swift".count)
             let parts = text.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
             guard (1...3).contains(parts.count), !parts.contains(nil) else { continue }
+            if text == "\(current.major).\(current.minor)" || text == "\(current.major)" && !fileNames.contains("Package@swift-\(current.major).\(current.minor).swift") { return name }
             let numbers = parts.compactMap { $0 } + [0, 0]
             let version = SemanticVersion(numbers[0], numbers[1], parts.count == 3 ? numbers[2] : 0)
-            guard version <= ManifestLimits.maxToolsVersion else { continue }
+            guard version <= current else { continue }
             if best == nil || version > best!.version { best = (version, name) }
         }
-        return best?.name ?? (fileNames.contains("Package.swift") ? "Package.swift" : nil)
+        guard fileNames.contains("Package.swift") else { return best?.name }
+        guard let best else { return "Package.swift" }
+        func tools(_ name: String) -> SemanticVersion? { read(name).flatMap { ManifestInterpreter.declaredToolsVersion(of: $0) } }
+        guard let main = tools("Package.swift") else { return best.name }
+        return main > current || tools(best.name).map { $0 > main } ?? false ? best.name : "Package.swift"
     }
 }

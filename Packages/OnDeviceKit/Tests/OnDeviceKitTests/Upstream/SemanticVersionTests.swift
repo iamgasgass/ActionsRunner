@@ -7,12 +7,12 @@ import Testing
 @Suite struct SemanticVersionTests {
     func v(_ text: String) -> SemanticVersion { SemanticVersion(tag: text)! }
 
-    @Test(arguments: ["1.2.3", "v1.2.3", "0.0.1", "10.20.30"])
+    @Test(arguments: ["1.2.3", "v1.2.3", "0.0.1", "10.20.30", "1.0.0-beta", "2.11.0-beta2", "v1.0.0-rc.1", "1.0.0-x-y.0"])
     func parsesPlainAndVPrefixedTags(tag: String) {
         #expect(SemanticVersion(tag: tag) != nil)
     }
 
-    @Test(arguments: ["1.0.0-beta", "release-1", "1.2", "1", "v", "", "1.2.3.4", "1.2.3+build", "1.-2.3", "01.2.3x", "V1.2.3", " 1.2.3"])
+    @Test(arguments: ["1.0.0-", "1.0.0-beta..1", "1.0.0-be ta", "1.0.0-beta/../..", "1.0.0-01", "1.0.0-è", "1.0.0-beta+5", "release-1", "1.2", "1", "v", "", "1.2.3.4", "1.2.3+build", "1.-2.3", "01.2.3x", "V1.2.3", " 1.2.3"])
     func ignoresEverythingElse(tag: String) {
         #expect(SemanticVersion(tag: tag) == nil)
     }
@@ -21,6 +21,35 @@ import Testing
         #expect(v("1.10.0") > v("1.9.0"))
         #expect(v("2.0.0") > v("1.99.99"))
         #expect(v("v1.2.3") == v("1.2.3"))
+    }
+
+    @Test func ordersPrereleasesAsSemVerDoes() {
+        let sorted = ["1.0.0-1", "1.0.0-2", "1.0.0-10", "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1-a", "1.0.1"]
+        #expect(sorted.reversed().map(v).sorted().map(\.description) == sorted)
+    }
+
+    @Test func prereleasesAreAcceptedOnlyWhenAskedFor() {
+        let all = ["1.0.0", "1.5.0-beta", "1.5.0", "2.0.0-beta.1", "2.0.0-beta.2"].map(v)
+        #expect(VersionRequirement.upToNextMajor(from: v("1.0.0")).newest(in: all) == v("1.5.0"))
+        #expect(VersionRequirement.range(v("1.0.0"), upTo: v("3.0.0"), inclusive: false).newest(in: all) == v("1.5.0"))
+        #expect(VersionRequirement.upToNextMajor(from: v("2.0.0-beta.1")).newest(in: all) == v("2.0.0-beta.2"))
+        #expect(VersionRequirement.upToNextMajor(from: v("1.5.0-beta")).newest(in: all) == v("1.5.0"))
+        #expect(VersionRequirement.exact(v("1.5.0-beta")).newest(in: all) == v("1.5.0-beta"))
+        #expect(!VersionRequirement.upToNextMajor(from: v("1.5.0-beta")).contains(v("2.0.0-beta.1")))
+        // Chi chiede solo versioni definitive non si accontenta di una beta, neanche se la chiede un altro.
+        let releases = VersionRequirement.range(v("1.0.0"), upTo: v("3.0.0"), inclusive: false)
+        #expect(releases.intersection(.exact(v("2.0.0-beta.1"))) == nil)
+        #expect(releases.intersection(.upToNextMajor(from: v("1.5.0-beta")))?.newest(in: all) == v("1.5.0"))
+        #expect(VersionRequirement.parse("exact: 2.0.0-beta.1") == .exact(v("2.0.0-beta.1")))
+        #expect(VersionRequirement.parse(VersionRequirement.upToNextMajor(from: v("2.0.0-beta.1")).syntax) == .upToNextMajor(from: v("2.0.0-beta.1")))
+    }
+
+    @Test func readsVersionsAsProjectsWriteThem() {
+        #expect(SemanticVersion(written: "2.11.0-beta2") == v("2.11.0-beta2"))
+        #expect(SemanticVersion(written: "1.2") == v("1.2.0"))
+        #expect(SemanticVersion(written: "3") == v("3.0.0"))
+        #expect(SemanticVersion(written: "1.2.3+45") == v("1.2.3"))
+        #expect(SemanticVersion(written: "ultima") == nil)
     }
 
     @Test func requirementSyntaxes() {

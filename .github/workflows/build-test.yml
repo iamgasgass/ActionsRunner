@@ -3,7 +3,10 @@ name: Test (una prova)
 # Il lavoro "Test" di build.yml, che lo ripete se GitHub non trova un Mac libero.
 on:
   workflow_call:
-    inputs: {prova: {type: string, default: ""}}
+    inputs:
+      prova: {type: string, default: ""}
+      # Un progetto vero da compilare dall'inizio alla fine: "repository commit target". Si esegue solo questa prova.
+      progetto: {type: string, default: ""}
     outputs: {started: {value: "${{ jobs.test.outputs.started }}"}}
 
 env:
@@ -18,7 +21,7 @@ env:
 
 jobs:
   test:
-    name: Test (pacchetto e simulatore)
+    name: "${{ inputs.progetto && format('Progetto: {0}', inputs.progetto) || 'Test (pacchetto e simulatore)' }}"
     runs-on: xcode-27
     timeout-minutes: 120
     permissions:
@@ -89,13 +92,15 @@ jobs:
           unzip -q "$RUNNER_TEMP/sdk.zip" -d "$RUNNER_TEMP/sdks/SDK/iphoneos"
           OnDevice/make-test-framework.sh "$RUNNER_TEMP"
 
-      # Un progetto di Xcode vero: sette pacchetti scaricati a un commit preciso, BoringSSL, C++, un framework binario.
-      - name: Scarica GetMoreRam, per compilarlo dall'inizio alla fine
-        if: ${{ !cancelled() }}
+      - name: Scarica il progetto da compilare dall'inizio alla fine
+        if: ${{ !cancelled() && inputs.progetto }}
+        env: {PROGETTO: "${{ inputs.progetto }}"}
         run: |
-          git init -q "$RUNNER_TEMP/getmoreram"
-          git -C "$RUNNER_TEMP/getmoreram" fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY_OWNER/getmoreram.git" 6fcce8c8aec02d499a1809303e84eb7608819aa1
-          git -C "$RUNNER_TEMP/getmoreram" checkout -q FETCH_HEAD
+          read -r name commit target <<< "$PROGETTO"
+          git init -q "$RUNNER_TEMP/progetto"
+          git -C "$RUNNER_TEMP/progetto" fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY_OWNER/$name.git" "$commit"
+          git -C "$RUNNER_TEMP/progetto" checkout -q FETCH_HEAD
+          { echo "TEST_RUNNER_ONDEVICE_PROJECT=$RUNNER_TEMP/progetto"; echo "TEST_RUNNER_ONDEVICE_PROJECT_TARGET=$target"; echo "MINUTI=75"; } >> "$GITHUB_ENV"
 
       - name: Test dell'app nel simulatore, con il compilatore vero
         if: ${{ !cancelled() }}
@@ -104,8 +109,6 @@ jobs:
           TEST_RUNNER_ONDEVICE_SDK_ZIP: ${{ runner.temp }}/sdk.zip
           TEST_RUNNER_ONDEVICE_OUTPUT: ${{ runner.temp }}/ondevice-output
           TEST_RUNNER_ONDEVICE_FRAMEWORK: ${{ runner.temp }}/Motore.xcframework
-          TEST_RUNNER_ONDEVICE_PROJECT: ${{ runner.temp }}/getmoreram
-          TEST_RUNNER_ONDEVICE_PROJECT_TARGET: GetMoreRam
           PROVA: ${{ inputs.prova }}
         run: |
           set -o pipefail
@@ -114,7 +117,7 @@ jobs:
           found = [(r, d["udid"]) for r, ds in json.load(sys.stdin)["devices"].items() if "iOS" in r for d in ds if d["name"].startswith("iPhone")]
           print(max(found)[1])')
           xcrun simctl boot "$device" || true
-          allowance=1200; if [ -n "$PROVA" ]; then allowance=600; fi
+          allowance=1200; if [ -n "$PROVA" ]; then allowance=$((${MINUTI:-10} * 60)); fi
           only=(); for name in $PROVA; do only+=("-only-testing:ActionsRunnerTests/$name"); done
           touch build/test.log
           # Se per quattro minuti non arriva niente, dice dove sono fermi i thread dell'app.
@@ -135,7 +138,7 @@ jobs:
           PROVA: ${{ inputs.prova }}
         run: |
           failed=0
-          for name in device progetto-device; do
+          for name in device ${TEST_RUNNER_ONDEVICE_PROJECT:+progetto-device}; do
             ipa="$RUNNER_TEMP/ondevice-output/$name.ipa"
             if [ -n "$PROVA" ] && [ ! -e "$ipa" ]; then echo "$name: non compilata in questa prova"; continue; fi
             echo "== $name"
@@ -165,10 +168,11 @@ jobs:
               if [ -n "$report" ]; then echo "$report"; head -c 12000 "$report"; echo; fi
             fi
           done
-          # Di GetMoreRam basta che si apra e che resti aperta.
-          ipa="$RUNNER_TEMP/ondevice-output/progetto-simulator.ipa" id=com.iamgasgass.getmoreram
-          if [ -n "$PROVA" ] && [ ! -e "$ipa" ]; then echo "$id: non compilata in questa prova"; exit $failed; fi
+          # Di un progetto vero basta che si apra e che resti aperto.
+          ipa="$RUNNER_TEMP/ondevice-output/progetto-simulator.ipa"
+          if [ ! -e "$ipa" ]; then exit $failed; fi
           unzip -q "$ipa" -d "$RUNNER_TEMP/app-progetto"
+          id=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$RUNNER_TEMP"/app-progetto/Payload/*.app/Info.plist)
           xcrun simctl install "$device" "$RUNNER_TEMP"/app-progetto/Payload/*.app
           xcrun simctl launch "$device" "$id"
           sleep 10

@@ -222,7 +222,7 @@ struct TargetFiles: Sendable {
     }
 }
 
-/// Visita delle cartelle del progetto, saltando file nascosti e collegamenti simbolici.
+/// Visita delle cartelle del progetto, saltando file nascosti e collegamenti simbolici. Nei pacchetti si seguono quelli che restano nel pacchetto (`links`), come fa SwiftPM.
 enum FileTree {
     private static let maxFiles = 50_000
     private static let maxDepth = 40
@@ -231,9 +231,9 @@ enum FileTree {
                                         "docc", "framework", "xcframework", "mlpackage", "rcproject"]).union(TargetFiles.bundles)
 
     /// Tutti i file sotto `directory`, con il percorso relativo.
-    static func files(in directory: URL, root: URL) -> [(String, URL)] {
+    static func files(in directory: URL, root: URL, links: URL? = nil, descend: (String) -> Bool = { _ in true }) -> [(String, URL)] {
         var found: [(String, URL)] = []
-        walk(directory, root: root, stopAtPackages: false) { found.append(($0, $1)); return true }
+        walk(directory, root: root, links: links, stopAtPackages: false, descend: descend) { found.append(($0, $1)); return true }
         return found
     }
 
@@ -244,9 +244,9 @@ enum FileTree {
     }
 
     /// File e "pacchetti" (cataloghi, bundle, ...) sotto `directory`. `descend` decide se entrare in una cartella.
-    static func items(in directory: URL, root: URL, where include: (String) -> Bool = { _ in true }) -> [(String, URL)] {
+    static func items(in directory: URL, root: URL, links: URL? = nil, where include: (String) -> Bool = { _ in true }) -> [(String, URL)] {
         var found: [(String, URL)] = []
-        walk(directory, root: root, stopAtPackages: true) { relative, url in
+        walk(directory, root: root, links: links, stopAtPackages: true) { relative, url in
             guard include(relative) else { return false }
             if !ProjectPaths.isDirectory(url) || packages.contains(url.pathExtension.lowercased()) { found.append((relative, url)) }
             return true
@@ -255,22 +255,36 @@ enum FileTree {
     }
 
     /// `visit` riceve ogni file (e ogni cartella, se `stopAtPackages`) e risponde se scendere.
-    private static func walk(_ directory: URL, root: URL, stopAtPackages: Bool, visit: (String, URL) -> Bool) {
+    private static func walk(_ directory: URL, root: URL, links: URL?, stopAtPackages: Bool, descend: (String) -> Bool = { _ in true }, visit: (String, URL) -> Bool) {
         guard ProjectPaths.isInside(directory, root: root) else { return }
         var count = 0
+        // Le cartelle vere aperte adesso: un collegamento a una di queste girerebbe in tondo.
+        var open = [ProjectPaths.canonical(directory.resolvingSymlinksInPath())]
         func go(_ folder: URL, _ prefix: String, _ depth: Int) {
             guard depth < maxDepth, let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
             for name in names.sorted() where !name.hasPrefix(".") {
                 guard count < maxFiles else { return }
                 let url = folder.appendingPathComponent(name), relative = prefix + name
-                switch (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType {
+                var type = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+                if type == .typeSymbolicLink {
+                    guard let links, ProjectPaths.isInside(url, root: links), FileManager.default.fileExists(atPath: url.path) else { continue }
+                    type = ProjectPaths.isDirectory(url) ? .typeDirectory : .typeRegular
+                    count += 1
+                }
+                if type == .typeDirectory {
+                    let real = links == nil ? "" : ProjectPaths.canonical(url.resolvingSymlinksInPath())
+                    guard links == nil || !open.contains(real) else { continue }
+                    open.append(real)
+                }
+                defer { if type == .typeDirectory { open.removeLast() } }
+                switch type {
                 case .typeRegular?:
                     count += 1
                     _ = visit(relative, url)
                 case .typeDirectory?:
                     if stopAtPackages {
                         if visit(relative, url), !packages.contains(url.pathExtension.lowercased()) { go(url, relative + "/", depth + 1) }
-                    } else {
+                    } else if descend(relative) {
                         go(url, relative + "/", depth + 1)
                     }
                 default: continue

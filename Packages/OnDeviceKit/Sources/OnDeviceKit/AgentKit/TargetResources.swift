@@ -21,8 +21,8 @@ public struct ResolvedResource: Equatable, Sendable {
 }
 
 /// Reads a target's `resources:` rules into the files to ship. Package contents are untrusted and end up inside the
-/// app, so this is strict: a rule path stays inside the target folder, passes through no symbolic link, and has no hidden
-/// or `.`/`..` component; links and hidden files found while walking are skipped; and nothing can land outside the bundle or on another file's path.
+/// app, so this is strict: a rule path stays inside the package and has no hidden or `.`/`..` component; symbolic
+/// links are followed only when they lead inside the package; hidden files are skipped; and nothing can land outside the bundle or on another file's path.
 enum TargetResources {
     private static let maxDepth = 12
     private static let maxNameBytes = 255
@@ -36,7 +36,7 @@ enum TargetResources {
         let origin: String
     }
 
-    static func resolve(target: PackageManifest.Target, directory: URL, defaultLocalization: String? = nil, limits: PackageLimits) throws -> [ResolvedResource] {
+    static func resolve(target: PackageManifest.Target, directory: URL, package: URL, defaultLocalization: String? = nil, limits: PackageLimits) throws -> [ResolvedResource] {
         guard target.hasResources else { return [] }
         func reject(_ reason: String) -> TargetRejection {
             TargetRejection(target: target.name, localized: reason)
@@ -44,8 +44,9 @@ enum TargetResources {
         var candidates: [Candidate] = []
         var bytes = 0
         for rule in target.resources {
-            let components = try components(of: rule.path, in: directory, reject: reject)
-            let root = try walkPath(components, from: directory, reject: reject)
+            let (base, components) = try components(of: rule.path, in: directory, package: package, reject: reject)
+            // Come SwiftPM, che avvisa soltanto.
+            guard let root = try walkPath(components, from: base, package: package, reject: reject) else { continue }
             let (isDirectory, rootSize) = try kind(of: root, rule: rule.path, reject: reject)
             var isCopy = false, isEmbedded = false, folder: String?
             switch rule {
@@ -58,7 +59,7 @@ enum TargetResources {
             }
             let files: [(url: URL, relative: [String])]
             if isDirectory {
-                files = try listFiles(in: root, prefix: components, rule: rule.path, reject: reject)
+                files = try listFiles(in: root, prefix: components, package: package, rule: rule.path, reject: reject)
             } else {
                 files = [(root, components)]
                 bytes += rootSize
@@ -96,33 +97,39 @@ enum TargetResources {
     // MARK: Paths
 
     /// The rule's path as components: relative, plain, and not hidden. A trailing `/` is allowed.
-    /// `..` va bene se alla fine si resta nella cartella del target: RevenueCat scrive `../Sources/…` stando in `Sources`.
-    private static func components(of path: String, in directory: URL, reject: (String) -> TargetRejection) throws -> [String] {
+    /// `..` va bene se alla fine si resta nel pacchetto: RevenueCat scrive `../Sources/…` stando in `Sources`, PLzmaSDK `../resources/…`.
+    private static func components(of path: String, in directory: URL, package: URL, reject: (String) -> TargetRejection) throws -> (URL, [String]) {
         var parts = path.components(separatedBy: "/")
         if parts.count > 1, parts.last == "" { parts.removeLast() }
+        var start = directory
         if parts.contains(".."), !path.hasPrefix("/") {
-            let base = directory.standardizedFileURL.pathComponents
-            var full = base
+            var full = directory.standardizedFileURL.pathComponents
             for part in parts { if part == ".." { if full.count > 1 { full.removeLast() } } else { full.append(part) } }
-            if full.count > base.count, full.starts(with: base) { parts = Array(full.dropFirst(base.count)) }
+            for folder in [directory, package] {
+                let base = folder.standardizedFileURL.pathComponents
+                if full.count > base.count, full.starts(with: base), !directory.standardizedFileURL.pathComponents.starts(with: full) { start = folder; parts = Array(full.dropFirst(base.count)); break }
+            }
         }
         let bad = path.hasPrefix("/") || parts.isEmpty
             || parts.contains { $0.isEmpty || $0 == "." || $0 == ".." || $0.hasPrefix(".") || !isSafeName($0) || $0.contains("\\") }
-        guard !bad else { throw reject("il percorso di risorse \"\(path)\" non è interno alla cartella del target") }
-        return parts
+        guard !bad else { throw reject("il percorso di risorse \"\(path)\" non è interno al pacchetto") }
+        return (start, parts)
     }
 
-    /// Walks `components` below `directory`, refusing any symbolic link on the way.
-    private static func walkPath(_ components: [String], from directory: URL, reject: (String) -> TargetRejection) throws -> URL {
+    /// Walks `components` below `directory`, following only the symbolic links that stay inside the package. nil: there is nothing there.
+    private static func walkPath(_ components: [String], from directory: URL, package: URL, reject: (String) -> TargetRejection) throws -> URL? {
         var url = directory
         var walked: [String] = []
         for component in components {
             url.appendPathComponent(component)
             walked.append(component)
             guard let type = try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType else {
-                throw reject("il percorso di risorse \(walked.joined(separator: "/")) non esiste")
+                return nil
             }
-            if type == .typeSymbolicLink { throw reject("il percorso di risorse \(walked.joined(separator: "/")) è un collegamento simbolico, non supportato") }
+            if type == .typeSymbolicLink {
+                guard let real = ProjectPaths.real(url, root: package) else { throw reject("il percorso di risorse \(walked.joined(separator: "/")) è un collegamento simbolico che esce dal pacchetto") }
+                url = real
+            }
         }
         return url
     }
@@ -136,25 +143,11 @@ enum TargetResources {
         }
     }
 
-    /// Regular files below `root`, skipping hidden entries and symbolic links, with their path relative to the target.
-    private static func listFiles(in root: URL, prefix: [String], rule: String,
+    /// Regular files below `root`, skipping hidden entries and links that leave the package, with their path relative to the target.
+    private static func listFiles(in root: URL, prefix: [String], package: URL, rule: String,
                                   reject: (String) -> TargetRejection) throws -> [(url: URL, relative: [String])] {
-        let fm = FileManager.default
-        var found: [(URL, [String])] = []
-        func walk(_ directory: URL, _ relative: [String]) throws {
-            guard relative.count - prefix.count <= maxDepth else { throw reject("la cartella di risorse \(rule) ha troppi livelli") }
-            for name in try fm.contentsOfDirectory(atPath: directory.path).sorted() where !name.hasPrefix(".") {
-                let url = directory.appendingPathComponent(name)
-                switch try? fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType {
-                case .typeDirectory?: try walk(url, relative + [name])
-                case .typeRegular?: found.append((url, relative + [name]))
-                default: continue  // links, sockets, devices
-                }
-            }
-        }
-        do { try walk(root, prefix) } catch let error as TargetRejection { throw error } catch {
-            throw reject("la cartella di risorse \(rule) non è leggibile")
-        }
+        let found = FileTree.files(in: root, root: root, links: package).map { (path, url) in (url: ProjectPaths.real(url, root: package) ?? url, relative: prefix + path.components(separatedBy: "/")) }
+        guard !found.contains(where: { $0.relative.count - prefix.count > maxDepth + 1 }) else { throw reject("la cartella di risorse \(rule) ha troppi livelli") }
         return found
     }
 

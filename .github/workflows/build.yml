@@ -18,23 +18,37 @@ on:
         description: "Solo queste prove del simulatore, separate da spazi, senza creare l'IPA (OnDeviceBuildTests/…)"
         type: string
         default: ""
+      progetto:
+        description: "Solo questo progetto vero, compilato dal motore: repository commit target"
+        type: string
+        default: ""
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-${{ github.ref }}-${{ inputs.prova }}
+  group: build-${{ github.ref }}-${{ inputs.prova }}-${{ inputs.progetto }}
   cancel-in-progress: true
 
 # GitHub ha pochi Mac con Xcode 27: dopo 15 minuti senza trovarne uno libero rinuncia, e qui si riprova. Se invece un Mac c'era, l'errore è vero e ripetere non serve.
 jobs:
-  ipa: {if: "${{ !inputs.prova }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
+  ipa: {if: "${{ !inputs.prova && !inputs.progetto }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
   ipa-2: {needs: ipa, if: "${{ !cancelled() && needs.ipa.result != 'success' && needs.ipa.result != 'skipped' && needs.ipa.outputs.started != 'true' }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
   ipa-3: {needs: ipa-2, if: "${{ !cancelled() && needs.ipa-2.result != 'success' && needs.ipa-2.result != 'skipped' && needs.ipa-2.outputs.started != 'true' }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
   ipa-4: {needs: ipa-3, if: "${{ !cancelled() && needs.ipa-3.result != 'success' && needs.ipa-3.result != 'skipped' && needs.ipa-3.outputs.started != 'true' }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
   ipa-5: {needs: ipa-4, if: "${{ !cancelled() && needs.ipa-4.result != 'success' && needs.ipa-4.result != 'skipped' && needs.ipa-4.outputs.started != 'true' }}", uses: ./.github/workflows/build-ipa.yml, permissions: {contents: write}, with: {configuration: "${{ inputs.configuration || 'Release' }}"}, secrets: inherit}
-  test: {uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
+  test: {if: "${{ !inputs.progetto }}", uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
   test-2: {needs: test, if: "${{ !cancelled() && needs.test.result != 'success' && needs.test.result != 'skipped' && needs.test.outputs.started != 'true' }}", uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
   test-3: {needs: test-2, if: "${{ !cancelled() && needs.test-2.result != 'success' && needs.test-2.result != 'skipped' && needs.test-2.outputs.started != 'true' }}", uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
   test-4: {needs: test-3, if: "${{ !cancelled() && needs.test-3.result != 'success' && needs.test-3.result != 'skipped' && needs.test-3.outputs.started != 'true' }}", uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
   test-5: {needs: test-4, if: "${{ !cancelled() && needs.test-4.result != 'success' && needs.test-4.result != 'skipped' && needs.test-4.outputs.started != 'true' }}", uses: ./.github/workflows/build-test.yml, permissions: {contents: read}, with: {prova: "${{ inputs.prova }}"}}
+  # Progetti di Xcode veri, ognuno con il suo Mac: BoringSSL, C++, Objective-C, framework binari, decine di pacchetti scaricati a un commit preciso.
+  progetti:
+    if: ${{ !inputs.prova }}
+    strategy:
+      fail-fast: false
+      matrix:
+        progetto: ${{ fromJSON(inputs.progetto && format('["{0}"]', inputs.progetto) || '["getmoreram 6fcce8c8aec02d499a1809303e84eb7608819aa1 GetMoreRam", "izeta 391e9e49b8c07efdf0efa02a3747a7d74db2e3c6 iZeta"]') }}
+    uses: ./.github/workflows/build-test.yml
+    permissions: {contents: read}
+    with: {prova: OnDeviceBuildTests/testBuildsAnExternalProject, progetto: "${{ matrix.progetto }}"}

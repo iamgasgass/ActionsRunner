@@ -225,12 +225,23 @@ private let swiftFile = "public let x = 1\n"
         #expect(options.flags == ["-require-explicit-sendable", "-Xcc", "-DX=1"] && unknown == ["-I/etc", "-o"])
     }
 
+    @Test func recognisesFilesWithNothingButIncludes() {
+        for good in ["", "\n \n", "#include \"a.h\"", "// x\r\n#  include <a/b.h> // y\r\n", "/* a\n b */ #include \"a//b.h\" /* c */\n\n"] { #expect(TargetValidator.onlyIncludes(good), "\(good)") }
+        for bad in ["int a;", "#include \"a.h\"\nint a;", "#define X", "#include A", "#include \"a.h", "/* mai chiuso", "#include <a.h> int b;"] { #expect(!TargetValidator.onlyIncludes(bad), "\(bad)") }
+        // Un file grande pieno di commenti non deve costare più della sua lettura.
+        let clock = ContinuousClock(), big = String(repeating: "/* tabella */ // è\n", count: 60_000)
+        var found = false
+        let time = clock.measure { found = TargetValidator.onlyIncludes(big) }
+        #expect(found && time < .seconds(3))
+    }
+
     /// RevenueCat indica così una risorsa che sta nella cartella del target.
     @Test func resourcePathsMayLeaveAndComeBack() throws {
         func text(_ path: String) -> String { #"let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K", path: "Sources", resources: [.copy("\#(path)")])])"# }
-        let files = ["Sources/k.swift": swiftFile, "Sources/a.json": "{}", "fuori.json": "{}"]
+        let files = ["Sources/k.swift": swiftFile, "Sources/a.json": "{}", "dati/b.json": "{}"]
         #expect(try validate(text("../Sources/a.json"), files: files, products: ["K"]).targets[0].resources.map(\.destination) == ["a.json"])
-        for bad in ["../fuori.json", "../Sources", "../../../../../../../../../../etc/passwd"] { #expect(rejection(text(bad), files: files, products: ["K"]) != nil, "\(bad)") }
+        #expect(try validate(text("../dati/b.json"), files: files, products: ["K"]).targets[0].resources.map(\.destination) == ["b.json"])
+        for bad in ["../Sources", "../../../../../../../../../../etc/passwd"] { #expect(rejection(text(bad), files: files, products: ["K"]) != nil, "\(bad)") }
     }
 
     @Test func aTargetWithNoSwiftFilesIsRejected() {
@@ -352,43 +363,69 @@ private func destinations(_ closure: ValidatedClosure) -> [String] { closure.tar
         #expect(destinations(partly) == ["a.txt"])
     }
 
-    @Test(arguments: ["../Other", "/etc", "R/../../Other", "R/../../../etc", "..", ".", "", "R/./x", "~/x", "R\\x"])
-    func rulePathOutsideTargetRejected(path: String) {
+    @Test(arguments: ["../../../Other", "/etc", "R/../../../../etc", "../..", "..", ".", "", "R/./x"])
+    func rulePathOutsideThePackageRejected(path: String) {
         let r = resourceRejection(".process(\"\(path)\")", files: ["Sources/K/R/a.txt": "x", "Sources/Other/b.txt": "x"])
         #expect(r != nil, "\(path)")
         #expect(r?.reason.contains("risorse") == true, "\(path): \(r?.reason ?? "")")
     }
 
+    /// Una cartella che non fa parte del pacchetto.
+    private static func outside() throws -> URL { try makePackageTree(["Res/secret.txt": "s", "secret.txt": "s"]) }
+
+    /// UnrarKit tiene tutto nella cartella del vecchio progetto di Xcode, e in `Sources` ha solo collegamenti.
+    @Test func linksInsideThePackageAreFollowed() throws {
+        let tree = try makePackageTree(["Classi/K.m": "", "Classi/K.h": "", "Classi/Altro/L.m": "", "Classi/extra.txt": "", "Dati/a.txt": "a", "Dati/Info.plist": "", "Dati/it.lproj/b.strings": "", "Sources/K/include/K/x": ""])
+        func link(_ path: String, _ target: String) throws { try FileManager.default.createSymbolicLink(atPath: tree.appendingPathComponent(path).path, withDestinationPath: target) }
+        try link("Sources/K/Classi", "../../Classi")
+        try link("Sources/K/Dati", "../../Dati")
+        try link("Sources/K/include/K/K.h", "../../Classi/K.h")
+        try link("Classi/Altro/giro", "../../Classi")
+        let manifest = try PackageManifest.parse("""
+        // swift-tools-version:5.9
+        import PackageDescription
+        let package = Package(name: "K", products: [.library(name: "K", targets: ["K"])], targets: [.target(name: "K", exclude: ["Dati/Info.plist"], sources: ["Classi"], resources: [.process("Dati")], publicHeadersPath: "include")])
+        """)
+        let target = try #require(try TargetValidator.validate(manifest: manifest, root: tree, products: ["K"]).targets.first), base = tree.appendingPathComponent("Sources/K").path
+        #expect(target.sourceFiles.map { $0.path.replacingOccurrences(of: base, with: "") } == ["/Classi/Altro/L.m", "/Classi/K.m"])
+        #expect(target.resources.map(\.destination) == ["a.txt", "it.lproj/b.strings"])
+        // Nell'app finiscono i file veri, non i collegamenti.
+        #expect(target.resources.allSatisfy { $0.source.path.hasPrefix(tree.path + "/Dati/") })
+        #expect(target.moduleMap?.contains("umbrella header \"\(base)/include/K/K.h\"") == true)
+        #expect(target.inputs.contains { $0.path == base + "/Classi/K.h" })
+    }
+
     @Test func aRuleWhoseFolderIsASymlinkToOutsideIsRejected() {
-        let r = resourceRejection(#".process("Link")"#, files: ["Sources/K/Real/a.txt": "x", "Outside/secret.txt": "s"], prepare: { tree in
-            try FileManager.default.createSymbolicLink(at: tree.appendingPathComponent("Sources/K/Link"),
-                                                       withDestinationURL: tree.appendingPathComponent("Outside"))
+        let r = resourceRejection(#".process("Link")"#, files: ["Sources/K/Real/a.txt": "x"], prepare: { tree in
+            try FileManager.default.createSymbolicLink(at: tree.appendingPathComponent("Sources/K/Link"), withDestinationURL: try Self.outside())
         })
         #expect(r?.reason.contains("collegamento simbolico") == true)
     }
 
     @Test func aSymlinkedParentOfTheRulePathIsRejected() {
-        let r = resourceRejection(#".process("Via/Res")"#, files: ["Outside/Res/secret.txt": "s"], prepare: { tree in
-            try FileManager.default.createSymbolicLink(at: tree.appendingPathComponent("Sources/K/Via"),
-                                                       withDestinationURL: tree.appendingPathComponent("Outside"))
+        let r = resourceRejection(#".process("Via/Res")"#, files: [:], prepare: { tree in
+            try FileManager.default.createSymbolicLink(at: tree.appendingPathComponent("Sources/K/Via"), withDestinationURL: try Self.outside())
         })
         #expect(r?.reason.contains("collegamento simbolico") == true)
     }
 
     @Test func symlinksAndHiddenFilesInsideARuleAreSkipped() throws {
         let closure = try resourceClosure(#".process("R")"#, files: [
-            "Sources/K/R/a.txt": "x", "Sources/K/R/.hidden.txt": "x", "Sources/K/R/.git/config": "x", "Outside/secret.txt": "s",
+            "Sources/K/R/a.txt": "x", "Sources/K/R/.hidden.txt": "x", "Sources/K/R/.git/config": "x",
         ], prepare: { tree in
-            let r = tree.appendingPathComponent("Sources/K/R")
-            try FileManager.default.createSymbolicLink(at: r.appendingPathComponent("leak.txt"), withDestinationURL: tree.appendingPathComponent("Outside/secret.txt"))
-            try FileManager.default.createSymbolicLink(at: r.appendingPathComponent("dir"), withDestinationURL: tree.appendingPathComponent("Outside"))
+            let r = tree.appendingPathComponent("Sources/K/R"), outside = try Self.outside()
+            try FileManager.default.createSymbolicLink(at: r.appendingPathComponent("leak.txt"), withDestinationURL: outside.appendingPathComponent("secret.txt"))
+            try FileManager.default.createSymbolicLink(at: r.appendingPathComponent("dir"), withDestinationURL: outside)
         })
         #expect(destinations(closure) == ["a.txt"])
     }
 
-    @Test func missingRulePathRejected() {
-        let r = resourceRejection(#".process("Nope")"#, files: [:])
-        #expect(r?.reason.contains("Nope") == true)
+    @Test func aMissingRulePathIsSkippedAsSwiftPMDoes() throws {
+        #expect(try resourceClosure(#".process("Nope")"#, files: [:]).targets[0].resources.isEmpty)
+    }
+
+    @Test func aRulePathElsewhereInThePackageIsAccepted() throws {
+        #expect(destinations(try resourceClosure(#".copy("../../dati/PrivacyInfo.xcprivacy")"#, files: ["dati/PrivacyInfo.xcprivacy": "x"])) == ["PrivacyInfo.xcprivacy"])
     }
 
     @Test func flattenClashRejected() {
