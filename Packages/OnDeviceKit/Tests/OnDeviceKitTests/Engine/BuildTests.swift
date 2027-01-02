@@ -129,6 +129,10 @@ import FoundationNetworking
         #expect(args.contains("-Onone") && args.contains("EXTRA") && args.contains("DEBUG") && args.contains("NonisolatedNonsendingByDefault"))
         #expect(args.value(after: "-default-isolation") == "MainActor")
         #expect(!args.contains("-load-plugin-library") && !args.contains("/x"))
+        // Le condizioni di SwiftPM valgono per i pacchetti e non per l'app.
+        let base = try #require(setup.fake.calls.first { $0.value(after: "-module-name") == "Base" }), loc = try #require(setup.fake.calls.first { $0.value(after: "-module-name") == "Loc" })
+        #expect(base.contains("-DSWIFT_PACKAGE") && base.contains("-DSWIFT_MODULE_RESOURCE_BUNDLE_AVAILABLE") && !args.contains { $0.contains("SWIFT_PACKAGE") })
+        #expect(loc.contains("-DSWIFT_PACKAGE") && loc.contains("-DSWIFT_MODULE_RESOURCE_BUNDLE_UNAVAILABLE"))
         #expect(setup.events.warnings.contains { $0.contains("Lint") })
         #expect(setup.events.warnings.contains { $0.contains("PkgInfo") } && setup.events.warnings.contains { $0.contains("dati.json") })
         #expect(setup.events.warnings.contains { $0.contains("iOS 16") })

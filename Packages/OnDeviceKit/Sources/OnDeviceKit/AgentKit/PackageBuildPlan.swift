@@ -528,6 +528,8 @@ extension PackageBuildPlan {
             let embedded = validated.resources.filter(\.isEmbedded).map(\.source)
             validated.resources.removeAll(where: \.isEmbedded)
             let bundle = try resourceBundle(of: validated, package: package, accessorSource: accessorSource)
+            // Come Xcode e SwiftPM: molti pacchetti importano la loro parte in C solo dentro a `#if SWIFT_PACKAGE`.
+            if validated.kind == .swift || validated.kind == .macro { settings = ["-DSWIFT_PACKAGE", "-DSWIFT_MODULE_RESOURCE_BUNDLE_\(bundle == nil ? "UN" : "")AVAILABLE"] + settings }
             // I sorgenti contano sempre: quelli di un pacchetto locale cambiano senza che cambi la versione.
             let binary = binaries[BinaryTarget(package: node.package, name: node.target)]
             let sourceFiles = try validated.inputs.map { (name: ProjectPaths.relative($0, to: package.directory), contents: try Data(contentsOf: $0)) }
