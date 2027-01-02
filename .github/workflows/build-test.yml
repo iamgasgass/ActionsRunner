@@ -6,6 +6,7 @@ on:
     inputs:
       prova: {type: string, default: ""}
       # Un progetto vero da compilare dall'inizio alla fine: "repository commit target". Si esegue solo questa prova.
+      # Con "prepara" in fondo prima si esegue la preparazione che l'app chiede a GitHub, e poi si compila solo per iPhone.
       progetto: {type: string, default: ""}
     outputs: {started: {value: "${{ jobs.test.outputs.started }}"}}
 
@@ -96,11 +97,38 @@ jobs:
         if: ${{ !cancelled() && inputs.progetto }}
         env: {PROGETTO: "${{ inputs.progetto }}"}
         run: |
-          read -r name commit target <<< "$PROGETTO"
+          read -r name commit target _ <<< "$PROGETTO"
           git init -q "$RUNNER_TEMP/progetto"
           git -C "$RUNNER_TEMP/progetto" fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY_OWNER/$name.git" "$commit"
           git -C "$RUNNER_TEMP/progetto" checkout -q FETCH_HEAD
           { echo "TEST_RUNNER_ONDEVICE_PROJECT=$RUNNER_TEMP/progetto"; echo "TEST_RUNNER_ONDEVICE_PROJECT_TARGET=$target"; echo "MINUTI=75"; } >> "$GITHUB_ENV"
+
+      - name: Prepara il progetto come farebbe GitHub per l'app
+        if: ${{ !cancelled() && endsWith(inputs.progetto, ' prepara') }}
+        env: {PROGETTO: "${{ inputs.progetto }}"}
+        run: |
+          read -r name commit target _ <<< "$PROGETTO"
+          source="$RUNNER_TEMP/progetto"
+          # I test del pacchetto leggono solo JSON: si converte una copia.
+          cp -R "$source" "$RUNNER_TEMP/progetto-json"
+          find "$RUNNER_TEMP/progetto-json" \( -name "project.y*ml" -o -path "*/.github/workflows/*.y*ml" \) -print0 | xargs -0 -n1 ruby -ryaml -rjson -e 'text = File.read(ARGV[0]).gsub(/^on:/, %("on":)); File.write(ARGV[0], JSON.generate(YAML.unsafe_load(text)))'
+          ONDEVICE_REAL="$RUNNER_TEMP/progetto-json" ONDEVICE_REAL_TARGET="$target" ONDEVICE_REAL_PREPARE="$source" swift test --package-path Packages/OnDeviceKit --filter writesThePreparationOfARealProject
+          workflow="$RUNNER_TEMP/preparazione.yml"
+          cp "$source/.github/workflows/actionsrunner-frameworks.yml" "$workflow"
+          # Il progetto sta dove il suo workflow lo scarica.
+          folder=$(python3 -I -c 'import json, sys
+          steps = [json.loads(line[8:]) for line in open(sys.argv[1]) if line.startswith("      - {")]
+          print(next(s.get("with", {}).get("path", "") for s in steps if s.get("uses", "").startswith("actions/checkout@") and "repository" not in s.get("with", {})))' "$workflow")
+          mkdir "$RUNNER_TEMP/lavoro"
+          cp -R "$source/." "$RUNNER_TEMP/lavoro/$folder"
+          # La raccolta guarda quali file sono nuovi: quelli di ActionsRunner fanno parte del progetto.
+          git -C "$RUNNER_TEMP/lavoro/$folder" add -A .github
+          python3 -I OnDevice/esegui-passaggi.py "$workflow" "$RUNNER_TEMP/lavoro"
+          (cd "$RUNNER_TEMP/actionsrunner" && zip -qry "$RUNNER_TEMP/preparazione.zip" .)
+          find "$RUNNER_TEMP/actionsrunner" -type f | head -60; du -sh "$RUNNER_TEMP/actionsrunner"
+          rm -rf "$RUNNER_TEMP/lavoro" "$RUNNER_TEMP/progetto-json"
+          git -C "$source" clean -qfd .github
+          echo "TEST_RUNNER_ONDEVICE_PREPARED_DEVICE=$RUNNER_TEMP/preparazione.zip" >> "$GITHUB_ENV"
 
       - name: Test dell'app nel simulatore, con il compilatore vero
         if: ${{ !cancelled() }}
