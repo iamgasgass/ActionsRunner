@@ -156,4 +156,17 @@ import Testing
         #expect(try Self.real(script).output.replacingOccurrences(of: "Print: Entry, \":Manca\", Does Not Exist\n", with: "").replacingOccurrences(of: "Set: Entry, \":Manca\", Does Not Exist\n", with: "") == result.output)
         #endif
     }
+
+    /// Un Info.plist creato da zero, come fa chi incorpora un framework che non ne ha uno.
+    @Test func createsPlists() throws {
+        let script = """
+        P=dir/Nuovo.plist; plutil -create xml1 "$P"; plutil -insert CFBundleName -string Prova "$P"; plutil -insert CFBundleSupportedPlatforms -array "$P"
+        plutil -insert CFBundleSupportedPlatforms.0 -string iPhoneOS "$P"; plutil -extract CFBundleName raw -o - "$P"; plutil -extract CFBundleSupportedPlatforms.0 raw -o - "$P"; plutil -lint "$P"
+        """
+        let (result, error) = try Self.mine(script)
+        #expect(result.output == "Prova\niPhoneOS\ndir/Nuovo.plist: OK\n", "\(error)")
+        #if os(macOS)
+        #expect(try Self.real(script).output == result.output)
+        #endif
+    }
 }

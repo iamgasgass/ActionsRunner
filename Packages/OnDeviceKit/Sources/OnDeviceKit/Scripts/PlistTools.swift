@@ -203,6 +203,10 @@ enum PlistTools {
         func output() throws -> String? { guard words.first == "-o" else { return nil }; words.removeFirst(); return try take() }
         switch command {
         case "-lint": let name = try take(); guard try open(name) != nil else { return ShellTools.fail(name, "", streams, "invalid") }; streams.output.write("\(name): OK\n"); return 0
+        case "-create":
+            let kind = try take(), name = try take()
+            guard let format: PropertyListSerialization.PropertyListFormat = ["xml1": .xml, "binary1": .binary][kind], words.isEmpty else { throw ShellUnsupported(detail: "plutil -create \(kind)") }
+            return try save([String: Any](), format, name, nil)
         case "-convert":
             let kind = try take(), target = try output()
             if words.first == "--" { words.removeFirst() }
